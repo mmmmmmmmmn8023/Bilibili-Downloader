@@ -2,7 +2,8 @@
 #
 # 设计前提：main 是「本地单机版」的源头分支，develop/feature 是「服务器部署版」。
 # 日常只在 main 上提交，本工作流负责把 main 的提交并进 develop/feature，
-# 合并成功即推送，推送后自动触发 build.yml（质量门禁）→ deploy.yml（部署）。
+# 合并成功即推送；推送后用 gh workflow run 显式派发 deploy.yml 部署
+# （GITHUB_TOKEN 推送的提交不会自动触发其它 workflow，详见下方步骤注释）。
 #
 # 刻意做成「失败绝不静默」：
 #   - 有冲突 → 立即回滚工作区，分支保持原样（不会留下半合并的坏代码）
@@ -37,7 +38,7 @@ jobs:
 
     steps:
       - name: 拉取仓库（含完整历史）
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
         with:
           ref: develop/feature
           fetch-depth: 0     # 没有完整历史就算不出 merge-base，必须 0
@@ -85,6 +86,8 @@ jobs:
         run: |
           # 合并后的代码必须至少能通过语法检查，否则不许推送。
           # 这是最后一道闸：宁可不同步，也不能把坏代码推上去触发部署。
+          # python3 是 ubuntu-latest 自带的，这里不装第三方依赖——
+          # 装了 curl_cffi 才能 import，那一步耗时几十秒且与"合并有没有破坏语法"无关。
           python3 -m py_compile server.py bilibili.py db.py cloudsync.py
           echo "语法检查通过"
 
