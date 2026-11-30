@@ -1,0 +1,170 @@
+# main → develop/feature 单向自动同步
+#
+# 设计前提：main 是「本地单机版」的源头分支，develop/feature 是「服务器部署版」。
+# 日常只在 main 上提交，本工作流负责把 main 的提交并进 develop/feature，
+# 合并成功即推送；推送后用 gh workflow run 显式派发 deploy.yml 部署
+# （GITHUB_TOKEN 推送的提交不会自动触发其它 workflow，详见下方步骤注释）。
+#
+# 刻意做成「失败绝不静默」：
+#   - 有冲突 → 立即回滚工作区，分支保持原样（不会留下半合并的坏代码）
+#   - 同时开 issue，把冲突文件与失败 run 的链接写进去
+#   - issue 按固定标题去重，同一个冲突反复出现只会在原 issue 上追加评论，不刷屏
+#
+# 为什么用 git merge 而不是 cherry-pick：
+#   merge 保留真实的合并历史与共同祖先，之后再从 main 同步只需 diff 增量；
+#   cherry-pick 会不断制造内容相同但提交不同的副本，冲突面积一次比一次大。
+
+name: 同步 main 到 develop/feature
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:        # 支持手动补跑（例如修完冲突后重试）
+
+concurrency:
+  group: sync-main-to-dev
+  cancel-in-progress: false  # 同步不能被打断，否则可能停在 push 前一步
+
+permissions:
+  contents: write            # 需要 push 回 develop/feature
+  issues: write              # 冲突时开 issue
+  actions: write             # 推送后需要显式触发 deploy.yml（见下方说明）
+
+jobs:
+  sync:
+    name: 合并 main → develop/feature
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 拉取仓库（含完整历史）
+        uses: actions/checkout@v4
+        with:
+          ref: develop/feature
+          fetch-depth: 0     # 没有完整历史就算不出 merge-base，必须 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 配置 git 身份
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: 判断是否已经是最新
+        id: check
+        run: |
+          git fetch origin main --no-tags
+          if git merge-base --is-ancestor origin/main HEAD; then
+            echo "develop/feature 已包含 main 的全部提交，无需同步。"
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+            echo "待合并的 main 提交："
+            git log --oneline HEAD..origin/main
+          fi
+
+      - name: 合并 main
+        id: merge
+        if: steps.check.outputs.needed == 'true'
+        run: |
+          set +e
+          git merge --no-edit origin/main
+          code=$?
+          set -e
+          if [ $code -eq 0 ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            echo "合并成功，未产生冲突。"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "合并产生冲突，冲突文件："
+            git diff --name-only --diff-filter=U | tee /tmp/conflicts.txt
+            git merge --abort
+            echo "已执行 git merge --abort，develop/feature 保持原样。"
+          fi
+
+      - name: 质量门禁（合并后自检）
+        if: steps.merge.outputs.ok == 'true'
+        run: |
+          # 合并后的代码必须至少能通过语法检查，否则不许推送。
+          # 这是最后一道闸：宁可不同步，也不能把坏代码推上去触发部署。
+          # python3 是 ubuntu-latest 自带的，这里不装第三方依赖——
+          # 装了 curl_cffi 才能 import，那一步耗时几十秒且与"合并有没有破坏语法"无关。
+          python3 -m py_compile server.py bilibili.py db.py cloudsync.py
+          echo "语法检查通过"
+
+      - name: 推送到 develop/feature
+        if: steps.merge.outputs.ok == 'true'
+        id: push
+        run: |
+          git push origin HEAD:develop/feature
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+          echo "已推送到 develop/feature。"
+
+      # 关键一步：用 GITHUB_TOKEN 推送的提交不会触发其它 workflow
+      # （GitHub 防止递归触发的硬性限制），所以 deploy.yml 不会因上面的 push 自动启动。
+      # 这里显式派发一次，等价于「推送 → 自动部署」的效果。
+      # 注意：workflow_dispatch 触发的 deploy.yml 拿不到 SSH secrets 以外的上下文问题，
+      # 它只按分支 develop/feature 拉代码部署，与 push 触发行为一致。
+      - name: 触发部署 workflow
+        if: steps.push.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          gh workflow run deploy.yml --ref develop/feature
+          echo "已派发 deploy.yml（GITHUB_TOKEN 的推送不会自动触发它）。"
+          echo "提示：deploy.yml 未配置 SSH 凭据时会跳过部署而非报红。"
+
+      - name: 冲突时创建/更新 issue
+        if: steps.merge.outputs.ok == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -e
+          TITLE="⚠️ main → develop/feature 自动同步冲突"
+
+          # 用带引号的 heredoc，让 shell 不展开正文里的 $ / 反引号，
+          # 变量改为在主体外面拼进去，避免正文被误当成命令执行。
+          cat > /tmp/issue-body.md <<'BODY'
+          自动同步失败，`develop/feature` **未被改动**（已执行 merge --abort）。
+
+          **冲突文件**：
+
+          ```
+          __CONFLICTS__
+          ```
+
+          **处理方式**（本地）：
+
+          ```bash
+          git fetch origin
+          git checkout develop/feature && git pull
+          git merge origin/main     # 手动解决冲突
+          git commit && git push
+          ```
+
+          解决后，下次 main 推送即恢复正常自动同步；也可在 Actions 页手动重跑本工作流验证。
+          BODY
+
+          # 把冲突列表、提交号、run 链接安全地替换进去
+          python3 - <<'PY'
+          import os
+          body = open("/tmp/issue-body.md", encoding="utf-8").read()
+          conflicts = open("/tmp/conflicts.txt", encoding="utf-8").read().strip() or "(未知)"
+          body = body.replace("__CONFLICTS__", conflicts)
+          body += "\n**触发提交**：`%s`\n\n**运行记录**：%s\n" % (
+              os.environ.get("COMMIT_SHA", ""), os.environ.get("RUN_URL", ""))
+          open("/tmp/issue-body.md", "w", encoding="utf-8").write(body)
+          PY
+
+          # 固定标题去重：已有同名 open issue 就追加评论，避免每次冲突都刷一个新 issue
+          EXISTING=$(gh issue list --state open --search "$TITLE in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body-file /tmp/issue-body.md
+            echo "已在 issue #$EXISTING 追加评论。"
+          else
+            gh issue create --title "$TITLE" --body-file /tmp/issue-body.md
+            echo "已创建新的冲突 issue。"
+          fi
+          exit 1   # 让本次 run 标红，避免「绿色但没同步」的误判
