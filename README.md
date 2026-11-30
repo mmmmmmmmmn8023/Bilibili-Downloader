@@ -40,6 +40,9 @@ python -m venv .venv
 # 浏览器访问 http://localhost:8000
 ```
 
+端口默认 8000，被占用时可换：设环境变量 `BILI_DL_PORT=8080`，或改 `config.json` 里的 `port`。
+
+
 FFmpeg 已内置在 `ffmpeg/` 目录（Windows）。其它平台会从系统 `PATH` 自动查找 `ffmpeg`，或自行安装：`apt install ffmpeg` / `brew install ffmpeg`。
 
 ## 配置
