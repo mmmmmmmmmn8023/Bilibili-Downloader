@@ -34,6 +34,7 @@ db.py - 多用户存储层（SQLite）
 
 import os
 import json
+import shutil
 import errno
 import time
 import hashlib
@@ -558,9 +559,22 @@ def _migrate_user_config_to_file():
     # 顺带把 config.json 统一规范化为『按用户分键』格式（兼容旧扁平）
     with _config_lock:
         raw = _read_config_file()
-        norm = _normalize_config_store(raw)
-        if raw != norm:
-            _write_config_file(norm)
+        if raw is None:
+            # 读不出来 ≠ 没有配置：多半只是 JSON 写坏了（手改少个逗号、
+            # 从日志里拷路径时反斜杠被吃掉等）。这里若无脑写 {}，
+            # 用户原有的 sessdata / download_dir / access_token 会一次性抹掉且无痕迹。
+            # 先备份原文，再重置为空，至少还能手工挖回来。
+            try:
+                if os.path.exists(CONFIG_FILE):
+                    shutil.copyfile(CONFIG_FILE, CONFIG_FILE + ".corrupt")
+                    print(f"[警告] config.json 无法解析，已备份到 {CONFIG_FILE}.corrupt，配置重置为空。")
+            except OSError:
+                pass
+            _write_config_file({})
+        else:
+            norm = _normalize_config_store(raw)
+            if raw != norm:
+                _write_config_file(norm)
 
 
 # ----------------------- 下载历史（按 user 隔离）-----------------------

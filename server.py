@@ -2171,7 +2171,9 @@ class Handler(BaseHTTPRequestHandler):
         password = data.get("password") or ""
         rec = db.get_user(username)
         if not rec or not db.verify_password(password, rec["salt"], rec["password_hash"]):
-            self._json({"error": "用户名或密码错误"})
+            # 401 而不是 200：登录失败是「未通过鉴权」，不是「请求成功但内容为空」。
+            # 监控/脚本据此判断，才不会把错误密码当成登录成功。
+            self._json({"error": "用户名或密码错误"}, 401)
             return
         sid = _new_session(username)
         self._json({"ok": True, "user": username, "is_admin": db.is_admin(username)},
