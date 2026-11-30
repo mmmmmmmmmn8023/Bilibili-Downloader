@@ -1877,7 +1877,22 @@ class Handler(BaseHTTPRequestHandler):
     # 多用户认证端点（自建账号 + 会话 Cookie）
     # ========================================================
     def _session_cookie(self, sid, max_age=SESSION_TTL):
-        return "sid=%s; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=%d" % (sid, max_age)
+        """会话 Cookie。
+
+        Secure 只在走 HTTPS 时才加：服务器部署是 Caddy 终止 TLS 后以 http 反代给
+        应用，应用侧看到的永远是明文 http，但它对外是 https。判断依据是
+        X-Forwarded-Proto（Caddy 会带），回落到本机是否非回环监听。
+
+        早期实现无条件写 Secure，导致「docker 里跑、不挂 Caddy 直接 http://ip:8000」
+        或「本地 python server.py 直连」时浏览器直接丢弃该 cookie —— 表现为登录接口
+        返回 ok、紧接着 /api/me 仍是未登录，且每次刷新都要重登。
+        """
+        proto = (self.headers.get("X-Forwarded-Proto") or "").lower()
+        secure = "https" if proto == "https" else ""
+        parts = ["sid=%s" % sid, "HttpOnly", "SameSite=Lax", "Path=/", "Max-Age=%d" % max_age]
+        if secure:
+            parts.insert(1, "Secure")
+        return "; ".join(parts)
 
     def _api_register(self, data):
         username = (data.get("username") or "").strip()
@@ -1910,7 +1925,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True},
                     extra_headers=[("Set-Cookie", self._session_cookie("", 0))])
 
-    def _api_me(self):
+    def _api_me(self, _payload=None):
         self._json({"user": self.current_user or None,
                     "default": self.current_user is None,
                     "is_admin": bool(self.current_user and db.is_admin(self.current_user))})
@@ -1978,7 +1993,7 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _api_admin_list_users(self):
+    def _api_admin_list_users(self, _payload=None):
         if not self._require_admin():
             return
         self._json({"users": db.list_users()})
