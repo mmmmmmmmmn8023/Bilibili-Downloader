@@ -45,6 +45,8 @@ python -m venv .venv
 
 FFmpeg 已内置在 `ffmpeg/` 目录（Windows）。其它平台会从系统 `PATH` 自动查找 `ffmpeg`，或自行安装：`apt install ffmpeg` / `brew install ffmpeg`。
 
+> 只想下载图文动态时可以不装 FFmpeg：音频视频合并才需要它。
+
 ## 配置
 
 首次启动会生成 `config.json`（若不存在）。所有配置项均存于该文件。
