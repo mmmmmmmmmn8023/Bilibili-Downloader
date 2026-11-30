@@ -109,7 +109,7 @@ jobs:
           set -e
           gh workflow run deploy.yml --ref develop/feature
           echo "已派发 deploy.yml（GITHUB_TOKEN 的推送不会自动触发它）。"
-          echo "提示：deploy.yml 需要仓库已配置 SSH_HOST / SSH_USER / SSH_PRIVATE_KEY；未配置时该 workflow 会失败，但同步本身已完成。"
+          echo "提示：deploy.yml 未配置 SSH 凭据时会跳过部署而非报红。"
 
       - name: 冲突时创建/更新 issue
         if: steps.merge.outputs.ok == 'false'

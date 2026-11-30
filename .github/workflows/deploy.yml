@@ -28,14 +28,34 @@ jobs:
     #   若 build 失败（代码有语法/导入错误），deploy 不会被触发，避免把坏代码部署上线。
 
     steps:
+      # 先探测部署凭据是否齐全，未配置就跳过后续步骤而不是报红。
+      # 原因：sync-from-main 会用 gh workflow run 显式派发本 workflow，
+      # 若仓库没配部署凭据，每次同步都留下一条失败记录，会掩盖真正的同步问题。
+      # 必须放在 step 级：job 级 if 读不到 secrets 上下文。
+      - name: 检查部署凭据
+        id: creds
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          if [ -n "$SSH_HOST" ] && [ -n "$SSH_USER" ] && [ -n "$SSH_PRIVATE_KEY" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::未配置 SSH_HOST / SSH_USER / SSH_PRIVATE_KEY，跳过部署。"
+          fi
+
       # 通过 ssh-agent 注入私钥，实现免密 SSH 登录（比密码更安全）
       - name: 配置 SSH 私钥
+        if: steps.creds.outputs.ready == 'true'
         uses: webfactory/ssh-agent@v0.9.0
         with:
           ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
 
       # 通过 secrets 注入连接信息，SSH 远程拉取镜像并重启容器（核心步骤）
       - name: 通过 SSH 执行部署
+        if: steps.creds.outputs.ready == 'true'
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
