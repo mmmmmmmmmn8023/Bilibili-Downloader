@@ -101,8 +101,14 @@ if [ "$ready" -eq 1 ]; then
   echo "   请在浏览器访问： https://${DOMAIN}"
   echo "   使用自建账号登录（首次需注册）；登录后在「设置 → Cookie 设置」填入你的 B 站 SESSDATA 即可开始使用。"
 else
-  echo "⚠️  app 在规定时间内未通过健康检查，请排查："
-  echo "     查看 app 日志： docker compose -f docker-compose.prod.yml logs -f app"
-  echo "     查看 caddy 日志： docker compose -f docker-compose.prod.yml logs -f caddy"
+  echo "❌ app 在规定时间内未通过健康检查，部署视为失败。"
+  echo "     以下是 app 最近 50 行日志，便于直接定位："
+  docker compose -f docker-compose.prod.yml logs --tail=50 app || true
+  echo ""
+  echo "     查看 app 完整日志： docker compose -f docker-compose.prod.yml logs -f app"
+  echo "     查看 caddy 日志：   docker compose -f docker-compose.prod.yml logs -f caddy"
+  # 必须以非零码退出：否则 CI 里这次部署会显示「绿色成功」，
+  # 而线上其实已经挂掉——这种「静默失败」比直接报错更难排查。
+  exit 1
 fi
 echo "   查看全部日志： docker compose -f docker-compose.prod.yml logs -f"

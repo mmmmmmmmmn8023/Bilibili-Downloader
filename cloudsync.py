@@ -98,7 +98,8 @@ class CloudSync:
     def _load(self):
         cfg = dict(DEFAULT_CONFIG)
         try:
-            with open(self._config_path, "r", encoding="utf-8") as f:
+            # utf-8-sig：容忍 Windows 记事本/PowerShell 写入的 BOM
+            with open(self._config_path, "r", encoding="utf-8-sig") as f:
                 data = json.load(f)
             if isinstance(data, dict):
                 for k, v in data.items():
@@ -389,7 +390,7 @@ class CloudSync:
         data = {}
         if os.path.exists(path):
             try:
-                with open(path, "r", encoding="utf-8") as f:
+                with open(path, "r", encoding="utf-8-sig") as f:
                     data = json.load(f)
             except Exception:
                 data = {}

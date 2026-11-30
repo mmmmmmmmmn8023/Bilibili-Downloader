@@ -3132,24 +3132,38 @@ async function boot() {
   // needsLogin 只在「服务器部署且库里有账号、但当前会话未登录」时为 true。
   // 单机版（库里没有任何账号）不会弹登录框，直接进主界面——否则本地工具一启动就被挡住。
   let needsLogin = false;
+  let canRegister = true;
   try {
     const resp = await fetch("/api/me");
     const d = await resp.json();
     currentUser = d.user || null;
     isAdmin = !!(d && d.is_admin);
     needsLogin = !!d.needs_login;
+    canRegister = d.can_register !== false;
   } catch (e) {
     currentUser = null;
     isAdmin = false;
     needsLogin = false;
   }
   updateUserHeader();
+  syncAuthTabs(canRegister);
   const ov = document.getElementById("loginOverlay");
   if (currentUser || !needsLogin) {
     if (ov) ov.classList.remove("show");
     initApp();
   } else {
     if (ov) ov.classList.add("show");
+  }
+}
+
+// 已初始化过（库里有账号）且没放开注册时，登录框里不该出现「注册」页签：
+// 否则用户填完用户名密码才收到 403，白填一遍。
+function syncAuthTabs(canRegister) {
+  const regBtn = document.getElementById("regTabBtn");
+  if (!regBtn) return;
+  regBtn.style.display = canRegister ? "" : "none";
+  if (!canRegister && regBtn.classList.contains("active")) {
+    switchAuthTab("login");
   }
 }
 

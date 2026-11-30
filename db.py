@@ -428,7 +428,11 @@ _config_lock = threading.RLock()
 
 def _read_config_file():
     try:
-        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+        # 用 utf-8-sig 读：Windows 记事本、PowerShell 5.1 的 Set-Content -Encoding UTF8
+        # 都会给文件加 UTF-8 BOM，而 json.load 遇到 BOM 会直接抛 JSONDecodeError。
+        # 一旦被当成"配置损坏"，调用方会得到 {}，接下来任何一次保存都是整份覆盖，
+        # access_token / host / download_dir 全部丢失（上线前实测踩过这个坑）。
+        with open(CONFIG_FILE, "r", encoding="utf-8-sig") as f:
             return json.load(f)
     except Exception:
         return None

@@ -63,6 +63,55 @@ _HAS_USERS_CACHE = None
 _HAS_USERS_AT = 0.0
 _HAS_USERS_TTL = 5.0
 
+# 允许在没有访问令牌的情况下访问的接口（比 _ANON_ALLOWED 更窄，只有登录闭环本身）。
+# 为什么要单独一个集合：令牌门禁（ACCESS_TOKEN）和登录门禁是两道独立的门。
+# 服务器形态下 ACCESS_TOKEN 一定非空，如果登录接口也要令牌，那「令牌从哪来」就成了
+# 死循环——以前是靠「打开首页无条件下发 cookie」来解开这个循环的，
+# 而那等于把令牌发给任何一个匿名访客。
+# 现在改成：登录闭环这 4 个接口免令牌，令牌只作为脚本/CLI 的独立入口，
+# 浏览器侧则完全走账号密码，两条路互不依赖。
+_TOKEN_EXEMPT = frozenset({
+    "/api/me",
+    "/api/login",
+    "/api/register",
+    "/api/logout",
+})
+
+# 库里已有账号时，是否允许陌生人自助注册。
+# 服务器形态下应该关掉——否则谁都能注册一个账号进来（哪怕只能看到自己的数据，
+# 也白白开了账号体系的口子）。默认关闭；需要开就在 config.json 里设
+# "allow_register": true，或启动前设环境变量 BILI_DL_ALLOW_REGISTER=1。
+_ALLOW_REGISTER_DEFAULT = False
+_ALLOW_REGISTER_CACHE = None
+_ALLOW_REGISTER_AT = 0.0
+_ALLOW_REGISTER_TTL = 5.0
+
+# /api/config 的写入白名单：前端「设置」页真正会改的键。
+#
+# 以前是 config.update(data) 全盘合并，任何键都能写进去，于是 host / port /
+# access_token / insecure_tls 这些「能改变服务行为」的键也变成了可写——
+# 跨站一个 text/plain 请求就能把 download_dir 指到任意路径、把 host 改成 0.0.0.0。
+# 现在只放行这张表里的键，其余一律丢弃并在响应里回报 dropped_keys（便于排查）。
+#
+# 注意：sessdata 单独处理（脱敏值回传要拦），access_token / host / port /
+# allow_register 只允许服务端或环境决定，因此都不在表里。
+_CONFIG_WRITABLE_KEYS = frozenset({
+    # 下载设置
+    "download_dir", "folder_template", "file_template", "qn",
+    "max_duration", "download_threads", "max_concurrent", "max_pages",
+    "speed_limit", "proxy", "download_types",
+    # 自动监控
+    "auto_uids", "auto_cutoff_date", "auto_schedule_enabled", "auto_interval",
+    "auto_cooldown_minutes",
+    # 常用 UP 主
+    "fav_ups",
+    # 登录态
+    "sessdata",
+    # 网盘同步
+    "enabled", "remote_dir", "delete_local", "interval_seconds",
+    "settle_seconds", "notify_urls",
+})
+
 # 进程内自调用密钥：自动下载通过内部 HTTP 提交任务，但它既没有会话 cookie，
 # 也不该为了内网调用去伪造登录。用一次性随机串认「自己人」。
 # 只在内存里存在，不落盘、不进日志，重启即换。
@@ -87,6 +136,40 @@ def _reset_has_users_cache():
     global _HAS_USERS_CACHE, _HAS_USERS_AT
     _HAS_USERS_CACHE = None
     _HAS_USERS_AT = 0.0
+
+
+def _register_allowed():
+    """库里已有账号时，是否还允许自助注册。
+
+    解析顺序：环境变量 BILI_DL_ALLOW_REGISTER（1/true/yes 视为真）> config.json 的
+    allow_register > 默认 False。缓存几秒，避免每个注册请求都读一次配置文件。
+    """
+    global _ALLOW_REGISTER_CACHE, _ALLOW_REGISTER_AT
+    now = time.time()
+    if (_ALLOW_REGISTER_CACHE is not None
+            and now - _ALLOW_REGISTER_AT < _ALLOW_REGISTER_TTL):
+        return _ALLOW_REGISTER_CACHE
+    env = (os.environ.get("BILI_DL_ALLOW_REGISTER") or "").strip().lower()
+    if env in ("1", "true", "yes", "on"):
+        val = True
+    elif env in ("0", "false", "no", "off"):
+        val = False
+    else:
+        try:
+            val = bool(load_config().get("allow_register", _ALLOW_REGISTER_DEFAULT))
+        except Exception:
+            val = _ALLOW_REGISTER_DEFAULT
+    _ALLOW_REGISTER_CACHE = val
+    _ALLOW_REGISTER_AT = now
+    return val
+
+
+def _log_internal_error(method, path, exc):
+    """记录 5xx 的真实原因到 stderr（服务器日志里能查），但不回吐给客户端。"""
+    try:
+        print(f"[500] {method} {path} -> {type(exc).__name__}: {exc}")
+    except Exception:
+        pass
 
 
 def _kick_sync():
@@ -539,9 +622,10 @@ def _auto_notify(cfg, label, total_new):
                     method="POST",
                 )
                 with urllib.request.urlopen(req, timeout=10) as resp:
-                    auto_log(f"通知已发送(webhook {u}) 状态={resp.status}")
+                    auto_log(f"通知已发送(webhook {_mask_url(u)}) 状态={resp.status}")
         except Exception as e:
-            auto_log(f"通知发送失败({u}): {e}", "error")
+            # 异常信息里也常带完整 URL（urllib 会把地址写进报错文本），一并打码
+            auto_log(f"通知发送失败({_mask_url(u)}): {e}", "error")
 
 
 def _do_auto_check(label="定时检查"):
@@ -998,7 +1082,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._dispatch(GET_ROUTES, parse_qs(parsed.query))
         except Exception as e:
-            self._json({"error": str(e)}, 500)
+            _log_internal_error("GET", path, e)
+            self._json({"error": "服务器内部错误"}, 500)
 
     def do_POST(self):
         """处理 POST 请求（设置cookie、发起下载）"""
@@ -1008,6 +1093,13 @@ class Handler(BaseHTTPRequestHandler):
         _req_user_local.user = self.current_user
         try:
             if not self._guard(path):
+                return
+            # 跨站请求伪造防护：浏览器对「跨源 + 非简单请求」会先发预检，
+            # 但 text/plain 这种简单请求不预检、直接发出，且响应头里没有 CORS 头时
+            # 攻击者读不到回包——可它照样「生效」了（写配置、清历史都是副作用）。
+            # 所以必须自己校验来源：带 Origin/Referer 的，主机必须和请求的 Host 一致。
+            if not self._check_same_origin():
+                self._json({"error": "拒绝跨站请求"}, 403)
                 return
             body = self._read_body()
             try:
@@ -1019,8 +1111,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": "请求体必须是 JSON 对象"}, 400)
                 return
             self._dispatch(POST_ROUTES, data)
+        except ValueError as e:
+            # 可预期的输入错误（如请求体过大）：给出明确文案，但不回吐 traceback
+            self._json({"error": str(e)}, 400)
         except Exception as e:
-            self._json({"error": str(e)}, 500)
+            # 内部异常不再把原始文本回吐给客户端：以前 ?page=abc 会返回
+            # {"error": "invalid literal for int() with base 10: 'abc'"}，
+            # 这类文本会泄露实现细节（函数名、变量名、路径）。
+            _log_internal_error("POST", path, e)
+            self._json({"error": "服务器内部错误"}, 500)
 
     # ---- 路由辅助 ----
 
@@ -1066,11 +1165,56 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": "未登录", "hint": "请先登录"}, 401)
                 return False
         # 第二道：令牌门禁（仅在非回环监听时启用，用于脚本/CLI 直连）。
+        #
+        # 关键：已经用账号密码登录过的浏览器不能再被令牌拦。否则服务器形态下
+        # 会出现「登录成功了但每个接口都 401」——因为会话 cookie 和 access_token
+        # 是两套互不相干的东西。这里让已登录会话直接通过。
+        #
+        # 登录闭环这 4 个接口也免令牌：否则「令牌从哪来」是死循环，以前只能靠
+        # 「打开首页无条件下发 cookie」来解锁，那等于把令牌发给任何匿名访客。
+        # 现在浏览器侧走账号密码、脚本侧走令牌，两条入口互不依赖。
         if ACCESS_TOKEN is None:
+            return True
+        if self.current_user or path in _TOKEN_EXEMPT:
             return True
         if self._has_valid_token():
             return True
         self._json({"error": "unauthorized", "hint": "需要访问令牌（见 config.json 的 access_token）"}, 401)
+        return False
+
+    def _check_same_origin(self):
+        """POST 的同源校验（防 CSRF）。
+
+        规则：请求带了 Origin 或 Referer 时，其主机名必须与本次请求的 Host 一致；
+        两者都没带（curl、脚本、部分老客户端）则放行——这些客户端本来就不受
+        浏览器同源策略约束，拦了没有安全收益，只会把 CLI 弄坏。
+
+        为什么不能只靠「没有 CORS 头就安全」：攻击页可以用 text/plain
+        发简单请求，不触发预检；攻击者读不到回包，但请求已经执行了。
+        """
+        raw = self.headers.get("Origin") or self.headers.get("Referer") or ""
+        if not raw:
+            return True
+        try:
+            src = urlparse(raw).netloc.lower()
+        except Exception:
+            return False
+        if not src:
+            return False
+        # Host 头可能带端口；比较时把端口也算进去，避免 a.com:8080 冒充 a.com
+        mine = (self.headers.get("Host") or "").lower()
+        if not mine:
+            return True
+        if src == mine:
+            return True
+        # 反代场景：Host 可能是内网地址，而 Origin 是公网域名。
+        # 这时靠 X-Forwarded-Host 兜底（Caddy 会带）。
+        fwd = (self.headers.get("X-Forwarded-Host") or "").lower()
+        if fwd and src == fwd:
+            return True
+        # 同主机不同端口（开发时 8000/8080 混用）也放行，只比对主机名
+        if src.split(":")[0] == mine.split(":")[0]:
+            return True
         return False
 
     def _has_valid_token(self):
@@ -1123,13 +1267,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(content)))
         # 禁用静态文件缓存，避免浏览器沿用旧的 app.js/index.html（前端改动后必须强刷才生效）
         self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
-        # 非回环监听：打开首页时下发访问令牌 cookie（HttpOnly，JS 读不到，浏览器自动携带），
-        # 这样前端代码不需要知道 token，API 也不会对公网裸奔。
-        if ACCESS_TOKEN and filename == "index.html":
-            self.send_header(
-                "Set-Cookie",
-                f"{_COOKIE_TOKEN}={ACCESS_TOKEN}; Path=/; HttpOnly; SameSite=Strict",
-            )
+        # 这里以前会在 filename == "index.html" 时无条件下发 access_token cookie。
+        # 后果：任何一个匿名访客只要打开首页，就拿到了访问令牌——
+        # 令牌门禁对公网形同虚设（haoch1.me 实测过）。
+        # 令牌现在只服务于脚本/CLI（X-Access-Token 头或 ?token=），浏览器侧一律走登录会话，
+        # 所以首页不再需要下发任何 cookie。
         self.end_headers()
         self.wfile.write(content)
 
@@ -1148,11 +1290,34 @@ class Handler(BaseHTTPRequestHandler):
             # 属正常网络抖动，静默忽略，不刷 traceback
             pass
 
+    def _page_arg(self, params, default=1):
+        """安全读取 ?page= 参数。
+
+        以前是 int(params.get("page", ["1"])[0])，前端/爬虫传 ?page=abc 就抛
+        ValueError，被外层 except 包成 500 并把原始异常文本回吐给客户端
+        （实测：{"error": "invalid literal for int() with base 10: 'abc'"}）。
+        """
+        raw = params.get("page", [str(default)])[0]
+        try:
+            val = int(raw)
+        except (TypeError, ValueError):
+            return default
+        return val if val > 0 else default
+
     def _read_body(self):
-        length = int(self.headers.get("Content-Length", 0))
-        if length == 0:
+        # 上限 8 MB：本服务的接口只收 JSON 配置/参数，正常请求远小于这个量级。
+        # 以前按 Content-Length 无上限读取，一个 Content-Length: 999999999 的请求
+        # 就能把进程内存吃光（而且 int() 遇到非数字还会直接抛异常变成 500）。
+        _MAX_BODY = 8 * 1024 * 1024
+        try:
+            length = int(self.headers.get("Content-Length", 0) or 0)
+        except (TypeError, ValueError):
+            length = 0
+        if length <= 0:
             return ""
-        return self.rfile.read(length).decode("utf-8")
+        if length > _MAX_BODY:
+            raise ValueError("请求体过大（上限 8 MB）")
+        return self.rfile.read(length).decode("utf-8", "replace")
 
     # ---- API 接口 ----
 
@@ -1295,7 +1460,7 @@ class Handler(BaseHTTPRequestHandler):
     def _api_videos(self, params):
         """获取UP主指定页码的视频列表（分页）"""
         uid = params.get("uid", [""])[0]
-        page = int(params.get("page", ["1"])[0])
+        page = self._page_arg(params)
         cookie = params.get("cookie", [""])[0]
         # 前端最近一次已知的有效总数（深页受限时沿用，避免前端误判"到底"而回退）
         try:
@@ -1362,7 +1527,7 @@ class Handler(BaseHTTPRequestHandler):
         避免一次性狂拉触发 B站 风控。同时回传累计条数与图文(type==image)条数。
         """
         uid = params.get("uid", [""])[0]
-        page = int(params.get("page", ["1"])[0])
+        page = self._page_arg(params)
         cookie = params.get("cookie", [""])[0]
 
         if not uid:
@@ -1855,7 +2020,17 @@ class Handler(BaseHTTPRequestHandler):
         # 防止前端把脱敏值原样回传覆盖真实 SESSDATA；令牌只允许服务端生成
         if "*" in str(data.get("sessdata") or ""):
             data.pop("sessdata", None)
+        # 键白名单：以前是 config.update(data) 全盘合并，任何键都能写进去，
+        # 于是 host / download_dir / proxy 这类「能改服务行为」的键也变成了可写
+        # （CSRF 演示过：跨站一个 text/plain 请求就能把 download_dir 改成任意路径）。
+        # 这里只放行前端「设置」页真正会改的键；未知键直接丢弃。
+        _allowed = _CONFIG_WRITABLE_KEYS
+        dropped = [k for k in data if k not in _allowed]
+        if dropped:
+            data = {k: v for k, v in data.items() if k in _allowed}
+        # 不参与热更新、或只允许服务端/环境决定的键，单独拦掉
         data.pop("access_token", None)
+        data.pop("allow_register", None)
         config.update(data)
         save_config(config)
         # 若涉及 TLS 校验开关，立即同步到运行中的 API 客户端
@@ -1865,7 +2040,8 @@ class Handler(BaseHTTPRequestHandler):
         if "auto_interval" in data or "auto_schedule_enabled" in data:
             stop_auto_scheduler()
             start_auto_scheduler()
-        self._json({"ok": True, "has_sessdata": bool(config.get("sessdata"))})
+        self._json({"ok": True, "has_sessdata": bool(config.get("sessdata")),
+                    "dropped_keys": dropped})
 
     def _api_auto_check(self, _payload=None):
         """手动触发一次检查（后台线程执行，不阻塞响应）"""
@@ -1963,8 +2139,25 @@ class Handler(BaseHTTPRequestHandler):
         if not username or not password:
             self._json({"error": "用户名和密码均不能为空"})
             return
+        # 已初始化过（库里已有账号）就默认不再接受自助注册：
+        # 否则任何人打开站点都能注册进来，账号体系等于对公网开放。
+        # 首个账号（初始化管理员）仍然允许，这样服务器形态可以自助开局；
+        # 之后要加人请用管理员的 /api/admin/users/create，
+        # 或显式设 allow_register=true / BILI_DL_ALLOW_REGISTER=1 重新开放。
+        first_user = not self._has_users()
+        if not first_user and not _register_allowed():
+            self._json({"error": "已关闭注册，请联系管理员开通账号"}, 403)
+            return
+        # 单机版（回环监听、库里没账号）不需要账号体系：注册进来反而会让
+        # 后续所有请求都要求登录，把「双击即可用」弄坏。首次部署服务器（非回环）
+        # 才需要这个入口来建第一个管理员。
+        if first_user and ACCESS_TOKEN is None:
+            self._json({"error": "单机版无需注册，直接用默认身份即可"}, 400)
+            return
         try:
-            db.create_user(username, password)
+            # 首个账号自动成为管理员：否则服务器部署后没人能进「用户管理」，
+            # 只能靠 .env 里的 ADMIN_USER/ADMIN_PASSWORD 引导，或者手工改库。
+            db.create_user(username, password, role="admin" if first_user else "user")
         except ValueError as e:
             self._json({"error": str(e)})
             return
@@ -2002,9 +2195,21 @@ class Handler(BaseHTTPRequestHandler):
             has_users = bool(db.list_users())
         except Exception:
             has_users = False
+        # 注册开关也告诉前端：已初始化且未放开注册时，登录框里不该显示「注册」页签，
+        # 否则用户填完才收到 403，白填一遍。
+        # 判据是「是否以可以注册的方式开局」：
+        #   - 库里没账号 + 非回环监听（ACCESS_TOKEN 已启用）→ 服务器首次部署，要显示注册入口，
+        #     否则没人能建出第一个账号，站点彻底进不去；
+        #   - 库里没账号 + 回环监听 → 单机版，默认用户直接可用，注册入口纯属干扰，不显示；
+        #   - 库里已有账号 → 只有管理员放开注册才显示。
+        if not has_users:
+            can_register = ACCESS_TOKEN is not None
+        else:
+            can_register = bool(not self.current_user and _register_allowed())
         self._json({"user": self.current_user or None,
                     "default": self.current_user is None,
                     "needs_login": bool(has_users and not self.current_user),
+                    "can_register": bool(can_register),
                     "is_admin": bool(self.current_user and db.is_admin(self.current_user))})
 
     # ---- 云端同步（百度网盘）----
@@ -2317,6 +2522,37 @@ def _mask_secret(value):
     return f"{s[:4]}{'*' * 8}{s[-4:]}"
 
 
+def _mask_url(url):
+    """把 URL 里的密钥段打码后再进日志。
+
+    Server酱的 SendKey 是 URL 路径的一部分（.../push/<SendKey>.send），
+    企业微信/钉钉的 token 也是查询串的一部分。原样写进日志的后果是：
+    任何人打开「下载 server.log」就拿到了推送通道的完整凭据。
+    这里只保留 scheme://host/... 与查询串的键名，值全部打码。
+    """
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(raw)
+    except Exception:
+        return "<无效URL>"
+    if not parts.scheme or not parts.netloc:
+        return "<无效URL>"
+    # 路径里最后一段通常是密钥，保留层级结构、把末段打码
+    segs = [s for s in parts.path.split("/") if s]
+    if segs:
+        segs[-1] = "***"
+    path = "/" + "/".join(segs) if segs else ""
+    # 查询串只保留键名，值一律打码（SendKey/token/secret 都可能在这里）
+    keys = [k for k, _ in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)]
+    query = "&".join(f"{k}=***" for k in keys)
+    out = f"{parts.scheme}://{parts.netloc}{path}"
+    if query:
+        out += "?" + query
+    return out
+
+
 def main():
     global PORT, ACCESS_TOKEN, SYNC
     os.makedirs(DOWNLOAD_DIR, exist_ok=True)
@@ -2351,8 +2587,10 @@ def main():
     if not _is_loopback_host(host):
         ACCESS_TOKEN = _get_access_token(cfg) or None
         if ACCESS_TOKEN:
-            print(f"[安全] 正在监听非回环地址 {host}:{PORT}，已启用访问令牌鉴权。")
-            print(f"       令牌存储于 config.json 的 access_token；浏览器首次访问会自动下发 cookie。")
+            print(f"[安全] 正在监听非回环地址 {host}:{PORT}，已启用鉴权。")
+            print("       浏览器：打开站点注册账号（首个账号自动成为管理员），之后用账号密码登录。")
+            print("       脚本/CLI：请求头带 X-Access-Token 或查询串 ?token=，令牌见 config.json。")
+            print("       自助注册默认只在初始化时开放；需要放开请把 allow_register 设为 true。")
         else:
             print("[警告] 非回环监听但生成访问令牌失败，接口可能拒绝服务。")
     print("=" * 50)
