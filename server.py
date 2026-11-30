@@ -11,6 +11,8 @@ server.py - HTTP 服务器（程序入口）
 
 import os
 import json
+import hmac
+import secrets
 import uuid
 import time
 import base64
@@ -46,11 +48,45 @@ DEFAULT_PORT = 8000
 # 实际监听端口：main() 里按 env BILI_DL_PORT → config["port"] → 8000 解析后覆盖。
 # 以前这里是硬编码 8000，而自动下载又通过 http://127.0.0.1:8000 自调用复用队列，
 # 改端口就静默全挂；现在两处都走 _server_base_url()，只有这一个来源。
+# 未登录也允许访问的接口：只放「不需要任何数据、只为让前端判断要不要弹登录框」的那几个。
+# 其余全部要求登录——尤其是 /api/config、/api/history、/api/status 这类会碰到用户数据或
+# 写操作数据的接口（haoch1.me 实测：匿名 POST /api/history/clear 能清空默认用户历史）。
+_ANON_ALLOWED = frozenset({
+    "/api/me",
+    "/api/login",
+    "/api/register",
+    "/api/logout",
+})
+
+# _has_users() 的缓存：users 表极小，但每个请求都查一次没必要。
+_HAS_USERS_CACHE = None
+_HAS_USERS_AT = 0.0
+_HAS_USERS_TTL = 5.0
+
+# 进程内自调用密钥：自动下载通过内部 HTTP 提交任务，但它既没有会话 cookie，
+# 也不该为了内网调用去伪造登录。用一次性随机串认「自己人」。
+# 只在内存里存在，不落盘、不进日志，重启即换。
+_INTERNAL_TOKEN = secrets.token_urlsafe(24)
+_INTERNAL_HEADER = "X-Internal-Token"
+
 PORT = DEFAULT_PORT
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # 云端同步（百度网盘）：main() 里创建并启动；测试或未启动状态下为 None
 SYNC = None
+
+
+def _is_internal_call(handler):
+    """是否本进程发起的内部调用（自动下载提交任务用）。\n\n    用一次性随机串比对，且只在内存中，外部请求不可能猜到；\n    也不依赖会话，避免自动下载在内网自调用时被登录门禁挡住。\n    """
+    tok = handler.headers.get(_INTERNAL_HEADER) or ""
+    return bool(tok) and hmac.compare_digest(tok, _INTERNAL_TOKEN)
+
+
+def _reset_has_users_cache():
+    """账号表发生变化（注册）后立刻让门禁缓存失效。"""
+    global _HAS_USERS_CACHE, _HAS_USERS_AT
+    _HAS_USERS_CACHE = None
+    _HAS_USERS_AT = 0.0
 
 
 def _kick_sync():
@@ -125,7 +161,6 @@ def _get_access_token(cfg=None):
         tok = (cfg or {}).get("access_token") or ""
         if tok:
             return tok
-        import secrets
         tok = secrets.token_urlsafe(24)
         cfg["access_token"] = tok
         save_config(cfg)   # 注意 save_config 是整文件覆盖，必须先合并再写
@@ -223,7 +258,6 @@ def _autoclean_tasks():
 # ========================================================
 # 多用户会话（内存态，TTL，重启失效；与 _qr_state 风格一致，零依赖）
 # ========================================================
-import secrets as _secrets
 
 SESSION_TTL = 7 * 24 * 3600
 _session_lock = threading.Lock()
@@ -231,7 +265,7 @@ _sessions = {}  # sid -> {"user": username, "expires": float}
 
 
 def _new_session(username):
-    sid = _secrets.token_hex(16)
+    sid = secrets.token_hex(16)
     with _session_lock:
         _sessions[sid] = {"user": username, "expires": time.time() + SESSION_TTL}
     return sid
@@ -658,11 +692,12 @@ def _auto_submit(kind, params, retry_on_full=True):
     data = json.dumps(params, ensure_ascii=False).encode("utf-8")
 
     def _do_post():
-        req = urllib.request.Request(
-            url, data=data,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
+        # 自带 X-Access-Token：非回环监听时 _guard 只认令牌，
+        # 而自调用没有会话 cookie，不带令牌会被 401 挡住（自动下载静默全挂）。
+        headers = {"Content-Type": "application/json", _INTERNAL_HEADER: _INTERNAL_TOKEN}
+        if ACCESS_TOKEN:
+            headers["X-Access-Token"] = ACCESS_TOKEN
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=15) as resp:
             return resp.status == 200
 
@@ -997,12 +1032,41 @@ class Handler(BaseHTTPRequestHandler):
             return
         getattr(self, name)(payload)
 
+    def _has_users(self):
+        """库里是否已有账号（带小缓存，避免每个请求都查一次 users 表）。"""
+        global _HAS_USERS_CACHE, _HAS_USERS_AT
+        now = time.time()
+        if _HAS_USERS_CACHE is not None and now - _HAS_USERS_AT < _HAS_USERS_TTL:
+            return _HAS_USERS_CACHE
+        try:
+            val = bool(db.count_users())
+        except Exception:
+            val = False
+        _HAS_USERS_CACHE, _HAS_USERS_AT = val, now
+        return val
+
     def _guard(self, path):
         """访问控制：仅当监听地址非回环时才要求 token（默认 127.0.0.1 无需鉴权）。
 
         返回 False 表示已拒绝并已写出 401 响应。
         """
-        if ACCESS_TOKEN is None or not path.startswith("/api/"):
+        if not path.startswith("/api/"):
+            return True
+        # 第 0 道：本进程内部自调用（自动下载提交任务）直接放行。
+        if _is_internal_call(self):
+            return True
+        # 第一道：登录门禁。
+        # 库里一旦有账号，就说明这是「服务器部署」形态，未登录的请求一律拒绝。
+        # 不这么做的后果是：匿名访客会回落到 DEFAULT_USER，从而用 default 身份
+        # 读到 /api/config、/api/history，并写入 /api/history/clear、/api/config 等——
+        # 等于没有鉴权（这正是 haoch1.me 上线后被实测出来的问题）。
+        # 单机版库里没有账号，_has_users() 为 False，保持「双击即可用」。
+        if self._has_users() and not self.current_user:
+            if path not in _ANON_ALLOWED:
+                self._json({"error": "未登录", "hint": "请先登录"}, 401)
+                return False
+        # 第二道：令牌门禁（仅在非回环监听时启用，用于脚本/CLI 直连）。
+        if ACCESS_TOKEN is None:
             return True
         if self._has_valid_token():
             return True
@@ -1010,7 +1074,6 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def _has_valid_token(self):
-        import hmac
         # 1) 请求头（curl / 脚本）
         tok = self.headers.get("X-Access-Token") or ""
         # 2) 查询串 ?token=...
@@ -1906,6 +1969,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": str(e)})
             return
         sid = _new_session(username)
+        _reset_has_users_cache()
         self._json({"ok": True, "user": username, "is_admin": db.is_admin(username)},
                     extra_headers=[("Set-Cookie", self._session_cookie(sid))])
 

@@ -282,6 +282,18 @@ def get_user(username):
             conn.close()
 
 
+def count_users():
+    """返回账号总数。用于区分两种「未登录」：单机版（0 个账号，无需登录）
+    与服务器部署（已有账号，必须登录）。"""
+    with _db_lock:
+        conn = _connect()
+        try:
+            row = conn.execute("SELECT COUNT(*) FROM users").fetchone()
+        finally:
+            conn.close()
+    return int(row[0]) if row else 0
+
+
 def user_exists(username):
     return get_user(username) is not None
 
