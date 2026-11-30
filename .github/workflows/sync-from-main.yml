@@ -28,6 +28,7 @@ concurrency:
 permissions:
   contents: write            # 需要 push 回 develop/feature
   issues: write              # 冲突时开 issue
+  actions: write             # 推送后需要显式触发 deploy.yml（见下方说明）
 
 jobs:
   sync:
@@ -89,9 +90,26 @@ jobs:
 
       - name: 推送到 develop/feature
         if: steps.merge.outputs.ok == 'true'
+        id: push
         run: |
           git push origin HEAD:develop/feature
-          echo "已推送；后续 build.yml → deploy.yml 会自动跟进。"
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+          echo "已推送到 develop/feature。"
+
+      # 关键一步：用 GITHUB_TOKEN 推送的提交不会触发其它 workflow
+      # （GitHub 防止递归触发的硬性限制），所以 deploy.yml 不会因上面的 push 自动启动。
+      # 这里显式派发一次，等价于「推送 → 自动部署」的效果。
+      # 注意：workflow_dispatch 触发的 deploy.yml 拿不到 SSH secrets 以外的上下文问题，
+      # 它只按分支 develop/feature 拉代码部署，与 push 触发行为一致。
+      - name: 触发部署 workflow
+        if: steps.push.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          gh workflow run deploy.yml --ref develop/feature
+          echo "已派发 deploy.yml（GITHUB_TOKEN 的推送不会自动触发它）。"
+          echo "提示：deploy.yml 需要仓库已配置 SSH_HOST / SSH_USER / SSH_PRIVATE_KEY；未配置时该 workflow 会失败，但同步本身已完成。"
 
       - name: 冲突时创建/更新 issue
         if: steps.merge.outputs.ok == 'false'

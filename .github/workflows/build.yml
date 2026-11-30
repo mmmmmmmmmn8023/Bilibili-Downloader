@@ -38,4 +38,4 @@ jobs:
         uses: docker://python:3.13-slim
         with:
           entrypoint: /bin/bash
-          args: -c "pip install --no-cache-dir curl_cffi qrcode Pillow && python -m py_compile server.py bilibili.py && python -c 'import server, bilibili; print(\"导入检查通过\")'"
+          args: -c "pip install --no-cache-dir curl_cffi qrcode Pillow && python -m py_compile server.py bilibili.py db.py cloudsync.py && python -c 'import server, bilibili, db, cloudsync; print(\"导入检查通过\")'"
