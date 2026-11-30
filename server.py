@@ -1926,8 +1926,21 @@ class Handler(BaseHTTPRequestHandler):
                     extra_headers=[("Set-Cookie", self._session_cookie("", 0))])
 
     def _api_me(self, _payload=None):
+        """当前会话身份。
+
+        needs_login 是前端决定「是否弹登录框」的唯一依据，刻意区分两种未登录：
+          - 库里一个账号都没有（单机使用）→ needs_login=False，直接进主界面，
+            否则本地单机版一启动就被登录框挡住，完全不可用；
+          - 已有账号但当前没有有效会话（服务器部署）→ needs_login=True。
+        """
+        has_users = False
+        try:
+            has_users = bool(db.list_users())
+        except Exception:
+            has_users = False
         self._json({"user": self.current_user or None,
                     "default": self.current_user is None,
+                    "needs_login": bool(has_users and not self.current_user),
                     "is_admin": bool(self.current_user and db.is_admin(self.current_user))})
 
     # ---- 云端同步（百度网盘）----

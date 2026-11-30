@@ -3122,31 +3122,39 @@ function selfVideoCard(v, favName = "") {
   </div>`;
 }
 
-// ==================== 启动初始化 ====================
-boot();
-
 // ==================== 多用户账号（自建登录/注册/登出）====================
+// 注意：这两个变量必须在 boot() 之前声明——boot() 是 async 但第一个 await 之前
+// 的同步段仍要读它们，放在后面会踩 TDZ（Cannot access before initialization）。
 let currentUser = null;
 let isAdmin = false;
 
 async function boot() {
+  // needsLogin 只在「服务器部署且库里有账号、但当前会话未登录」时为 true。
+  // 单机版（库里没有任何账号）不会弹登录框，直接进主界面——否则本地工具一启动就被挡住。
+  let needsLogin = false;
   try {
     const resp = await fetch("/api/me");
     const d = await resp.json();
     currentUser = d.user || null;
     isAdmin = !!(d && d.is_admin);
+    needsLogin = !!d.needs_login;
   } catch (e) {
     currentUser = null;
     isAdmin = false;
+    needsLogin = false;
   }
   updateUserHeader();
-  if (currentUser) {
-    document.getElementById("loginOverlay").classList.remove("show");
+  const ov = document.getElementById("loginOverlay");
+  if (currentUser || !needsLogin) {
+    if (ov) ov.classList.remove("show");
     initApp();
   } else {
-    document.getElementById("loginOverlay").classList.add("show");
+    if (ov) ov.classList.add("show");
   }
 }
+
+// ==================== 启动初始化 ====================
+boot();
 
 function switchAuthTab(tab) {
   document.getElementById("loginTabBtn").classList.toggle("active", tab === "login");
@@ -3194,9 +3202,9 @@ async function logout() {
   downloadedItems = new Set();
   cookie = "";
   try { localStorage.removeItem("bilibili_sessdata"); } catch (e) {}
-  const ov = document.getElementById("loginOverlay");
-  if (ov) ov.classList.add("show");
   updateUserHeader();
+  // 重新走一遍 boot()：库里还有账号时它会弹登录框，单机版则直接回主界面。
+  await boot();
 }
 
 function updateUserHeader() {

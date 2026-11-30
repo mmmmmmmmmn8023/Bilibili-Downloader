@@ -2170,7 +2170,9 @@
   </div>
 
   <!-- 账号登录 / 注册 覆盖层（自建多用户体系入口） -->
-  <div class="modal-overlay show" id="loginOverlay">
+  <!-- 默认不显示：由 boot() 依据 /api/me 的 needs_login 决定是否弹出，
+       否则单机版（库里无任何账号）启动瞬间会闪一下登录框。 -->
+  <div class="modal-overlay" id="loginOverlay">
     <div class="modal" style="width:340px;">
       <h3 style="margin:0 0 14px;">账号登录</h3>
       <div style="display:flex;gap:8px;margin-bottom:16px;">
