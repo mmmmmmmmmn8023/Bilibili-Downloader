@@ -25,5 +25,12 @@ WORKDIR /app
 COPY server.py bilibili.py db.py cloudsync.py ./
 COPY static/ ./static/
 
+# 以非 root 用户运行：容器一旦被攻破，攻击者无法直接取得宿主挂载目录的 root 权限。
+# 挂载目录（downloads/logs/bypy 及 config.json/bili_history.db）由部署脚本 pre-chown 给 UID 10001。
+RUN useradd -m -u 10001 -s /bin/bash appuser && \
+    mkdir -p /app/downloads /app/logs /app/.bypy && \
+    chown -R appuser:appuser /app
+USER appuser
+
 EXPOSE 8000
 CMD ["python", "server.py"]

@@ -151,13 +151,13 @@ async function searchByQuery(query) {
   `;
 
   try {
-    const url = `/api/search?query=${encodeURIComponent(query)}&cookie=${encodeURIComponent(cookie)}`;
+    const url = `/api/search?query=${encodeURIComponent(query)}`;
     const resp = await fetch(url);
     const data = await resp.json();
 
     if (data.error) {
       document.getElementById("content").innerHTML = `
-        <div class="empty"><div class="icon">😢</div><div>${data.error}</div></div>
+        <div class="empty"><div class="icon">😢</div><div>${escapeHtml(data.error)}</div></div>
       `;
       return;
     }
@@ -192,7 +192,7 @@ async function searchByQuery(query) {
     if (data.warnings && data.warnings.length > 0) {
       const warnDiv = document.createElement("div");
       warnDiv.style.cssText = "padding:10px 15px;margin:10px 0;border-radius:8px;background:#1c2128;border:1px solid #f0883e;color:#f0883e;font-size:13px;";
-      warnDiv.innerHTML = `<b>⚠ 部分功能受限：</b><br>${data.warnings.join("<br>")}<br><br>建议在右上角设置Cookie后重试。`;
+      warnDiv.innerHTML = `<b>⚠ 部分功能受限：</b><br>${data.warnings.map(escapeHtml).join("<br>")}<br><br>建议在右上角设置Cookie后重试。`;
       document.getElementById("content").insertBefore(warnDiv, document.getElementById("content").firstChild);
     }
   } catch (e) {
@@ -901,7 +901,7 @@ async function loadDynPage(page, force) {
   content.innerHTML = `<div class="loading"><div class="spinner"></div>正在加载第 ${page} 页动态...</div>`;
   try {
     const dtypeParam = dynTypeFilter !== "全部" ? `&dtype=${encodeURIComponent(dynTypeFilter)}` : "";
-    const url = `/api/dynamics?uid=${encodeURIComponent(currentUid)}&page=${page}${dtypeParam}&cookie=${encodeURIComponent(cookie)}`;
+    const url = `/api/dynamics?uid=${encodeURIComponent(currentUid)}&page=${page}${dtypeParam}`;
     const resp = await fetch(url);
     const data = await resp.json();
     if (data.error) {
@@ -974,7 +974,7 @@ async function loadVideoPage(page) {
 
   try {
     // 带上最近一次已知有效总数，便于服务端在深页受限时沿用、避免前端误判到底
-    const url = `/api/videos?uid=${encodeURIComponent(currentUid)}&page=${page}&cookie=${encodeURIComponent(cookie)}&last_total=${videoTotal}`;
+    const url = `/api/videos?uid=${encodeURIComponent(currentUid)}&page=${page}&last_total=${videoTotal}`;
     const resp = await fetch(url);
     const data = await resp.json();
 
@@ -994,7 +994,7 @@ async function loadVideoPage(page) {
       return;
     }
     if (data.error) {
-      content.innerHTML = `<div class="empty"><div class="icon">💥</div><div>${data.error}</div></div>`;
+      content.innerHTML = `<div class="empty"><div class="icon">💥</div><div>${escapeHtml(data.error)}</div></div>`;
       return;
     }
 
@@ -1427,7 +1427,7 @@ async function downloadAllDynamics() {
   let page = 1;
   try {
     while (todo.length < 100) {
-      const url = `/api/dynamics?uid=${encodeURIComponent(currentUid)}&page=${page}&cookie=${encodeURIComponent(cookie)}`;
+      const url = `/api/dynamics?uid=${encodeURIComponent(currentUid)}&page=${page}`;
       const resp = await fetch(url);
       const data = await resp.json();
       if (data.error) throw new Error(data.error);
@@ -2285,7 +2285,7 @@ async function addAutoUpManually() {
   inp.placeholder = "正在获取UP主名...";
   let name = "";
   try {
-    const resp = await fetch(`/api/search?query=${encodeURIComponent(uid)}&cookie=${encodeURIComponent(cookie)}`);
+    const resp = await fetch(`/api/search?query=${encodeURIComponent(uid)}`);
     const d = await resp.json();
     name = (d.user && d.user.name) || "";
   } catch (e) { /* 忽略 */ }
@@ -2912,7 +2912,7 @@ let favFolderId = "";     // 当前选中的收藏夹子 TAB（"" = 全部收藏
 // 打开页面时填充 navbar 头像（若已登录）——用户名 + 头像
 async function loadSelfChip() {
   try {
-    const resp = await fetch(`/api/self?cookie=${encodeURIComponent(cookie || "")}`);
+    const resp = await fetch(`/api/self`);
     const data = await resp.json();
     selfInfo = data;
     if (data.login) {
@@ -3002,7 +3002,7 @@ async function loadWatchLater() {
   const box = document.getElementById("selfContent");
   if (box) box.innerHTML = `<div class="empty"><div class="icon">⏳</div><div>正在加载稍后再看…</div></div>`;
   try {
-    const resp = await fetch(`/api/watchlater?cookie=${encodeURIComponent(cookie || "")}`);
+    const resp = await fetch(`/api/watchlater`);
     const data = await resp.json();
     if (data.error) {
       if (box) box.innerHTML = `<div class="empty"><div class="icon">💥</div><div>${escapeHtml(data.error)}</div></div>`;
@@ -3046,7 +3046,7 @@ async function loadFavorites() {
   const box = document.getElementById("selfContent");
   if (box) box.innerHTML = `<div class="empty"><div class="icon">⏳</div><div>正在加载收藏夹…</div></div>`;
   try {
-    const resp = await fetch(`/api/favorites?cookie=${encodeURIComponent(cookie || "")}`);
+    const resp = await fetch(`/api/favorites`);
     const data = await resp.json();
     if (data.error) {
       if (box) box.innerHTML = `<div class="empty"><div class="icon">💥</div><div>${escapeHtml(data.error)}</div></div>`;

@@ -78,6 +78,9 @@ echo "    Caddyfile 已生成（域名：${DOMAIN}）"
 echo "==> [7/7] 构建镜像并启动服务"
 # 运行期目录（含网盘同步凭据 ./bypy）先建好，避免 Docker 以 root 建目录导致写入失败
 mkdir -p downloads logs bypy
+# 以非 root 用户运行容器（Dockerfile USER appuser, UID 10001），
+# 宿主挂载目录必须同属该 UID，否则容器内写入失败。
+chown -R 10001:10001 downloads logs bypy config.json bili_history.db 2>/dev/null || true
 # app 镜像由服务器本地 docker compose build 构建（不使用 GHCR）
 docker compose -f docker-compose.prod.yml up -d --build
 

@@ -304,7 +304,13 @@ TASK_AUTO_CLEANUP_THRESHOLD = 150   # 任务总数超过此值时触发自动清
 #   expires_at 用于前端倒计时与后端过期判定（B站 默认 180 秒）
 # ========================================================
 _qr_lock = threading.Lock()
-_qr_state = {"qrcode_key": None, "image": None, "expires_at": 0, "last_status": None, "last_message": ""}
+_qr_states = {}   # 按用户隔离：{user: state}，避免 A 扫码结果写到 B 的配置
+
+def _get_qr_state(user=None):
+    with _qr_lock:
+        return _qr_states.setdefault(user or DEFAULT_USER,
+                                     {"qrcode_key": None, "image": None, "expires_at": 0,
+                                      "last_status": None, "last_message": ""})
 QR_TTL = 180  # 秒，B站 二维码有效期
 
 
@@ -366,6 +372,16 @@ def _get_session_user(sid):
             return None
         return s["user"]
 
+
+def _del_sessions_for_user(username):
+    """使指定用户的全部会话立即失效（改密/改角色/删号后调用）。"""
+    if not username:
+        return 0
+    with _session_lock:
+        sids = [sid for sid, sess in _sessions.items() if sess.get("user") == username]
+        for sid in sids:
+            _sessions.pop(sid, None)
+    return len(sids)
 
 def _del_session(sid):
     if sid:
@@ -743,7 +759,7 @@ def _do_auto_check(label="定时检查", user=None):
         _auto_busy = False
 
 
-def _schedule_next_check():
+def _schedule_next_check(user=None):
     """安排下一次定时检查（由前一次检查完成时调用，形成闭环）。
     每次读取最新 config 中的 auto_interval 和 auto_schedule_enabled，
     如果关闭则不安排下一次。
@@ -751,14 +767,14 @@ def _schedule_next_check():
     global _auto_schedule_timer
     try:
         with _auto_schedule_lock:
-            cfg = load_config()
+            cfg = load_config(user)
             enabled = cfg.get("auto_schedule_enabled", False)
             if not enabled:
                 auto_log("定时检查已关闭，停止调度")
                 _auto_schedule_timer = None
                 return
             interval = max(MIN_AUTO_INTERVAL, int(cfg.get("auto_interval", DEFAULT_AUTO_INTERVAL) or DEFAULT_AUTO_INTERVAL))
-            _auto_schedule_timer = threading.Timer(interval, _run_scheduled_check)
+            _auto_schedule_timer = threading.Timer(interval, lambda: _run_scheduled_check(user))
             _auto_schedule_timer.daemon = True
             _auto_schedule_timer.start()
             mm = interval // 60
@@ -770,10 +786,10 @@ def _schedule_next_check():
         raise
 
 
-def _run_scheduled_check():
-    """定时器回调：执行检查，完成后安排下一次。"""
-    _do_auto_check(label="定时检查")
-    _schedule_next_check()
+def _run_scheduled_check(user=None):
+    """定时器回调：执行检查，完成后安排下一次。user 由闭包携带。"""
+    _do_auto_check(label="定时检查", user=user)
+    _schedule_next_check(user=user)
 
 
 def start_auto_scheduler():
@@ -793,7 +809,7 @@ def start_auto_scheduler():
     mm = interval // 60
     auto_log(f"定时检查已启用，间隔 {mm} 分钟")
     # 首次不立即检查，等一个间隔后再开始（避免启动时立即消耗请求额度）
-    _schedule_next_check()
+    _schedule_next_check(user=None)
 
 
 def stop_auto_scheduler():
@@ -2015,12 +2031,12 @@ class Handler(BaseHTTPRequestHandler):
         JSON）不会出现在响应里。前端本来也不用 params，重试在服务端用完整字典。
         """
         _autoclean_tasks()
-        self._json({"tasks": snapshot_tasks()})
+        self._json({"tasks": snapshot_tasks(user=self.current_user or DEFAULT_USER)})
 
     def _api_cancel_task(self, data):
         """取消一条进行中/排队的下载任务。"""
         task_id = data.get("task_id", "")
-        t = get_task(task_id)
+        t = get_task(task_id, user=self.current_user or DEFAULT_USER)
         if not t:
             self._json({"ok": False, "error": "任务不存在"})
             return
@@ -2045,7 +2061,7 @@ class Handler(BaseHTTPRequestHandler):
     def _api_retry_task(self, data):
         """重试一条失败/已取消的任务（用其保存的 params 重新入队）。"""
         task_id = data.get("task_id", "")
-        t = get_task(task_id)
+        t = get_task(task_id, user=self.current_user or DEFAULT_USER)
         if not t:
             self._json({"ok": False, "error": "任务不存在"})
             return
@@ -2053,7 +2069,7 @@ class Handler(BaseHTTPRequestHandler):
         dup_key = self._task_bvid(t) if params else ""
         # 去重：若已有同 bvid/动态 id 的进行中任务，跳过重复提交，避免列表出现重复任务
         if dup_key:
-            for tid, ot in snapshot_tasks(public=False).items():
+            for tid, ot in snapshot_tasks(public=False, user=self.current_user or DEFAULT_USER).items():
                 if tid == task_id:
                     continue
                 if ot.get("status") in TASK_ACTIVE_STATUS and self._task_bvid(ot) == dup_key:
@@ -2080,12 +2096,15 @@ class Handler(BaseHTTPRequestHandler):
         targets = ("done",) if scope != "all" else ("done", "error", "cancelled")
         removed = 0
         with tasks_lock:
+            _owner = self.current_user or DEFAULT_USER
             for tid in list(download_tasks.keys()):
-                if download_tasks[tid].get("status") in targets:
+                _task_owner = (download_tasks[tid].get("params") or {}).get("user") or DEFAULT_USER
+                if _task_owner == _owner and download_tasks[tid].get("status") in targets:
                     download_tasks.pop(tid, None)
                     removed += 1
             active = sum(1 for t in download_tasks.values()
-                         if t.get("status") not in ("done", "error", "cancelled"))
+                         if ((t.get("params") or {}).get("user") or DEFAULT_USER) == _owner
+                         and t.get("status") not in ("done", "error", "cancelled"))
         if scope == "all" and not active:
             clear_all_cancels()  # 没有在跑的任务时才清取消标记集
         self._json({"ok": True, "removed": removed, "active_kept": active})
@@ -2144,7 +2163,7 @@ class Handler(BaseHTTPRequestHandler):
         save_config(config)
         # 若涉及 TLS 校验开关，立即同步到运行中的 API 客户端
         if "insecure_tls" in data:
-            bilibili.VERIFY_SSL = not config.get("insecure_tls", True)
+            bilibili.VERIFY_SSL = not config.get("insecure_tls", False)
         # 如果保存的配置涉及定时检查，重建调度器
         if "auto_interval" in data or "auto_schedule_enabled" in data:
             stop_auto_scheduler()
@@ -2347,6 +2366,8 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def _api_sync_status(self, params=None):
+        if not self._require_sync_admin():
+            return
         if SYNC is None:
             self._json({"ok": False, "enabled": False, "error": "云同步未初始化"}, 503)
             return
@@ -2369,6 +2390,8 @@ class Handler(BaseHTTPRequestHandler):
         self._json(SYNC.scan_now())
 
     def _api_sync_auth_url(self, params=None):
+        if not self._require_sync_admin():
+            return
         if SYNC is None:
             self._json({"ok": False, "error": "云同步未初始化"}, 503)
             return
@@ -2420,6 +2443,7 @@ class Handler(BaseHTTPRequestHandler):
         new_pw = data.get("new_password") or ""
         try:
             db.reset_user_password(username, new_pw)
+            _del_sessions_for_user(username)
         except ValueError as e:
             self._json({"error": str(e)})
             return
@@ -2432,6 +2456,7 @@ class Handler(BaseHTTPRequestHandler):
         role = data.get("role") or "user"
         try:
             db.set_user_role(username, role)
+            _del_sessions_for_user(username)
         except ValueError as e:
             self._json({"error": str(e)})
             return
@@ -2444,6 +2469,7 @@ class Handler(BaseHTTPRequestHandler):
         delete_history = bool(data.get("delete_history"))
         try:
             db.delete_user(username, delete_history)
+            _del_sessions_for_user(username)
         except ValueError as e:
             self._json({"error": str(e)})
             return
@@ -2532,12 +2558,14 @@ class Handler(BaseHTTPRequestHandler):
             buf = BytesIO()
             img.save(buf, format="PNG")
             b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            _qr_user = self.current_user or DEFAULT_USER
+            st = _get_qr_state(_qr_user)
             with _qr_lock:
-                _qr_state["qrcode_key"] = gen["qrcode_key"]
-                _qr_state["image"] = b64
-                _qr_state["expires_at"] = time.time() + QR_TTL
-                _qr_state["last_status"] = "scanning"
-                _qr_state["last_message"] = "等待扫码"
+                st["qrcode_key"] = gen["qrcode_key"]
+                st["image"] = b64
+                st["expires_at"] = time.time() + QR_TTL
+                st["last_status"] = "scanning"
+                st["last_message"] = "等待扫码"
             self._json({"ok": True, "qrcode_key": gen["qrcode_key"],
                         "image": b64, "expires_in": QR_TTL})
         except Exception as e:
@@ -2547,7 +2575,9 @@ class Handler(BaseHTTPRequestHandler):
         """轮询扫码状态。前端传入 qrcode_key（或直接用服务端缓存的）。
         成功时把完整 cookie 同步进配置（sessdata 取 SESSDATA 值），并回传登录信息。
         """
-        key = (data or {}).get("qrcode_key") or _qr_state.get("qrcode_key")
+        _qr_user = self.current_user or DEFAULT_USER
+        st = _get_qr_state(_qr_user)
+        key = (data or {}).get("qrcode_key") or st.get("qrcode_key")
         if not key:
             self._json({"ok": False, "error": "请先生成二维码"})
             return
@@ -2559,8 +2589,8 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         with _qr_lock:
-            _qr_state["last_status"] = res["status"]
-            _qr_state["last_message"] = res.get("message", "")
+            st["last_status"] = res["status"]
+            st["last_message"] = res.get("message", "")
 
         if res["status"] == "success" and res.get("cookie"):
             cookie = res["cookie"]
@@ -2571,7 +2601,7 @@ class Handler(BaseHTTPRequestHandler):
                 if part.startswith("SESSDATA="):
                     sess = part[len("SESSDATA="):]
                     break
-            _user = self.current_user or DEFAULT_USER
+            _user = _qr_user
             cfg = load_config(_user)
             if not sess:
                 # 理论上不会走到这里（qr_poll 已校验 cookie 含 SESSDATA）
@@ -2581,7 +2611,7 @@ class Handler(BaseHTTPRequestHandler):
             # 其它接口自行拼 "SESSDATA=" + 值；不再兜底存整串，避免混入其它字段。
             cfg["sessdata"] = sess
             save_config(cfg, _user)
-            bilibili.VERIFY_SSL = not cfg.get("insecure_tls", True)
+            bilibili.VERIFY_SSL = not cfg.get("insecure_tls", False)
             # 用新 cookie 取登录信息，回传前端
             info = BilibiliAPI(cookie).get_self_info() if cookie else {"login": False}
             # 只回传登录结果与掩码：明文 SESSDATA 已写入 config.json，前端不需要也不该持有。
@@ -2596,14 +2626,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_qr_status(self, _payload=None):
         """查询当前二维码的剩余有效期与最近状态（供前端刷新倒计时/过期判定）。"""
+        st = _get_qr_state(self.current_user or DEFAULT_USER)
         with _qr_lock:
-            expires = _qr_state.get("expires_at", 0)
+            expires = st.get("expires_at", 0)
             remain = max(0, int(expires - time.time()))
             self._json({
                 "ok": True,
-                "has_qr": bool(_qr_state.get("qrcode_key")),
+                "has_qr": bool(st.get("qrcode_key")),
                 "expires_in": remain,
-                "status": _qr_state.get("last_status"),
+                "status": st.get("last_status"),
             })
 
     def _preflight_check(self, cookie):
@@ -2688,7 +2719,7 @@ def main():
         print(f"  管理员账号已就绪: {_admin_user}")
     cfg = load_config()
     # 根据配置初始化 TLS 校验开关（默认 insecure_tls=true → 不校验，兼容代理/抓包）
-    bilibili.VERIFY_SSL = not cfg.get("insecure_tls", True)
+    bilibili.VERIFY_SSL = not cfg.get("insecure_tls", False)
     # 端口：env BILI_DL_PORT > config["port"] > 8000（旧版硬编码 8000，自动下载自调用也跟着挂）
     PORT, port_src = _resolve_port(cfg)
     # 监听地址：优先用环境变量 BIND_HOST（compose 中设为 0.0.0.0，供同网络 Caddy 反代）；

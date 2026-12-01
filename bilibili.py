@@ -363,14 +363,20 @@ TASK_PUBLIC_FIELDS = (
 TASK_ACTIVE_STATUS = ("queued", "downloading", "merging", "cancelling", "retrying")
 
 
-def get_task(task_id):
-    """取一条任务的浅拷贝（不含锁）。调用方只读时安全，写入请用 update_task。"""
+def get_task(task_id, user=None):
+    """取一条任务的浅拷贝。user 非空时只返回属于该用户的任务。"""
     with tasks_lock:
         t = download_tasks.get(task_id)
-        return dict(t) if t else None
+        if not t:
+            return None
+        if user is not None:
+            owner = (t.get("params") or {}).get("user") or "default"
+            if owner != user:
+                return None
+        return dict(t)
 
 
-def snapshot_tasks(public=True):
+def snapshot_tasks(public=True, user=None):
     """返回全部任务快照。
 
     public=True（默认）：只保留 TASK_PUBLIC_FIELDS，剔除 params（含 cookie）等敏感数据，
@@ -378,6 +384,9 @@ def snapshot_tasks(public=True):
     """
     with tasks_lock:
         items = [(tid, dict(t)) for tid, t in download_tasks.items()]
+    if user is not None:
+        items = [(tid, t) for tid, t in items
+                 if ((t.get("params") or {}).get("user") or "default") == user]
     if not public:
         return {tid: t for tid, t in items}
     out = {}
@@ -2053,7 +2062,10 @@ class BilibiliAPI:
             if ffmpeg and len(seg_paths) > 1:
                 update_task(task_id, "merging", int(progress_base + progress_span * 0.80), "正在合并分段视频")
                 cmd = [ffmpeg, "-y", "-i", "concat:" + "|".join(seg_paths), "-c", "copy", output_path]
-                subprocess.run(cmd, capture_output=True, timeout=600)
+                _merged = subprocess.run(cmd, capture_output=True, timeout=600)
+                if _merged.returncode != 0:
+                    _err = _merged.stderr.decode("utf-8", "replace")[-500:] if _merged.stderr else ""
+                    raise RuntimeError(f"分段合并失败(ffmpeg returncode={_merged.returncode}): {_err}")
                 for sp in seg_paths:
                     try:
                         os.remove(sp)
@@ -2194,6 +2206,8 @@ class BilibiliAPI:
                 os.makedirs(os.path.dirname(part_path) or ".", exist_ok=True)
                 r = self.session.get(url, headers=hdrs, timeout=60, verify=VERIFY_SSL, stream=True)
                 r.raise_for_status()
+                if r.status_code != 206:
+                    raise RuntimeError(f"分段下载失败：期望 HTTP 206，实际 {r.status_code}")
                 with open(part_path, "wb") as pf:
                     for chunk in r.iter_content(chunk_size=1024 * 512):
                         pf.write(chunk)
