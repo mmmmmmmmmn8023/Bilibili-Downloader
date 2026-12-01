@@ -174,6 +174,17 @@ def init_db():
             )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sync_status ON sync_files(status)")
 
+            # 会话持久化：sid -> username。放在持久化卷 data/bili_history.db 里，
+            # 容器重建（部署）后旧 cookie 依然有效，不至于每次刷新都要重新登录。
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS sessions (
+                    sid       TEXT PRIMARY KEY,
+                    username  TEXT NOT NULL,
+                    expires   REAL NOT NULL
+                )"""
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires)")
+
             # 列迁移（针对旧库：downloads 无 user 列 / users 无 role 列）必须在建索引前、
             # 且复用同一连接执行，否则旧库建 idx_user 会因 schema 缓存失败
             _ensure_user_column(conn)
@@ -255,6 +266,67 @@ def hash_password(pw):
 def verify_password(pw, salt, stored_hash):
     dk = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), bytes.fromhex(salt), PBKDF2_ITERS)
     return hmac.compare_digest(dk.hex(), stored_hash)
+
+
+# ----------------------- 会话持久化 -----------------------
+def create_session(sid, username, expires):
+    """写入会话；顺带清掉过期行，避免表无限增长。"""
+    with _db_lock:
+        conn = _connect()
+        try:
+            conn.execute("DELETE FROM sessions WHERE expires < ?", (time.time(),))
+            conn.execute(
+                "INSERT OR REPLACE INTO sessions(sid, username, expires) VALUES (?,?,?)",
+                (sid, username, expires),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_session(sid):
+    """返回会话对应的用户名；不存在/过期返回 None（顺手清理过期行）。"""
+    if not sid:
+        return None
+    with _db_lock:
+        conn = _connect()
+        try:
+            r = conn.execute("SELECT username, expires FROM sessions WHERE sid=?", (sid,)).fetchone()
+            if not r:
+                return None
+            if r[1] < time.time():
+                conn.execute("DELETE FROM sessions WHERE sid=?", (sid,))
+                conn.commit()
+                return None
+            return r[0]
+        finally:
+            conn.close()
+
+
+def delete_session(sid):
+    if not sid:
+        return
+    with _db_lock:
+        conn = _connect()
+        try:
+            conn.execute("DELETE FROM sessions WHERE sid=?", (sid,))
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def delete_sessions_for_user(username):
+    """使某用户全部会话失效（改密/改角色/删号后调用）。"""
+    if not username:
+        return 0
+    with _db_lock:
+        conn = _connect()
+        try:
+            cur = conn.execute("DELETE FROM sessions WHERE username=?", (username,))
+            conn.commit()
+            return cur.rowcount or 0
+        finally:
+            conn.close()
 
 
 # ----------------------- 用户管理 -----------------------

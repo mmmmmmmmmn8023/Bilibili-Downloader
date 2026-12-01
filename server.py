@@ -378,44 +378,41 @@ def _autoclean_tasks():
 # ========================================================
 
 SESSION_TTL = 7 * 24 * 3600
-_session_lock = threading.Lock()
-_sessions = {}  # sid -> {"user": username, "expires": float}
+_session_lock = threading.Lock()  # 保留以兼容旧引用；会话主体已持久化到 db.sessions
+_sessions = {}  # 仅作兼容占位，真实会话以 SQLite 的 sessions 表为准
 
 
 def _new_session(username):
     sid = secrets.token_hex(16)
-    with _session_lock:
-        _sessions[sid] = {"user": username, "expires": time.time() + SESSION_TTL}
+    db.create_session(sid, username, time.time() + SESSION_TTL)
     return sid
 
 
 def _get_session_user(sid):
     if not sid:
         return None
-    with _session_lock:
-        s = _sessions.get(sid)
-        if not s:
-            return None
-        if s["expires"] < time.time():
-            _sessions.pop(sid, None)
-            return None
-        return s["user"]
+    try:
+        return db.get_session(sid)
+    except Exception:
+        return None
 
 
 def _del_sessions_for_user(username):
     """使指定用户的全部会话立即失效（改密/改角色/删号后调用）。"""
     if not username:
         return 0
-    with _session_lock:
-        sids = [sid for sid, sess in _sessions.items() if sess.get("user") == username]
-        for sid in sids:
-            _sessions.pop(sid, None)
-    return len(sids)
+    try:
+        return db.delete_sessions_for_user(username)
+    except Exception:
+        return 0
+
 
 def _del_session(sid):
     if sid:
-        with _session_lock:
-            _sessions.pop(sid, None)
+        try:
+            db.delete_session(sid)
+        except Exception:
+            pass
 
 
 def _current_sid(handler):
