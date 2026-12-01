@@ -670,6 +670,36 @@ class BilibiliAPI:
             raise Exception(f"服务器返回异常 (status={resp.status_code})，可能是请求过于频繁")
         return resp.json()
 
+    def get_up_card(self, uid):
+        """按 UID 取 UP 主卡片（头像/昵称），走 B站 web-interface/card 接口。
+
+        这个接口**不需要 SESSDATA**，实测稳定可用；专门用作收藏列表头像兜底：
+        get_user_info() 在 SESSDATA 失效时会降级到方案3/4（只有昵称、face 为空），
+        前端可拿 card 把头像补回来。偶发 -352 风控时返回 None，由前端冷却重试。
+        """
+        try:
+            data = self._api_get(
+                "https://api.bilibili.com/x/web-interface/card",
+                params={"mid": uid, "photo": "true"},
+            )
+        except Exception:
+            return None
+        if not isinstance(data, dict) or data.get("code") != 0:
+            return None
+        card = (data.get("data") or {}).get("card") or {}
+        if not card:
+            return None
+        face = str(card.get("face") or "")
+        if face.startswith("http://"):
+            face = "https://" + face[len("http://"):]
+        if not face.startswith("https://"):
+            face = ""
+        return {
+            "uid": str(card.get("mid") or uid),
+            "name": str(card.get("name") or ""),
+            "face": face,
+        }
+
     # -------------------- 解析用户输入 --------------------
 
     @staticmethod

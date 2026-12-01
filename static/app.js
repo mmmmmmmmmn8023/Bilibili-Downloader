@@ -55,6 +55,47 @@ let selectedDynamics = new Set(); // 勾选的动态id
 // 下载任务→项目映射（用于检测下载成功后标记"已下载"）
 let taskItemMap = {};  // { task_id: { type: "video"|"dynamic", id: "bvid"|dynamic_id } }
 
+// ==================== B站登录门禁（前端侧）====================
+// 后端只判「是否填了 SESSDATA」，空值直接 412；前端这里补上「填了但确认失效」的拦截。
+// 关键约束（用户确认）：只有 verifyCookie() 明确得到 reason=expired 才设 __biliExpired=true；
+// 风控 blocked / 网络 error 一律放行+警告，绝不误判成登录失效。
+// /api/up_card 是免 SESSDATA 的头像兜底接口，故意不放进拦截名单。
+const _BILI_GATE_PATHS = [
+  "/api/search", "/api/videos", "/api/dynamics", "/api/video_pages", "/api/video_page_counts",
+  "/api/self", "/api/watchlater", "/api/favorites",
+  "/api/download/video", "/api/download/dynamic", "/api/auto/status",
+];
+function _isBiliGateUrl(url) {
+  try {
+    const p = new URL(String(url), location.href).pathname;
+    return _BILI_GATE_PATHS.indexOf(p) !== -1;
+  } catch (e) { return false; }
+}
+function _biliGatePrompt(msg) {
+  try { showToast(msg || "请先设置 B站 SESSDATA 或扫码登录"); } catch (e) {}
+  try { openCookieModal(); } catch (e) {}
+}
+const _nativeFetch = window.fetch.bind(window);
+window.fetch = async function (url, options) {
+  const gated = _isBiliGateUrl(url);
+  if (gated && window.__biliExpired === true) {
+    _biliGatePrompt("⚠ SESSDATA 已失效，请重新设置或扫码登录");
+    return new Response(JSON.stringify({
+      error: "SESSDATA 已失效，请重新设置或扫码登录",
+      code: -101,
+      need_bili_login: true,
+    }), { status: 412, headers: { "Content-Type": "application/json" } });
+  }
+  const resp = await _nativeFetch(url, options);
+  if (gated && resp.status === 412) {
+    try {
+      const d = await resp.clone().json();
+      if (d && d.need_bili_login) _biliGatePrompt();
+    } catch (e) {}
+  }
+  return resp;
+};
+
 // ==================== 初始化（页面加载时自动读取保存的SESSDATA）====================
 
 async function initApp() {
@@ -253,6 +294,37 @@ async function syncFavUpsFromServer() {
   } catch (e) {
     // 网络异常时继续用本地缓存
   }
+  refillMissingFaces();
+}
+
+// 头像兜底：SESSDATA 失效时 get_user_info() 只给昵称没有头像，
+// 用免登录的 /api/up_card 把缺口补回来。每轮最多 6 个，失败的冷却 24 小时。
+let _favFaceRetryAt = {};
+async function refillMissingFaces() {
+  const now = Date.now();
+  const missing = favUps.filter((u) => {
+    if (u.face) return false;
+    return now >= (_favFaceRetryAt[u.uid] || 0);
+  }).slice(0, 6);
+  if (!missing.length) return;
+  let changed = false;
+  for (const u of missing) {
+    try {
+      const resp = await fetch("/api/up_card?mid=" + encodeURIComponent(u.uid));
+      if (!resp.ok) { _favFaceRetryAt[u.uid] = Date.now() + 24 * 3600 * 1000; continue; }
+      const d = await resp.json();
+      if (d.ok && d.face && /^https?:\/\//i.test(d.face)) {
+        u.face = d.face;
+        if (!u.name && d.name) u.name = d.name;
+        changed = true;
+      } else {
+        _favFaceRetryAt[u.uid] = Date.now() + 24 * 3600 * 1000;
+      }
+    } catch (e) {
+      _favFaceRetryAt[u.uid] = Date.now() + 24 * 3600 * 1000;
+    }
+  }
+  if (changed) { renderFavUps(); persistFavUps(); }
 }
 
 // 列表变化后：本地缓存 + 上报服务端（失败不影响界面使用）
@@ -277,9 +349,10 @@ function renderFavUps() {
   box.innerHTML = favUps.map((u) => {
     const uid = String(u.uid);
     const init = (u.name || "?").slice(0, 1);
+    const placeholder = `<span class="fav-up-avatar" style="${u.face ? "display:none;" : ""}display:flex;align-items:center;justify-content:center;background:#fb7299;color:#fff;font-size:12px;">${escapeHtml(init)}</span>`;
     const face = u.face
-      ? `<img class="fav-up-avatar" src="${u.face}" onerror="this.style.visibility='hidden'">`
-      : `<span class="fav-up-avatar" style="display:flex;align-items:center;justify-content:center;background:#fb7299;color:#fff;font-size:12px;">${escapeHtml(init)}</span>`;
+      ? `<img class="fav-up-avatar" src="${escapeAttr(u.face)}" onerror="var p=this.nextElementSibling;if(p){this.style.display='none';p.style.display='flex';}else{this.style.visibility='hidden';}">` + placeholder
+      : placeholder;
     const name = escapeHtml(u.name || ("UID:" + uid));
     return `<div class="fav-up-item" onclick="searchByQuery('${uid}')" title="${name}">
       ${face}
@@ -2642,6 +2715,7 @@ async function verifyCookie() {
       txt.textContent = "✅ 已登录";
       // cookie 重新有效后，重置"已因失效弹过窗"标记，允许下次过期再自动弹
       window.__cookieExpiredPrompted = false;
+      window.__biliExpired = false;  // 解除前端 B站接口门禁
       // 服务端已保存 SESSDATA：前端不再同步明文（安全改造），后续请求留空由后端兜底
       if (!cookie && d.has_sessdata) {
         serverHasCookie = true;
@@ -2650,18 +2724,19 @@ async function verifyCookie() {
       statusEl.dataset.state = "empty";
       txt.textContent = "未设置Cookie";
     } else if (d.reason === "expired") {
-      // 真正登录态失效（cookie 存在但 B站返回未登录）→ 自动弹出 Cookie 设置窗口
+      // 真正登录态失效（cookie 存在但 B站返回未登录）→ 拦截 B站接口 + 提示
       statusEl.dataset.state = "warn";
       txt.textContent = "⚠ SESSDATA已过期，请重新设置";
+      window.__biliExpired = true;
       autoOpenCookieOnProblem();
     } else if (d.reason === "blocked") {
-      // 风控/网络受限，并非 cookie 过期 —— 不要误报"已过期"
+      // 风控/网络受限，并非 cookie 过期 —— 放行 + 警告，绝不设 __biliExpired
       statusEl.dataset.state = "warn";
-      txt.textContent = "⚠ 验证受限（风控/网络），稍后重试";
+      txt.textContent = "⚠ 验证受限（风控/网络），功能仍可用，稍后重试";
     } else {
-      // reason === "error" 等请求异常：保留"已设置但未验证"，不误报过期
+      // reason === "error" 等请求异常：放行 + 警告，不误报过期、不拦接口
       statusEl.dataset.state = "checking";
-      txt.textContent = "Cookie已设置（验证失败）";
+      txt.textContent = "Cookie已设置（验证受限，功能仍可用）";
     }
   } catch (e) {
     // 网络异常时退回"已设置但未验证"的提示，不误报过期
