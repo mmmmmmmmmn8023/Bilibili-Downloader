@@ -400,9 +400,14 @@ def load_config(user=None):
     return db.load_user_config(user or DEFAULT_USER)
 
 
-def get_download_base():
-    """下载根目录：优先用配置里的 download_dir，否则用默认 DOWNLOAD_DIR"""
-    d = (load_config().get("download_dir") or "").strip()
+def get_download_base(user=None):
+    """下载根目录：优先用配置里的 download_dir，否则用默认 DOWNLOAD_DIR。
+
+    user 必须显式传入的场景：executor 线程（_run_download）里没有 handler，
+    _req_user_local 取不到当前用户，会退回 default 的下载目录 —— 多用户部署下
+    别人的文件会落到 default 用户目录里。
+    """
+    d = (load_config(user).get("download_dir") or "").strip()
     return d or DOWNLOAD_DIR
 
 
@@ -420,6 +425,25 @@ def save_config(config, user=None):
 _DYN_STATE = {}   # uid -> {"items":[parsed...], "offset":"", "has_more":bool, "cached_at":float}
 _dyn_lock = threading.Lock()
 _DYN_TTL = 300    # 缓冲 TTL（秒）：5 分钟，超时自动失效重新拉取
+_DYN_MAX_UIDS = 64  # 缓冲最多保留多少个 UID 的动态；超出按最久未用淘汰（防内存无限增长）
+
+
+def _evict_dyn_state_locked():
+    """淘汰最久未用的 UID 缓冲（调用方必须已持 _dyn_lock）。
+
+    以前只有「再次访问该 uid」时才会 pop 过期项 —— 多用户部署下
+    每个被访问过的 uid 都留一份缓冲，内存随历史访问量线性增长且永不释放。
+    """
+    if len(_DYN_STATE) <= _DYN_MAX_UIDS:
+        return
+    # 先按 TTL 清过期项，仍超限再按 cached_at 从旧到新踢掉多余的
+    now = time.time()
+    for k in [k for k, v in _DYN_STATE.items() if v.get("cached_at") and now - v["cached_at"] > _DYN_TTL]:
+        _DYN_STATE.pop(k, None)
+    if len(_DYN_STATE) > _DYN_MAX_UIDS:
+        overflow = len(_DYN_STATE) - _DYN_MAX_UIDS
+        for k, _ in sorted(_DYN_STATE.items(), key=lambda kv: kv[1].get("cached_at", 0))[:overflow]:
+            _DYN_STATE.pop(k, None)
 
 
 def _reset_dyn_state(uid):
@@ -428,26 +452,58 @@ def _reset_dyn_state(uid):
         _DYN_STATE.pop(uid, None)
 
 
-def _ensure_dyn_buffer(uid, api, target_count):
-    """确保缓冲里至少有 target_count 条动态；不够就按游标继续翻页拉取。
-    每次翻页至多补【一批】（B站 每批约 10~20 条），网络 IO 在锁外进行，
-    并且每批之间 sleep 0.3s 限流，避免连续请求触发 B站「请求过于频繁」(-412/-799)。
-    按 id 去重，防止游标分页批间重叠导致重复。
+def _drop_expired_dyn_state(uid):
+    """TTL 过期就丢弃该 UID 的缓冲（必须在补缓冲之前调用）。
+
+    以前只在 _dyn_buffer_snapshot 里做过期判定，而 _api_dynamics 是
+    「先 _ensure_dyn_buffer、再 snapshot」：
+      ensure 看到旧缓冲还够（cached_at 里没到期判据）就直接 return，
+      snapshot 随即发现过期、pop 掉并返回空 →
+      结果页返回 0 条 + has_more=False，前端显示「没有更多动态了」，
+      而这次翻页真正发的那个 B 站请求结果被整个丢弃。
+    把过期判定前移，让 ensure 从空缓冲重新开始拉。
     """
-    while True:
+    with _dyn_lock:
+        st = _DYN_STATE.get(uid)
+        if not st:
+            return
+        cached_at = st.get("cached_at", 0)
+        if cached_at and time.time() - cached_at > _DYN_TTL:
+            _DYN_STATE.pop(uid, None)
+
+
+def _ensure_dyn_buffer(uid, api, target_count, max_batches=1):
+    """确保缓冲里至少有 target_count 条动态；不够就按游标继续翻页拉取。
+    网络 IO 在锁外进行，每批之间 sleep 0.3s 限流，避免连续请求触发 B站 -412/-799。
+    按 id 去重，防止游标分页批间重叠导致重复。
+
+    max_batches: 本次调用最多补几批（防止单个 HTTP 请求内连环打 B 站）。
+    批量补拉后必须续期 cached_at，否则 TTL 从「首次创建」起算，
+    活跃用户翻到第 N 页时缓冲照样整体过期，又撞上前面那种空页。
+    返回本次实际补了几批，供调用方判断是否还要继续。
+    """
+    fetched = 0
+    while fetched < max_batches:
         with _dyn_lock:
             st = _DYN_STATE.setdefault(uid, {"items": [], "offset": "", "has_more": True, "cached_at": time.time()})
             if len(st["items"]) >= target_count or not st["has_more"]:
-                return
+                return fetched
             offset = st["offset"]
         # —— 在锁外做网络请求，避免持锁阻塞其他请求 ——
         try:
             batch, next_offset, has_more = api.fetch_dynamics_batch(uid, offset)
         except Exception:
-            # 网络异常不置 has_more=False（下次调用仍可重试），仅回退本次翻页
-            return
+            # 网络异常不置 has_more=False（下次调用仍可重试），仅回退本次翻页。
+            # 但如果这是本轮的第一批、缓冲还是空的，就把异常抛出去：否则前端拿到
+            # 0 条 + has_more=True 的空页，看起来像「这个 UP 没动态」，比报错更难排查。
+            if fetched == 0:
+                with _dyn_lock:
+                    empty = not _DYN_STATE.get(uid, {}).get("items")
+                if empty:
+                    raise
+            return fetched
         with _dyn_lock:
-            st = _DYN_STATE.setdefault(uid, {"items": [], "offset": "", "has_more": True})
+            st = _DYN_STATE.setdefault(uid, {"items": [], "offset": "", "has_more": True, "cached_at": time.time()})
             # 去重键：动态 id 唯一；同 bvid 仅对同类标签去重（投稿视频/动态视频），
             # 不互相过滤转发（type_label="转发"）与投稿视频（type_label="视频"）。
             existing = {d.get("id") for d in st["items"]}
@@ -475,23 +531,34 @@ def _ensure_dyn_buffer(uid, api, target_count):
                 st["has_more"] = False
             else:
                 st["offset"] = next_offset
+            st["cached_at"] = time.time()  # 每次补批次续期，避免活跃用户被 TTL 误伤
+            _evict_dyn_state_locked()
+        fetched += 1
         if not batch:
+            # 空批次（B 站返回空列表或全被去重）→ 视为到底，停止继续翻
             with _dyn_lock:
-                _DYN_STATE.setdefault(uid, {"items": [], "offset": "", "has_more": True})["has_more"] = False
-            break
+                _DYN_STATE.setdefault(uid, {"items": [], "offset": "", "has_more": True, "cached_at": time.time()})["has_more"] = False
+            return fetched
         time.sleep(0.3)  # 限流保护
+    return fetched
 
 
 def _dyn_buffer_snapshot(uid):
     """读取缓冲快照：已解析列表、是否还有更多、累计条数、图文(type==image)条数。
-    如果缓冲已超过 TTL，视为失效并清空，让调用方重新拉取。"""
+    如果缓冲已超过 TTL，视为失效并清空，让调用方重新拉取。
+
+    返回的 items 是浅拷贝：调用方会往元素上写 downloaded 等按用户不同的字段，
+    直接返回 st["items"] 会让这些字段留在共享缓冲里，导致 A 用户的已下载标记被 B 用户看到。
+    """
     with _dyn_lock:
         st = _DYN_STATE.get(uid, {"items": [], "offset": "", "has_more": False})
         cached_at = st.get("cached_at", 0)
         if cached_at and time.time() - cached_at > _DYN_TTL:
             _DYN_STATE.pop(uid, None)
             st = {"items": [], "offset": "", "has_more": False}
-        items = st["items"]
+        # 元素也要拷贝：只复制列表的话，元素仍是共享引用，
+        # 调用方写 d["downloaded"] 依然会留在缓冲里被别的用户看到。
+        items = [dict(d) for d in st["items"]]
         return (
             items,
             st["has_more"],
@@ -542,7 +609,7 @@ def _fallback_videos_from_dynamics(uid, api, page, per_page=12):
     且 type_label=="视频" 的条目（投稿视频/动态视频，不含转发），转成视频卡
     结构返回。返回 (videos, total, has_more)。
     """
-    _ensure_dyn_buffer(uid, api, max(page * per_page, 12))
+    _ensure_dyn_buffer(uid, api, max(page * per_page, 12), max_batches=3)
     items, has_more, loaded, _ = _dyn_buffer_snapshot(uid)
     dyn_videos = [
         d for d in items
@@ -628,11 +695,14 @@ def _auto_notify(cfg, label, total_new):
             auto_log(f"通知发送失败({_mask_url(u)}): {e}", "error")
 
 
-def _do_auto_check(label="定时检查"):
+def _do_auto_check(label="定时检查", user=None):
     """执行一次完整的自动化检查（所有启用 UP 主）。
     供手动触发和定时调度共用，内部加锁保证串行。
     label: 日志前缀（"手动检查"/"定时检查"）。
+    user: 归属用户。后台线程没有 handler，_req_user_local 取不到当前用户，
+          不显式传就会读 default 的配置、把下载记到 default 名下。
     """
+    _user = user or DEFAULT_USER
     global _auto_busy
     _auto_busy = True
     if not _auto_check_lock.acquire(timeout=300):
@@ -640,7 +710,7 @@ def _do_auto_check(label="定时检查"):
         _auto_busy = False
         return
     try:
-        cfg = load_config()
+        cfg = load_config(_user)
         uids = cfg.get("auto_uids") or []
         if not uids:
             auto_log("监控列表为空，跳过检查")
@@ -662,7 +732,7 @@ def _do_auto_check(label="定时检查"):
                 uname = u.get("name", uid)
             if uid:
                 auto_log(f"{label} {uname}({uid})")
-                total_new += _auto_download_up(api, uid, uname, seen)
+                total_new += _auto_download_up(api, uid, uname, seen, user=_user)
         auto_log(f"{label}完成，本次新增 {total_new} 条")
         # 完成通知（webhook / Server酱等），配置为空则跳过
         _auto_notify(cfg, label, total_new)
@@ -804,15 +874,19 @@ def _auto_submit(kind, params, retry_on_full=True):
         return False
 
 
-def _auto_download_up(api, uid, uname, seen=None):
+def _auto_download_up(api, uid, uname, seen=None, user=None):
     """自动下载UP主的最新内容（遵循下载类型设置）。
     逐批检查，遇到全部已下载的批就停止，不继续向后翻。
     seen: 本次检查的去重集合（跨UP主共享）。
+    user: 归属用户。自动检查跑在后台线程里，没有 handler，
+          _req_user_local 取不到当前用户，必须显式传下来，
+          否则去重查询和提交的下载都会落到 default 用户名下。
     """
     if seen is None:
         seen = set()
+    _user = user or DEFAULT_USER
     try:
-        cfg = load_config()
+        cfg = load_config(_user)
         types = cfg.get("download_types") if "download_types" in cfg else ["投稿视频", "动态视频", "图文", "文字", "转发", "联合投稿"]
         cookie = cfg.get("sessdata", "")
         # 风控冷却：连续失败达到阈值则该 UP 冷却 N 分钟，本次跳过（避免被风控时全量狂打）
@@ -897,15 +971,15 @@ def _auto_download_up(api, uid, uname, seen=None):
                 # 已通过类型+日期过滤，标记本批确有相关内容（用于「提前停」判据）
                 passed_filter = True
 
-                # 去重检查
+                # 去重检查（按归属用户）
                 is_old = False
                 if dtype == "video" and d.get("bvid"):
-                    is_old = db.is_downloaded(data_dyid=str(d.get("id", "")), bvid=str(d.get("bvid", "")))
+                    is_old = db.is_downloaded(data_dyid=str(d.get("id", "")), bvid=str(d.get("bvid", "")), user=_user)
                 elif dtype == "forward" and d.get("bvid"):
-                    is_old = db.is_downloaded(data_dyid=str(d.get("id", "")), bvid=str(d.get("bvid", "")))
+                    is_old = db.is_downloaded(data_dyid=str(d.get("id", "")), bvid=str(d.get("bvid", "")), user=_user)
                 else:
                     did = d.get("id", "")
-                    is_old = bool(did) and db.is_downloaded(data_dyid=did)
+                    is_old = bool(did) and db.is_downloaded(data_dyid=did, user=_user)
 
                 if is_old:
                     continue
@@ -925,6 +999,7 @@ def _auto_download_up(api, uid, uname, seen=None):
                         "title": (d.get("title") or d.get("text") or "")[:30],
                         "username": uname, "uid": uid, "cookie": cookie,
                         "task_type": "dynamic", "max_pages": max_pages,
+                        "user": _user,
                     }
                     if _auto_submit("dynamic", params):
                         auto_log(f"{label} 已提交下载: {bvid} {d.get('title','')}")
@@ -943,6 +1018,7 @@ def _auto_download_up(api, uid, uname, seen=None):
                         "username": uname, "uid": uid,
                         "dynType": dyn_folder_type_from_dynamic(d),
                         "cookie": cookie, "task_type": "video", "max_pages": max_pages,
+                        "user": _user,
                     }
                     if _auto_submit("video", params):
                         auto_log(f"{label} 已提交下载: {bvid} {d.get('title','')}")
@@ -960,6 +1036,7 @@ def _auto_download_up(api, uid, uname, seen=None):
                         "title": (d.get("title") or d.get("text") or "")[:30],
                         "username": uname, "uid": uid, "cookie": cookie,
                         "task_type": "dynamic", "max_pages": max_pages,
+                        "user": _user,
                     }
                     if _auto_submit("dynamic", params):
                         auto_log(f"{label} 已提交下载: {did}")
@@ -1329,7 +1406,7 @@ class Handler(BaseHTTPRequestHandler):
         cookie = params.get("cookie", [""])[0]
         # 前端未传 cookie 时，从服务端配置兜底取 SESSDATA（与下载逻辑一致）
         if not cookie:
-            cookie = load_config().get("sessdata", "")
+            cookie = load_config(self.current_user or DEFAULT_USER).get("sessdata", "")
 
         api = BilibiliAPI(cookie) if cookie else BilibiliAPI()
         uid = api.parse_uid(query)
@@ -1426,11 +1503,18 @@ class Handler(BaseHTTPRequestHandler):
         user["last_post_title"] = last_post_title[:40]
         user["last_post_url"] = last_post_url
 
-        # 读取下载历史，标记已下载的项目
+        # 读取下载历史，标记已下载的项目（按当前登录用户隔离）
+        _user = self.current_user or DEFAULT_USER
+        _vids = [v.get("bvid", "") for v in videos if v.get("bvid")]
+        _dids = [str(d.get("id", "")) for d in dynamics]
+        _dbvids = [str(d.get("bvid", "")) for d in dynamics if d.get("bvid")]
+        hit_v, _ = db.is_downloaded_many(bvids=_vids, user=_user)
+        hit_d, hit_db = db.is_downloaded_many(dyids=_dids, bvids=_dbvids, user=_user)
         for v in videos:
-            v["downloaded"] = db.is_downloaded(bvid=v.get("bvid", ""))
+            v["downloaded"] = v.get("bvid", "") in hit_v
         for d in dynamics:
-            d["downloaded"] = db.is_downloaded(data_dyid=str(d.get("id", "")), bvid=str(d.get("bvid", "")))
+            d["downloaded"] = (str(d.get("id", "")) in hit_d) or \
+                              (str(d.get("bvid", "")) in hit_db if d.get("bvid") else False)
 
         result = {
             "user": user,
@@ -1474,7 +1558,7 @@ class Handler(BaseHTTPRequestHandler):
 
         # 前端未传 cookie 时，从服务端配置兜底取 SESSDATA（与搜索/下载逻辑一致）
         if not cookie:
-            cookie = load_config().get("sessdata", "")
+            cookie = load_config(self.current_user or DEFAULT_USER).get("sessdata", "")
 
         api = BilibiliAPI(cookie) if cookie else BilibiliAPI()
         try:
@@ -1503,11 +1587,15 @@ class Handler(BaseHTTPRequestHandler):
                 partial = True        # 本页数据不完整，前端应提示可重试
                 _logger.info("视频深页受限但沿用 last_total uid=%s page=%s last_total=%s", uid, page, last_total)
 
-            # 标记已下载
+            # 标记已下载（按当前登录用户隔离）
+            _user = self.current_user or DEFAULT_USER
+            hit_d, hit_b = db.is_downloaded_many(
+                dyids=[str(v.get("dyid", "")) for v in videos],
+                bvids=[v.get("bvid", "") for v in videos],
+                user=_user,
+            )
             for v in videos:
-                v["downloaded"] = db.is_downloaded(
-                    data_dyid=str(v.get("dyid", "")), bvid=v.get("bvid", "")
-                )
+                v["downloaded"] = (str(v.get("dyid", "")) in hit_d) or (v.get("bvid", "") in hit_b)
             self._json({
                 "videos": videos,
                 "total": total,
@@ -1538,45 +1626,49 @@ class Handler(BaseHTTPRequestHandler):
 
         # 前端未传 cookie 时，从服务端配置兜底取 SESSDATA
         if not cookie:
-            cookie = load_config().get("sessdata", "")
+            cookie = load_config(self.current_user or DEFAULT_USER).get("sessdata", "")
 
         api = BilibiliAPI(cookie) if cookie else BilibiliAPI()
         per_page = 12
+        # 单次 HTTP 请求内最多补几批（每批约 10~20 条）。
+        # 以前「全部」分支用 max(page*per_page, 12) 补到目标条数、完全没有上限：
+        # page=100 会在一请求内连环打 61 批、耗时 18s+，极易触发 -412。
+        # 现在统一封顶，翻页粒度由「点下一页」驱动，而不是一次请求拉穿。
+        MAX_BATCHES_PER_REQUEST = 3
         # 类型筛选（TAB 级）：在整个已加载缓冲上过滤，而不是只过滤当前页
         dtype = params.get("dtype", [""])[0]
         if dtype == "全部":
             dtype = ""
+        # 过期缓冲先丢掉，保证后面的 _ensure 是从空缓冲开始补，
+        # 而不是从「旧的、快过期的」缓冲里直接返回（那样 snapshot 会立刻判过期并返回空页）。
+        _drop_expired_dyn_state(uid)
         try:
             if not dtype:
                 # 首屏预加载 12 条（适度，降低首次请求面降低风控风险）
-                _ensure_dyn_buffer(uid, api, max(page * per_page, 12))
+                _ensure_dyn_buffer(uid, api, max(page * per_page, 12),
+                                   max_batches=MAX_BATCHES_PER_REQUEST)
                 items, has_more, loaded, image_text = _dyn_buffer_snapshot(uid)
                 filtered = items
-            elif dtype == "联合投稿":
-                # 内容关键词分类：标题/正文含「合作视频」或「联合投稿」。
-                # 与类型筛选共用「稀少类型自动多补批次」逻辑，自动多补批次寻找；
-                # 封顶 12 批（约 144 条）平衡"找全"与风控，避免连环请求触发 -412/-352。
-                need = page * per_page
-                batches, max_batches = 0, 12
-                while True:
-                    items, has_more, loaded, image_text = _dyn_buffer_snapshot(uid)
-                    filtered = [d for d in items if _is_joint_submission(d)]
-                    if len(filtered) >= need or not has_more or batches >= max_batches:
-                        break
-                    _ensure_dyn_buffer(uid, api, loaded + per_page)  # 补一批
-                    batches += 1
             else:
-                # 类型筛选：保证筛选结果够填满第 page 页；该类型稀少时自动多补批次寻找，
-                # 封顶 12 批（约 144 条）平衡"找全"与风控，避免连环请求触发 -412/-352。
+                # 联合投稿与普通类型筛选共用同一套逻辑：筛太少就继续补批次，
+                # 但补批次必须受 MAX_BATCHES_PER_REQUEST 约束（以前是 12 批/请求）。
+                match = _is_joint_submission if dtype == "联合投稿" else (lambda d, _t=dtype: _dyn_type_label(d) == _t)
                 need = page * per_page
-                batches, max_batches = 0, 12
+                # 缓冲为空时先无条件拉一批：_dyn_buffer_snapshot 对「从未加载过」的 uid
+                # 返回 has_more=False，直接进 while 会立刻 break，前端就显示
+                # 「没有『转发』类型的动态」——其实一条都没去拉过。
+                if _dyn_buffer_snapshot(uid)[2] == 0:
+                    _ensure_dyn_buffer(uid, api, per_page, max_batches=1)
+                batches = 0
                 while True:
                     items, has_more, loaded, image_text = _dyn_buffer_snapshot(uid)
-                    filtered = [d for d in items if _dyn_type_label(d) == dtype]
-                    if len(filtered) >= need or not has_more or batches >= max_batches:
+                    filtered = [d for d in items if match(d)]
+                    if len(filtered) >= need or not has_more or batches >= MAX_BATCHES_PER_REQUEST:
                         break
-                    _ensure_dyn_buffer(uid, api, loaded + per_page)  # 补一批
-                    batches += 1
+                    got = _ensure_dyn_buffer(uid, api, loaded + per_page, max_batches=1)
+                    if got <= 0:
+                        break  # 这批没补到（网络失败/已到底），别空转
+                    batches += got
         except Exception as e:
             self._json({"error": f"动态加载失败: {e}"})
             return
@@ -1586,9 +1678,15 @@ class Handler(BaseHTTPRequestHandler):
         # 筛选视图的 has_more：原始缓冲还有更多，或筛选结果还有后续页
         view_has_more = has_more or len(filtered) > start + per_page
 
-        # 标记已下载（与服务端历史比对；前端还会用本地集合再合并）
+        # 标记已下载（与服务端历史比对；前端还会用本地集合再合并）。
+        # 用批量查询取代逐条 is_downloaded：一页 12 条 = 1 条 SQL 而非 12 次连接。
+        _user = self.current_user or DEFAULT_USER
+        _dids = [str(d.get("id", "")) for d in page_items]
+        _bvids = [str(d.get("bvid", "")) for d in page_items if d.get("bvid")]
+        hit_dids, hit_bvids = db.is_downloaded_many(_dids, _bvids, user=_user)
         for d in page_items:
-            d["downloaded"] = db.is_downloaded(data_dyid=str(d.get("id", "")), bvid=str(d.get("bvid", "")))
+            d["downloaded"] = (str(d.get("id", "")) in hit_dids) or \
+                              (str(d.get("bvid", "")) in hit_bvids if d.get("bvid") else False)
 
         self._json({
             "dynamics": page_items,
@@ -1610,19 +1708,20 @@ class Handler(BaseHTTPRequestHandler):
         page = data.get("page")  # 可选：只下载指定分P（1-based 整数）
         # 前端未传 cookie 时，从服务端配置兜底取 SESSDATA，保证下载用登录态
         if not cookie:
-            cookie = load_config().get("sessdata", "")
+            cookie = load_config(self.current_user or DEFAULT_USER).get("sessdata", "")
 
         if not bvid:
             self._json({"error": "缺少BV号"})
             return
 
-        # 去重：整视频按 bvid；单集按 bvid#P{n}（互不影响）
+        # 去重：整视频按 bvid；单集按 bvid#P{n}（互不影响）。按当前登录用户隔离。
+        _user = self.current_user or DEFAULT_USER
         if page:
-            if db.is_downloaded(bvid=f"{bvid}#P{page}"):
+            if db.is_downloaded(bvid=f"{bvid}#P{page}", user=_user):
                 self._json({"task_id": "", "already_downloaded": True})
                 return
         else:
-            if db.is_downloaded(bvid=bvid):
+            if db.is_downloaded(bvid=bvid, user=_user):
                 self._json({"task_id": "", "already_downloaded": True})
                 return
 
@@ -1640,6 +1739,7 @@ class Handler(BaseHTTPRequestHandler):
             "source": data.get("source") or "",          # watchlater / favorites（我的来源归档）
             "self_name": data.get("self_name") or "",     # 登录用户名（稍后再看/收藏夹顶层目录）
             "fav_name": data.get("fav_name") or "",       # 收藏夹名字（仅 favorites 来源，用于二级子目录）
+            "user": _user,                                # 下载归属用户（历史写入与去重都按它）
         }
         task_id = self._submit_download("video", params)
         self._json({"task_id": task_id})
@@ -1650,7 +1750,7 @@ class Handler(BaseHTTPRequestHandler):
         if not bvid:
             self._json({"error": "缺少BV号"}, 400)
             return
-        cookie = load_config().get("sessdata", "")
+        cookie = load_config(self.current_user or DEFAULT_USER).get("sessdata", "")
         api = BilibiliAPI(cookie) if cookie else BilibiliAPI()
         try:
             data = api.get_video_pages(bvid)
@@ -1668,7 +1768,7 @@ class Handler(BaseHTTPRequestHandler):
         if not bvids:
             self._json({"bvids": {}})
             return
-        cookie = load_config().get("sessdata", "")
+        cookie = load_config(self.current_user or DEFAULT_USER).get("sessdata", "")
         api = BilibiliAPI(cookie) if cookie else BilibiliAPI()
         try:
             data = api.get_video_pages_batch(bvids)
@@ -1684,7 +1784,7 @@ class Handler(BaseHTTPRequestHandler):
         cookie = data.get("cookie", "")
         # 前端未传 cookie 时，从服务端配置兜底取 SESSDATA
         if not cookie:
-            cookie = load_config().get("sessdata", "")
+            cookie = load_config(self.current_user or DEFAULT_USER).get("sessdata", "")
         dynamic_id = dynamic.get("id", "unknown")
         page = data.get("page")  # 可选：只下载指定分P
 
@@ -1692,14 +1792,15 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": "缺少动态数据"})
             return
 
-        # 已下载去重：整视频按 dynamic id / bvid；单集按 id#P{n}（互不影响）
+        # 已下载去重：整视频按 dynamic id / bvid；单集按 id#P{n}（互不影响）。按当前登录用户隔离。
+        _user = self.current_user or DEFAULT_USER
         dyn_hist_id = f"{dynamic_id}#P{page}" if page else dynamic_id
-        if db.is_downloaded(data_dyid=dyn_hist_id):
+        if db.is_downloaded(data_dyid=dyn_hist_id, user=_user):
             self._json({"task_id": "", "already_downloaded": True})
             return
         bvid = dynamic.get("bvid", "")
         vid_hist_id = f"{bvid}#P{page}" if (bvid and page) else bvid
-        if bvid and db.is_downloaded(bvid=vid_hist_id):
+        if bvid and db.is_downloaded(bvid=vid_hist_id, user=_user):
             self._json({"task_id": "", "already_downloaded": True})
             return
 
@@ -1717,6 +1818,7 @@ class Handler(BaseHTTPRequestHandler):
             "uid": data.get("uid", ""), "qn": data.get("qn") or _DEFAULT_QN,
             "title": dynamic.get("title", dynamic.get("text", "")[:30]),
             "task_type": type_label, "page": page or None,
+            "user": _user,                                # 下载归属用户（历史写入与去重都按它）
         }
         task_id = self._submit_download("dynamic", params)
         self._json({"task_id": task_id})
@@ -1747,11 +1849,13 @@ class Handler(BaseHTTPRequestHandler):
             # 下载执行前的最后一道去重校验（防并发竞态/重复提交导致的重复落盘）。
             # 此处复用与提交时一致的『互认』逻辑，历史写入发生在下载成功后，
             # 因此第一遍下载写历史前不会误伤；仅拦截真正已存在的资源。
+            # 归属用户来自提交时写进 params 的 user（executor 线程里没有 handler/会话）。
+            _owner = params.get("user") or DEFAULT_USER
             if kind == "video":
                 _bvid = params.get("bvid", "")
                 _page = params.get("page")
                 _hid = f"{_bvid}#P{_page}" if _page else _bvid
-                if _bvid and db.is_downloaded(bvid=_hid):
+                if _bvid and db.is_downloaded(bvid=_hid, user=_owner):
                     update_task(task_id, "done", 100, "已完成（资源已下载，已跳过）")
                     return
             else:
@@ -1760,14 +1864,16 @@ class Handler(BaseHTTPRequestHandler):
                 _did = _dyn.get("id", "")
                 _dbvid = _dyn.get("bvid", "")
                 if _dtype == "video" and _dbvid:
-                    if db.is_downloaded(data_dyid=str(_did), bvid=str(_dbvid)):
+                    if db.is_downloaded(data_dyid=str(_did), bvid=str(_dbvid), user=_owner):
                         update_task(task_id, "done", 100, "已完成（资源已下载，已跳过）")
                         return
-                elif _did and db.is_downloaded(data_dyid=_did):
+                elif _did and db.is_downloaded(data_dyid=_did, user=_owner):
                     update_task(task_id, "done", 100, "已完成（资源已下载，已跳过）")
                     return
             cookie = params.get("cookie", "")
-            cfg = load_config()
+            # 线程池里没有 handler，_req_user_local 不会自动带上用户；
+            # 显式指定 owner，否则会读到 default 用户的配置（下载目录/画质全错）。
+            cfg = load_config(_owner)
             # 画质以全局 config.qn 为准（"下载设置"为唯一权威；自动下载也读同一字段，二者统一）
             qn = int(cfg.get("qn") or _DEFAULT_QN)
             folder_tpl = cfg.get("folder_template") or None
@@ -1790,11 +1896,11 @@ class Handler(BaseHTTPRequestHandler):
                     #   收藏夹    → 用户名/收藏夹/{收藏夹名字}/{folder_template}/
                     my_name = params.get("self_name") or "我"
                     if source == "watchlater":
-                        base_dir = os.path.join(get_download_base(), sanitize_filename(my_name), "稍后再看")
+                        base_dir = os.path.join(get_download_base(_owner), sanitize_filename(my_name), "稍后再看")
                     else:  # favorites
                         fav_name = params.get("fav_name") or "收藏夹"
                         base_dir = os.path.join(
-                            get_download_base(), sanitize_filename(my_name), "收藏夹",
+                            get_download_base(_owner), sanitize_filename(my_name), "收藏夹",
                             sanitize_filename(fav_name),
                         )
                     os.makedirs(base_dir, exist_ok=True)
@@ -1804,7 +1910,7 @@ class Handler(BaseHTTPRequestHandler):
                                        target_page=page, use_stage=use_cache, cache_root=cache_root,
                                        max_pages=params.get("max_pages", 0) or 0)
                 else:
-                    base_dir = os.path.join(get_download_base(), sanitize_filename(params.get("username", "未知UP主")))
+                    base_dir = os.path.join(get_download_base(_owner), sanitize_filename(params.get("username", "未知UP主")))
                     os.makedirs(base_dir, exist_ok=True)
                     extra = {"dynType": params["dynType"]} if params.get("dynType") else None
                     api.download_video(bvid, base_dir, task_id, qn=qn,
@@ -1816,10 +1922,11 @@ class Handler(BaseHTTPRequestHandler):
                 # 历史：整视频记 bvid；单集记 bvid#P{n}（互不影响，单集不会阻止整视频再下）
                 hist_id = f"{bvid}#P{page}" if page else bvid
                 db.add_to_history(data_dyid="0", bvid=hist_id, title=params.get("title", ""),
-                                up_uid=params.get("uid", ""), up_name=params.get("username", ""))
+                                up_uid=params.get("uid", ""), up_name=params.get("username", ""),
+                                user=_owner)
             else:
                 dynamic = params["dynamic"]
-                save_dir = os.path.join(get_download_base(), sanitize_filename(params.get("username", "未知UP主")))
+                save_dir = os.path.join(get_download_base(_owner), sanitize_filename(params.get("username", "未知UP主")))
                 os.makedirs(save_dir, exist_ok=True)
                 dtype = dynamic.get("type", "")
                 if dtype == "video" and dynamic.get("bvid"):
@@ -1836,7 +1943,8 @@ class Handler(BaseHTTPRequestHandler):
                     vid_hist_id = f"{dynamic['bvid']}#P{page}" if page else dynamic["bvid"]
                     db.add_to_history(data_dyid=dyn_hist_id, bvid=vid_hist_id,
                                     title=dynamic.get("title", "")[:30],
-                                    up_uid=params.get("uid", ""), up_name=params.get("username", ""))
+                                    up_uid=params.get("uid", ""), up_name=params.get("username", ""),
+                                    user=_owner)
                 else:
                     api.download_dynamic(dynamic, save_dir, task_id, qn=qn,
                                          folder_template=folder_tpl, file_template=file_tpl,
@@ -1844,7 +1952,8 @@ class Handler(BaseHTTPRequestHandler):
                                          use_stage=use_cache, cache_root=cache_root)
                     db.add_to_history(data_dyid=dynamic.get("id"), bvid="0",
                                     title=dynamic.get("title", dynamic.get("text", "")[:30]),
-                                    up_uid=params.get("uid", ""), up_name=params.get("username", ""))
+                                    up_uid=params.get("uid", ""), up_name=params.get("username", ""),
+                                    user=_owner)
             # 下载成功：唤醒网盘同步（异步扫描上传，不阻塞下载线程）
             _kick_sync()
         except DownloadCancelled:
@@ -2045,7 +2154,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_auto_check(self, _payload=None):
         """手动触发一次检查（后台线程执行，不阻塞响应）"""
-        threading.Thread(target=lambda: _do_auto_check(label="手动检查"), daemon=True).start()
+        _user = self.current_user or DEFAULT_USER
+        threading.Thread(target=lambda: _do_auto_check(label="手动检查", user=_user), daemon=True).start()
         self._json({"ok": True})
 
     def _api_auto_status(self, data):
@@ -2054,9 +2164,11 @@ class Handler(BaseHTTPRequestHandler):
         复用动态缓冲(_ensure_dyn_buffer / _DYN_STATE，TTL 5 分钟)，与手动检查/动态页共享，
         前端每切到监控页不会狂打接口（同一 UP 5 分钟内只打一次真实请求）。
         """
-        uids_data = data.get("uids") or load_config().get("auto_uids") or []
-        cookie = load_config().get("sessdata", "")
-        types = load_config().get("download_types") if "download_types" in load_config() else ["投稿视频", "动态视频", "图文", "文字", "转发", "联合投稿"]
+        _user = self.current_user or DEFAULT_USER
+        _cfg = load_config(_user)
+        uids_data = data.get("uids") or _cfg.get("auto_uids") or []
+        cookie = _cfg.get("sessdata", "")
+        types = _cfg.get("download_types") if "download_types" in _cfg else ["投稿视频", "动态视频", "图文", "文字", "转发", "联合投稿"]
         api = BilibiliAPI(cookie) if cookie else BilibiliAPI()
         result = {}
         for u in uids_data:
@@ -2064,8 +2176,14 @@ class Handler(BaseHTTPRequestHandler):
             if not uid: continue
             try:
                 # 仅预拉首批（与自动化下载取最新内容的视角一致），命中缓冲则不打接口
-                _ensure_dyn_buffer(uid, api, 12)
+                _ensure_dyn_buffer(uid, api, 12, max_batches=1)
                 items, _, _, _ = _dyn_buffer_snapshot(uid)
+                # 先批量查一次已下载，避免逐条 is_downloaded 打 N 次数据库
+                hit_d, hit_b = db.is_downloaded_many(
+                    [str(d.get("id", "")) for d in (items or [])],
+                    [str(d.get("bvid", "")) for d in (items or []) if d.get("bvid")],
+                    user=_user,
+                )
                 new = []
                 for d in (items or []):
                     if d.get("charge_only"):
@@ -2076,7 +2194,7 @@ class Handler(BaseHTTPRequestHandler):
                         label = {"video": "动态视频", "image": "图文", "text": "文字"}.get(d.get("type", ""), "转发")
                     if label not in types:
                         continue
-                    if db.is_downloaded(bvid=d.get("bvid", "")) or db.is_downloaded(data_dyid=str(d.get("id", ""))):
+                    if str(d.get("id", "")) in hit_d or (d.get("bvid") and str(d.get("bvid")) in hit_b):
                         continue
                     new.append(d)
                 result[uid] = {"has_new": len(new) > 0, "count": len(new)}
@@ -2356,7 +2474,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_self(self, params):
         """返回当前登录用户的信息（头像/昵称/UID/等级），供前端『我的』栏展示。"""
-        cookie = params.get("cookie", [""])[0] or load_config().get("sessdata", "")
+        cookie = params.get("cookie", [""])[0] or load_config(self.current_user or DEFAULT_USER).get("sessdata", "")
         if not cookie:
             self._json({"login": False})
             return
@@ -2369,7 +2487,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_watchlater(self, params):
         """返回登录用户的『稍后再看』列表。"""
-        cookie = params.get("cookie", [""])[0] or load_config().get("sessdata", "")
+        cookie = params.get("cookie", [""])[0] or load_config(self.current_user or DEFAULT_USER).get("sessdata", "")
         if not cookie:
             self._json({"error": "未设置 SESSDATA，无法获取稍后再看", "code": -101})
             return
@@ -2382,7 +2500,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_favorites(self, params):
         """返回登录用户创建的收藏夹列表（每个收藏夹含首页资源）。"""
-        cookie = params.get("cookie", [""])[0] or load_config().get("sessdata", "")
+        cookie = params.get("cookie", [""])[0] or load_config(self.current_user or DEFAULT_USER).get("sessdata", "")
         if not cookie:
             self._json({"error": "未设置 SESSDATA，无法获取收藏夹", "code": -101})
             return
@@ -2453,7 +2571,8 @@ class Handler(BaseHTTPRequestHandler):
                 if part.startswith("SESSDATA="):
                     sess = part[len("SESSDATA="):]
                     break
-            cfg = load_config()
+            _user = self.current_user or DEFAULT_USER
+            cfg = load_config(_user)
             if not sess:
                 # 理论上不会走到这里（qr_poll 已校验 cookie 含 SESSDATA）
                 self._json({"ok": False, "error": "登录成功但未取到 SESSDATA，登录态无效"})
@@ -2461,7 +2580,7 @@ class Handler(BaseHTTPRequestHandler):
             # sessdata 字段只存 SESSDATA 的值本身（不含 "SESSDATA=" 前缀），
             # 其它接口自行拼 "SESSDATA=" + 值；不再兜底存整串，避免混入其它字段。
             cfg["sessdata"] = sess
-            save_config(cfg)
+            save_config(cfg, _user)
             bilibili.VERIFY_SSL = not cfg.get("insecure_tls", True)
             # 用新 cookie 取登录信息，回传前端
             info = BilibiliAPI(cookie).get_self_info() if cookie else {"login": False}

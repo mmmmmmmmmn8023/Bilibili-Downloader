@@ -651,15 +651,21 @@ function updateDynFilterState() {
 
 // 读取筛选状态
 function restoreDynFilter() {
+  // 白名单校验：URL hash 是外部可控输入（谁都能发个链接过来），
+  // 不校验就原样回填到 filter 变量，会顺着 setDynFilter(label) 拼进 onclick 属性。
+  // 只接受 DYN_CATEGORIES 里的值或「全部」，其余一律丢弃。
+  const isKnown = (v) => v === "全部" || DYN_CATEGORIES.includes(v);
   // 优先 URL hash（外部直达），其次浏览器存储
   let filter = "全部";
   if (location.hash) {
     try {
-      filter = decodeURIComponent(location.hash.slice(1));
+      const raw = decodeURIComponent(location.hash.slice(1));
+      filter = isKnown(raw) ? raw : "全部";
     } catch (e) { /* 忽略 */ }
   } else {
     try {
-      filter = sessionStorage.getItem("dynTypeFilter") || "全部";
+      const stored = sessionStorage.getItem("dynTypeFilter") || "全部";
+      filter = isKnown(stored) ? stored : "全部";
     } catch (e) { /* 忽略 */ }
   }
   return filter;
@@ -715,7 +721,7 @@ function renderDynamics(dynamics) {
       filterTabs.innerHTML = labels.map((label) => {
         const count = typeCounts[label] != null ? typeCounts[label] : 0;
         const active = dynTypeFilter === label ? " active" : "";
-        return `<button class="dyn-filter-btn${active}" onclick="setDynFilter('${label}')">${label} <span class="f-count">${count}</span></button>`;
+        return `<button class="dyn-filter-btn${active}" onclick="setDynFilter('${escapeAttr(label)}')">${escapeHtml(label)} <span class="f-count">${count}</span></button>`;
       }).join("");
       filterTabs.style.display = "flex"; // 仅动态标签激活时显示（renderDynamics 只在动态视图调用）
     }
@@ -730,7 +736,7 @@ function renderDynamics(dynamics) {
     .map((d) => {
       const images = (d.images || [])
         .slice(0, 9)
-        .map((url) => `<img src="${thumbUrl(url)}" loading="lazy" onclick="previewImage('${url}')">`)
+        .map((url) => `<img src="${thumbUrl(url)}" loading="lazy" onclick='previewImage(${jsAttr(url)})'>`)
         .join("");
       // 标题也走表情渲染：opus 图文的标题里可能含 [表情名] 占位符或 Unicode emoji
       const titleHtml = d.title ? `<div class="dy-title">${renderTextWithEmoji(d.title, d.emoji_map)}</div>` : "";
@@ -745,7 +751,7 @@ function renderDynamics(dynamics) {
         ? `<span class="dy-duration">${formatDuration(d.duration)}</span>` : "";
       const coverHtml = (d.type === "video" && d.cover)
         ? `<div class="dy-cover-wrap">
-             <img class="dy-cover" src="${thumbUrl(d.cover, 320)}" loading="lazy" onclick="previewImage('${d.cover}')" onerror="this.style.display='none'">
+             <img class="dy-cover" src="${thumbUrl(d.cover, 320)}" loading="lazy" onclick='previewImage(${jsAttr(d.cover)})' onerror="this.style.display='none'">
              ${d.charge_only ? `<span class="dy-cover-badge">充电专属</span>` : ""}
              ${durationHtml}
            </div>`
@@ -763,7 +769,10 @@ function renderDynamics(dynamics) {
       const dlBtn = isDl
         ? `<button class="btn-download downloaded" disabled>已下载</button>`
         : (canDownload
-            ? `<button class="btn-download" onclick='downloadDynamic(${JSON.stringify(d).replace(/'/g, "&#39;")})'>${dlBtnText}</button>`
+            // 只传 id，由 downloadDynamic 从 dynById 取对象。
+            // 以前把整包 JSON 塞进属性：单条 1.3KB（一页 16KB、翻 20 页 321KB 常驻 DOM），
+            // 且 JSON.stringify 不转义 & 和 "，浏览器先解实体再交给 JS，标题含 &quot; 即可注入执行。
+            ? `<button class="btn-download" onclick='downloadDynamic(${jsAttr(d.id)})'>${dlBtnText}</button>`
             : "");
       // 直达按钮：跳转到原动态页（t.bilibili.com/{动态ID}），新标签页打开
       const directUrl = d.id ? `https://t.bilibili.com/${encodeURIComponent(d.id)}` : "";
@@ -896,7 +905,7 @@ async function loadDynPage(page, force) {
     const resp = await fetch(url);
     const data = await resp.json();
     if (data.error) {
-      content.innerHTML = `<div class="empty"><div class="icon">💥</div><div>${data.error}</div></div>`;
+      content.innerHTML = `<div class="empty"><div class="icon">💥</div><div>${escapeHtml(data.error)}</div></div>`;
       return;
     }
     if (!data.dynamics || data.dynamics.length === 0) {
@@ -904,10 +913,10 @@ async function loadDynPage(page, force) {
         // 缓冲还有更多动态没拉完，该稀少类型可能埋在更深处：提示继续查找而非假"没有更多"
         const tip = dynTypeFilter === "全部"
           ? `已加载 ${data.loaded} 条，点「下一页」继续加载`
-          : `已加载 ${data.loaded} 条里暂未找到「${dynTypeFilter}」类型的动态，点「下一页」继续向后查找`;
+          : `已加载 ${data.loaded} 条里暂未找到「${escapeHtml(dynTypeFilter)}」类型的动态，点「下一页」继续向后查找`;
         content.innerHTML = `<div class="empty"><div class="icon">🔍</div><div>${tip}</div></div>`;
       } else {
-        content.innerHTML = `<div class="empty"><div class="icon">📭</div><div>${dynTypeFilter === "全部" ? "没有更多动态了" : "没有「" + dynTypeFilter + "」类型的动态"}</div></div>`;
+        content.innerHTML = `<div class="empty"><div class="icon">📭</div><div>${dynTypeFilter === "全部" ? "没有更多动态了" : "没有「" + escapeHtml(dynTypeFilter) + "」类型的动态"}</div></div>`;
       }
       return;
     }
@@ -930,7 +939,7 @@ async function loadDynPage(page, force) {
     updateSelectAllVisibility(currentTab);  // 筛选恢复分支 early return 时 switchTab 漏显示，这里补
     updateSelectAllCheckbox();
   } catch (e) {
-    content.innerHTML = `<div class="empty"><div class="icon">💥</div><div>加载失败: ${e.message}</div></div>`;
+    content.innerHTML = `<div class="empty"><div class="icon">💥</div><div>加载失败: ${escapeHtml(e.message)}</div></div>`;
   }
 }
 
@@ -1084,7 +1093,21 @@ async function downloadVideo(bvid, title, username, silent, page, dynType, sourc
   }
 }
 
+// 下载动态。第一个参数可以是动态对象（批量下载等内部调用），
+// 也可以是动态 id 字符串（卡片 onclick 只传 id，避免把整包 JSON 塞进 HTML 属性）。
 async function downloadDynamic(dynamic, silent, page) {
+  if (typeof dynamic === "string") {
+    const resolved = dynById[dynamic];
+    if (!resolved) {
+      alert("动态数据已失效，请刷新后重试");
+      return false;
+    }
+    dynamic = resolved;
+  }
+  if (!dynamic || typeof dynamic !== "object") {
+    alert("动态数据已失效，请刷新后重试");
+    return false;
+  }
   // 映射到下载类型标签（联合投稿为独立下载分类，和 TAB 栏筛选胶囊一致）
   const label = getDynDownloadLabel(dynamic);
   if (!checkDownloadType(label, dynamic.charge_only, silent)) return false;
@@ -2843,10 +2866,16 @@ function escapeAttr(str) {
 
 // 安全地把值编码为「单引号 HTML 属性内的 JS 字符串字面量」：
 // 先用 JSON.stringify 得到双引号包裹的 JS 字符串（自动转义 " \ 等），
-// 再把可能破坏 HTML 属性（单引号定界）的 ' 转成实体，
-// 避免收藏夹名/标题含 '（如 Tom's 收藏）时点不动下载按钮。
+// 再做一轮 HTML 属性转义（先 & 后引号，顺序不能反）。
+// 关键点：JSON.stringify 不转义 & 和 "，而浏览器会「先解 HTML 实体、再交给 JS 引擎」，
+// 所以只把 ' 换成 &#39; 是不够的——攻击者用标题 x&quot;});evil()// 就能闭合字符串并执行。
+// 必须像 escapeAttr 那样把 & " ' < > 全部转成实体，让解码后仍是等价的字符串内容。
 function jsAttr(s) {
-  return JSON.stringify(s == null ? "" : s).replace(/'/g, "&#39;");
+  return JSON.stringify(s == null ? "" : s)
+    .replace(/&/g, "&amp;")   // 必须最先
+    .replace(/'/g, "&#39;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
 }
 
 function formatNum(n) {

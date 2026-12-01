@@ -656,6 +656,49 @@ def is_downloaded(data_dyid="0", bvid="0", user=DEFAULT_USER):
     return False
 
 
+def is_downloaded_many(dyids=None, bvids=None, user=DEFAULT_USER):
+    """批量查重：一次 IN 查询取代 N 次 is_downloaded（每页 12 条 → 1 条 SQL）。
+
+    返回 (hit_dyids, hit_bvids) 两个 set，调用方自行交叉判断。
+    以前逐条调 is_downloaded：每条都新建连接、每次连接都跑一遍
+    PRAGMA journal_mode=WAL，一页 12 条就是 12 次连接 —— 实测 8ms 对 1ms。
+    """
+    user = user or DEFAULT_USER
+    dids = [d for d in {str(_norm_val(x)) for x in (dyids or [])} if d]
+    bvs = [b for b in {str(_norm_val(x)) for x in (bvids or [])} if b]
+    hit_dids, hit_bvs = set(), set()
+    if not dids and not bvs:
+        return hit_dids, hit_bvs
+    with _db_lock:
+        conn = _connect()
+        try:
+            if dids:
+                for chunk in _chunks(dids, 400):
+                    ph = ",".join("?" * len(chunk))
+                    for (v,) in conn.execute(
+                        f"SELECT data_dyid FROM downloads WHERE user=? AND data_dyid IN ({ph})",
+                        (user, *chunk),
+                    ):
+                        hit_dids.add(v)
+            if bvs:
+                for chunk in _chunks(bvs, 400):
+                    ph = ",".join("?" * len(chunk))
+                    for (v,) in conn.execute(
+                        f"SELECT bvid FROM downloads WHERE user=? AND bvid IN ({ph})",
+                        (user, *chunk),
+                    ):
+                        hit_bvs.add(v)
+        finally:
+            conn.close()
+    return hit_dids, hit_bvs
+
+
+def _chunks(seq, size):
+    """把列表切成固定大小的块（SQLite 单语句参数个数有上限，默认 999）。"""
+    for i in range(0, len(seq), size):
+        yield seq[i:i + size]
+
+
 def clear_history(uid=None, user=DEFAULT_USER):
     """清空某用户历史：指定 uid 则仅清该 UP 主，否则全部清空。"""
     user = user or DEFAULT_USER

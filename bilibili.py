@@ -920,6 +920,10 @@ class BilibiliAPI:
         """按游标(offset)拉取【一批】动态（不一次拉完，避免触发 B站 风控）。
         返回 (parsed_list, next_offset, has_more)。
         parsed_list 中每条已解析；图文动态 type=="image"（用于统计"图文数量"）。
+
+        失败（风控 -412/-799、接口返回非 0）一律 raise，不能返回 has_more=False：
+        上层 _ensure_dyn_buffer 见到 has_more=False 就会把该 UID 钉死成「没有更多」，
+        直到缓冲 TTL 到期都不再重试 —— 一次临时风控会变成 5 分钟假死。
         """
         data = self._api_get(
             "https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space",
@@ -928,7 +932,10 @@ class BilibiliAPI:
             extra_headers={"Referer": f"https://space.bilibili.com/{uid}/dynamic"},
         )
         if data.get("code") != 0:
-            return [], "", False
+            code = data.get("code")
+            msg = data.get("message") or data.get("msg") or ""
+            # 交给上层按「可重试」处理；避免被当成「到底了」
+            raise RuntimeError(f"获取动态失败(code={code}): {msg or '接口返回异常'}")
         items = data.get("data", {}).get("items", [])
         next_offset = data.get("data", {}).get("offset", "")
         has_more = data.get("data", {}).get("has_more", False)
