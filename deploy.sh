@@ -93,7 +93,13 @@ mkdir -p downloads logs bypy data
 # 宿主挂载目录必须同属该 UID，否则容器内写入失败。
 chown -R 10001:10001 downloads logs bypy data config.json 2>/dev/null || true
 # app 镜像由服务器本地 docker compose build 构建（不使用 GHCR）
-docker compose -f docker-compose.prod.yml up -d --build
+if ! docker compose -f docker-compose.prod.yml up -d --build; then
+  echo "==> docker compose up 失败，打印 app 日志便于定位："
+  docker compose -f docker-compose.prod.yml logs --tail=80 app || true
+  echo "==> 容器状态："
+  docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} err={{.State.Error}}' bilibili-downloader 2>/dev/null || true
+  exit 1
+fi
 
 # ---- 部署后健康检查 ----
 echo ""
