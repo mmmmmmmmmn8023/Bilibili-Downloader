@@ -48,6 +48,14 @@ _wbi_lock = threading.Lock()
 # 分P信息缓存：{bvid: (timestamp, data)}，减少重复请求与被风控风险
 _PAGES_CACHE = {}
 
+
+def _valid_video_file(path, min_bytes=1024):
+    """判定「已下载」不能只看存在：0 字节 / 残留截断文件必须视为不存在，否则永远不会被重下。"""
+    try:
+        return os.path.isfile(path) and os.path.getsize(path) >= min_bytes
+    except OSError:
+        return False
+
 # 浏览器伪装头（B站会检查这些，缺了就拒绝请求）
 DEFAULT_HEADERS = {
     "User-Agent": (
@@ -1795,7 +1803,7 @@ class BilibiliAPI:
         # ===== 缓存中转：分段下载与合并都在临时缓存目录完成，合并成功后才移入最终保存位置 =====
         # 这样保存目录（可能在同步盘上）绝不会出现半成品 .m4s / 不完整 .mp4。
         final_mp4 = os.path.join(out_dir, base_name + ".mp4")
-        if os.path.exists(final_mp4):
+        if _valid_video_file(final_mp4):
             update_task(task_id, "done", 100, f"文件已存在，跳过: {base_name}.mp4")
             return final_mp4
         stage = None
@@ -1839,7 +1847,7 @@ class BilibiliAPI:
                     page_base = base_name + suffix
                 # 已下载则跳过（按最终保存路径判断，缓存模式同样适用）
                 final_out_path = os.path.join(out_dir, page_base + ".mp4")
-                if os.path.exists(final_out_path):
+                if _valid_video_file(final_out_path):
                     downloaded_files.append(final_out_path)
                     continue
                 # 进度区间（按页码均分 0-100）
@@ -1921,7 +1929,7 @@ class BilibiliAPI:
         output_path = os.path.join(save_dir, f"{title}.mp4")
 
         # 如果已下载过，跳过
-        if os.path.exists(output_path):
+        if _valid_video_file(output_path):
             update_task(task_id, "downloading", progress_base + progress_span, f"文件已存在: {title}.mp4")
             return output_path
 
@@ -2037,7 +2045,7 @@ class BilibiliAPI:
     def _download_durl(self, durl_list, save_dir, title, task_id, num_threads=3, progress_base=0, progress_span=100):
         """下载旧格式（单文件，不分音视频）。progress_base/progress_span 同 _download_dash。"""
         output_path = os.path.join(save_dir, f"{title}.mp4")
-        if os.path.exists(output_path):
+        if _valid_video_file(output_path):
             update_task(task_id, "downloading", progress_base + progress_span, f"文件已存在: {title}.mp4")
             return output_path
         if len(durl_list) == 1:

@@ -393,6 +393,8 @@ def _current_sid(handler):
     c = handler.headers.get("Cookie", "")
     for p in c.split(";"):
         p = p.strip()
+        if p.startswith("__Host-sid="):
+            return p[len("__Host-sid="):]
         if p.startswith("sid="):
             return p[4:]
     return None
@@ -657,9 +659,10 @@ def _fallback_videos_from_dynamics(uid, api, page, per_page=12):
 _auto_busy = False  # 检查是否进行中（用于前端"运行中"指示器）
 
 # 自动化下载实时日志缓冲（前端轮询拉取）
-_auto_log = []            # 最近日志，元素 {"id","ts","msg","level"}
+_auto_log = []            # 最近日志，元素 {"id","ts","msg","level","user"}
 _auto_log_seq = 0
 _auto_log_lock = threading.Lock()
+_auto_log_user = threading.local()  # 后台任务把所属用户写入这里，auto_log 自动带上
 # 串行化所有"检查"操作（手动检查 / 立即检查 / 定期检查），避免并发线程同时下载同一UP
 # 导致重复下载、历史误判和 part 文件/视频流竞争（[Errno 2] / "视频流文件不存在"）。
 _auto_check_lock = threading.Lock()
@@ -719,6 +722,7 @@ def _do_auto_check(label="定时检查", user=None):
           不显式传就会读 default 的配置、把下载记到 default 名下。
     """
     _user = user or DEFAULT_USER
+    _auto_log_user.user = _user
     global _auto_busy
     _auto_busy = True
     if not _auto_check_lock.acquire(timeout=300):
@@ -832,6 +836,7 @@ def auto_log(msg, level="info"):
             "ts": time.strftime("%H:%M:%S"),
             "msg": msg,
             "level": level,
+            "user": getattr(_auto_log_user, "user", DEFAULT_USER),
         })
         # 仅保留最近 1000 条，避免内存无限增长
         if len(_auto_log) > 1000:
@@ -1254,7 +1259,9 @@ class Handler(BaseHTTPRequestHandler):
         # 等于没有鉴权（这正是 haoch1.me 上线后被实测出来的问题）。
         # 单机版库里没有账号，_has_users() 为 False，保持「双击即可用」。
         if self._has_users() and not self.current_user:
-            if path not in _ANON_ALLOWED:
+            # 有效 access_token 也视作已授权（脚本/CLI 场景）；管理端点另有
+            # _require_admin/_require_sync_admin 校验真实登录身份，不受此影响。
+            if path not in _ANON_ALLOWED and not self._has_valid_token():
                 self._json({"error": "未登录", "hint": "请先登录"}, 401)
                 return False
         # 第二道：令牌门禁（仅在非回环监听时启用，用于脚本/CLI 直连）。
@@ -1305,9 +1312,7 @@ class Handler(BaseHTTPRequestHandler):
         fwd = (self.headers.get("X-Forwarded-Host") or "").lower()
         if fwd and src == fwd:
             return True
-        # 同主机不同端口（开发时 8000/8080 混用）也放行，只比对主机名
-        if src.split(":")[0] == mine.split(":")[0]:
-            return True
+        # 不再放行「同主机不同端口」：服务器部署下任意本地进程都能借这条绕过同源校验。
         return False
 
     def _has_valid_token(self):
@@ -1926,7 +1931,10 @@ class Handler(BaseHTTPRequestHandler):
                                        target_page=page, use_stage=use_cache, cache_root=cache_root,
                                        max_pages=params.get("max_pages", 0) or 0)
                 else:
-                    base_dir = os.path.join(get_download_base(_owner), sanitize_filename(params.get("username", "未知UP主")))
+                    # 加上用户目录：多用户同名 UP 主不再互相覆盖文件
+                    base_dir = os.path.join(get_download_base(_owner),
+                                            sanitize_filename(_owner),
+                                            sanitize_filename(params.get("username", "未知UP主")))
                     os.makedirs(base_dir, exist_ok=True)
                     extra = {"dynType": params["dynType"]} if params.get("dynType") else None
                     api.download_video(bvid, base_dir, task_id, qn=qn,
@@ -1942,7 +1950,9 @@ class Handler(BaseHTTPRequestHandler):
                                 user=_owner)
             else:
                 dynamic = params["dynamic"]
-                save_dir = os.path.join(get_download_base(_owner), sanitize_filename(params.get("username", "未知UP主")))
+                save_dir = os.path.join(get_download_base(_owner),
+                                        sanitize_filename(_owner),
+                                        sanitize_filename(params.get("username", "未知UP主")))
                 os.makedirs(save_dir, exist_ok=True)
                 dtype = dynamic.get("type", "")
                 if dtype == "video" and dynamic.get("bvid"):
@@ -2227,20 +2237,30 @@ class Handler(BaseHTTPRequestHandler):
             after = int(params.get("after", ["0"])[0])
         except Exception:
             after = 0
+        _viewer = self.current_user or DEFAULT_USER
         with _auto_log_lock:
-            logs = [x for x in _auto_log if x["id"] > after]
+            logs = [x for x in _auto_log
+                    if x["id"] > after and x.get("user", DEFAULT_USER) == _viewer]
             last_id = _auto_log[-1]["id"] if _auto_log else 0
         running = _auto_busy
         self._json({"logs": logs, "last_id": last_id, "running": running})
 
     def _api_logs_download(self, _payload=None):
-        """下载完整日志文件"""
+        """下载日志文件（仅管理员；最多 8MB，避免大日志拖垮服务）"""
+        if not self.current_user or not db.is_admin(self.current_user):
+            self._json({"error": "需要管理员权限"}, 403)
+            return
         log_path = os.path.join(LOGS_DIR, "server.log")
         if not os.path.isfile(log_path):
             self._json({"error": "日志文件不存在"}, 404)
             return
-        with open(log_path, "r", encoding="utf-8") as f:
-            content = f.read()
+        _max_bytes = 8 * 1024 * 1024
+        with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+            if os.path.getsize(log_path) > _max_bytes:
+                f.seek(-_max_bytes, os.SEEK_END)
+                content = f.read()
+            else:
+                content = f.read()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.send_header("Content-Disposition",
@@ -2265,7 +2285,10 @@ class Handler(BaseHTTPRequestHandler):
         """
         proto = (self.headers.get("X-Forwarded-Proto") or "").lower()
         secure = "https" if proto == "https" else ""
-        parts = ["sid=%s" % sid, "HttpOnly", "SameSite=Lax", "Path=/", "Max-Age=%d" % max_age]
+        # HTTPS 下用 __Host- 前缀（要求 Secure + Path=/ + 无 Domain），
+        # 子域无法再覆盖本会话 cookie；纯 HTTP 直连仍用普通 sid，否则浏览器会拒收。
+        name = "__Host-sid" if secure else "sid"
+        parts = ["%s=%s" % (name, sid), "HttpOnly", "SameSite=Lax", "Path=/", "Max-Age=%d" % max_age]
         if secure:
             parts.insert(1, "Secure")
         return "; ".join(parts)

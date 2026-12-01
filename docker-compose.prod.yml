@@ -35,7 +35,9 @@ services:
     volumes:
       - ./downloads:/app/downloads
       - ./config.json:/app/config.json
-      - ./bili_history.db:/app/bili_history.db
+      # 挂整个 data 目录而非单个 db 文件：SQLite WAL 的 -wal/-shm  sibling 必须
+      # 与 db 同处一个挂载点，否则容器重建会丢掉未 checkpoint 的事务。
+      - ./data:/app/data
       - ./logs:/app/logs
       # 百度网盘授权凭据 + 同步状态配置（sync.json 放在这里，避免宿主机上多一个文件）
       - ./bypy:/app/.bypy
@@ -65,7 +67,6 @@ services:
     ports:
       - "80:80"     # 仅用于 ACME 证书申请 / 续期验证
       - "443:443"   # 公网 HTTPS 入口
-      - "8888:8888" # 备用入口：域名:8888 直接访问
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile
       - caddy_data:/data      # 证书存储（切勿删除，否则需重新申请）

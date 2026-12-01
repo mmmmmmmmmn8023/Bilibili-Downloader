@@ -35,14 +35,25 @@ set +a
 
 # 确保被挂载的运行时文件存在（否则 Docker 会建成目录，导致应用写入失败）。
 # 若历史遗留为目录（Docker 误建），先删除再 touch，保证是普通文件。
-# 注意：bili_history.db 与 config.json 都必须以【文件】形式存在，缺一不可。
-for f in config.json bili_history.db; do
-  if [ -d "$f" ]; then
-    echo "   警告：$f 是目录（历史遗留），已清理为文件"
-    rm -rf "$f"
-  fi
-  touch "$f" 2>/dev/null || true
-done
+# 注意：config.json 必须以【文件】形式存在；数据库已改为 ./data/bili_history.db
+# （目录挂载，保住 WAL 的 -wal/-shm），旧版单文件 db 会在这里迁移一次。
+mkdir -p data
+if [ -f bili_history.db ]; then
+  echo "   迁移：bili_history.db → data/bili_history.db（保留 WAL 兼容性）"
+  mv -f bili_history.db data/bili_history.db 2>/dev/null || true
+fi
+if [ -d bili_history.db ]; then
+  echo "   警告：bili_history.db 是目录（历史遗留），已清理"
+  rm -rf bili_history.db
+fi
+if [ ! -f data/bili_history.db ]; then
+  touch data/bili_history.db
+fi
+if [ -d config.json ]; then
+  echo "   警告：config.json 是目录（历史遗留），已清理为文件"
+  rm -rf config.json
+fi
+touch config.json 2>/dev/null || true
 
 echo "==> [3/7] 预检 80 / 443 端口是否被占用"
 for port in 80 443; do
@@ -77,10 +88,10 @@ echo "    Caddyfile 已生成（域名：${DOMAIN}）"
 
 echo "==> [7/7] 构建镜像并启动服务"
 # 运行期目录（含网盘同步凭据 ./bypy）先建好，避免 Docker 以 root 建目录导致写入失败
-mkdir -p downloads logs bypy
+mkdir -p downloads logs bypy data
 # 以非 root 用户运行容器（Dockerfile USER appuser, UID 10001），
 # 宿主挂载目录必须同属该 UID，否则容器内写入失败。
-chown -R 10001:10001 downloads logs bypy config.json bili_history.db 2>/dev/null || true
+chown -R 10001:10001 downloads logs bypy data config.json 2>/dev/null || true
 # app 镜像由服务器本地 docker compose build 构建（不使用 GHCR）
 docker compose -f docker-compose.prod.yml up -d --build
 

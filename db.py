@@ -45,7 +45,17 @@ import sqlite3
 SCHEMA_VERSION = 2
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(BASE_DIR, "bili_history.db")
+_DATA_DIR = os.path.join(BASE_DIR, "data")
+DB_PATH = os.path.join(_DATA_DIR, "bili_history.db")
+# 兼容旧部署：根目录还留着单文件 db 时搬进 data/，避免历史丢失。
+try:
+    if not os.path.exists(DB_PATH):
+        _legacy = os.path.join(BASE_DIR, "bili_history.db")
+        if os.path.isfile(_legacy):
+            os.makedirs(_DATA_DIR, exist_ok=True)
+            os.replace(_legacy, DB_PATH)
+except OSError:
+    pass
 CONFIG_FILE = os.path.join(BASE_DIR, "config.json")   # 用户设置配置（按 username 分键：{default:{...}, 用户名:{...}}）
 
 _db_lock = threading.RLock()
@@ -331,24 +341,27 @@ def ensure_admin_user(username, pw):
     if not username or not pw:
         return
     role = "admin"
-    h, s = hash_password(pw)
     with _db_lock:
         conn = _connect()
         try:
-            if user_exists(username):
-                conn.execute(
-                    "UPDATE users SET password_hash=?, salt=?, role=? WHERE username=?",
-                    (h, s, role, username),
-                )
+            rec = conn.execute("SELECT salt, password_hash, role FROM users WHERE username=?",
+                               (username,)).fetchone()
+            if rec:
+                # 只在 .env 里的密码与当前库里的不一致时才覆盖，避免每次重启
+                # 把用户在网页上改过的密码又改回去。
+                if not verify_password(pw, rec["salt"], rec["password_hash"]):
+                    h, salt = hash_password(pw)
+                    conn.execute("UPDATE users SET password_hash=?, salt=? WHERE username=?",
+                                 (h, salt, username))
+                if rec["role"] != role:
+                    conn.execute("UPDATE users SET role=? WHERE username=?", (role, username))
             else:
+                h, salt = hash_password(pw)
                 conn.execute(
                     "INSERT INTO users(username, password_hash, salt, created_at, role) "
                     "VALUES (?,?,?,?,?)",
-                    (username, h, s, time.time(), role),
+                    (username, h, salt, time.time(), role),
                 )
-            conn.execute(
-                "UPDATE users SET role='admin' WHERE username=?", (username,)
-            )
             conn.commit()
         finally:
             conn.close()

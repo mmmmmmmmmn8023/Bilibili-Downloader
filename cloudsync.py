@@ -348,11 +348,25 @@ class CloudSync:
                                  remote_file, "", attempts)
             self._log("info", f"已上传 {rel} → {APPS_ROOT}/{remote_file}")
             if cfg.get("delete_local"):
-                try:
-                    os.remove(path)
-                    self._log("info", f"已删除本地文件 {rel}")
-                except OSError as e:
-                    self._log("warn", f"删除本地文件失败 {rel}：{e}")
+                # 只删「用户子目录」里的文件：共享根目录里的文件可能被其他用户正在使用。
+                # 路径形如 <download_root>/<用户名>/<UP主>/...，取 root 之后的第一段即用户名。
+                _under_user_dir = False
+                for _root in self._roots():
+                    try:
+                        _rel = os.path.relpath(path, _root)
+                    except ValueError:
+                        continue
+                    if not _rel.startswith("..") and os.sep in _rel:
+                        _under_user_dir = True
+                        break
+                if not _under_user_dir:
+                    self._log("warn", f"跳过删除共享目录文件 {rel}（delete_local 仅作用于用户子目录）")
+                else:
+                    try:
+                        os.remove(path)
+                        self._log("info", f"已删除本地文件 {rel}")
+                    except OSError as e:
+                        self._log("warn", f"删除本地文件失败 {rel}：{e}")
             return True
         except Exception as e:
             msg = str(e)[:300]

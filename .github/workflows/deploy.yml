@@ -103,6 +103,7 @@ jobs:
               -o UserKnownHostsFile="${KNOWN_HOSTS}" \
               -p "${SSH_PORT}" \
               "${SSH_USER}@${SSH_HOST}" \
-              "if [ -d /var/www/Bilibili-Downloader/.git ]; then cd /var/www/Bilibili-Downloader && git fetch origin develop/feature && git checkout -- . && git reset --hard origin/develop/feature && cp -f deploy.sh \"${DEPLOY_SCRIPT}\"; fi; bash ${DEPLOY_SCRIPT}"
+              # 记录旧版本并备份服务器本地改动，部署失败时回滚 Git 版本
+              "if [ -d /var/www/Bilibili-Downloader/.git ]; then cd /var/www/Bilibili-Downloader && git fetch origin develop/feature && if [ -n \"$(git status --porcelain)\" ]; then git diff > \"/tmp/bili-local-$(date +%s).patch\" || true; fi && OLD_SHA=$(git rev-parse HEAD) && git checkout -- . && git reset --hard origin/develop/feature && cp -f deploy.sh \"${DEPLOY_SCRIPT}\" && if ! bash ${DEPLOY_SCRIPT}; then echo \"部署失败，回滚到 ${OLD_SHA}\"; git reset --hard \"${OLD_SHA}\" || true; exit 1; fi; else bash ${DEPLOY_SCRIPT}; fi"
 
           echo "==> 部署命令已执行完毕"
