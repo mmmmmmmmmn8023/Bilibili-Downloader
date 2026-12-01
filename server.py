@@ -56,6 +56,10 @@ _ANON_ALLOWED = frozenset({
     "/api/login",
     "/api/register",
     "/api/logout",
+    # 扫码登录是认证入口本身，必须在登录前可访问（否则新部署拿不到二维码）。
+    "/api/qr/generate",
+    "/api/qr/poll",
+    "/api/qr/status",
 })
 
 # _has_users() 的缓存：users 表极小，但每个请求都查一次没必要。
@@ -75,6 +79,10 @@ _TOKEN_EXEMPT = frozenset({
     "/api/login",
     "/api/register",
     "/api/logout",
+    # 同 _ANON_ALLOWED：浏览器扫码登录不能依赖令牌（首页已不再下发令牌 cookie）。
+    "/api/qr/generate",
+    "/api/qr/poll",
+    "/api/qr/status",
 })
 
 # 库里已有账号时，是否允许陌生人自助注册。
