@@ -313,7 +313,7 @@ function renderFavUps() {
   box.innerHTML = favUps.map((u) => {
     const uid = String(u.uid);
     const init = (u.name || "?").slice(0, 1);
-    const placeholder = `<span class="fav-up-avatar" style="${u.face ? "display:none;" : ""}display:flex;align-items:center;justify-content:center;background:#fb7299;color:#fff;font-size:12px;">${escapeHtml(init)}</span>`;
+    const placeholder = `<span class="fav-up-avatar" style="display:${u.face ? "none" : "flex"};align-items:center;justify-content:center;background:#fb7299;color:#fff;font-size:12px;">${escapeHtml(init)}</span>`;
     const face = u.face
       ? `<img class="fav-up-avatar" src="${escapeAttr(u.face)}" onerror="var p=this.nextElementSibling;if(p){this.style.display='none';p.style.display='flex';}else{this.style.visibility='hidden';}">` + placeholder
       : placeholder;
