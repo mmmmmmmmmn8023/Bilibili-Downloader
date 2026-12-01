@@ -98,12 +98,12 @@ jobs:
           #       且与仓库内 deploy-bilibili.sh 的 reset --hard 行为保持一致。DIR/BRANCH 需与该脚本一致。
           KNOWN_HOSTS="$(mktemp)"
           ssh-keyscan -p "${SSH_PORT}" -T 10 "${SSH_HOST}" >> "${KNOWN_HOSTS}"
-          [ -s "${KNOWN_HOSTS}" ] || { echo "无法获取 SSH 主机公钥，终止部署"; exit 1; }
+          # 记录旧版本并备份服务器本地改动，部署失败时回滚 Git 版本。
+          # 远程命令里的 $ 全部转义，避免被 runner 本地 bash 提前展开（deploy job 未 checkout）。
           ssh -o StrictHostKeyChecking=yes \
               -o UserKnownHostsFile="${KNOWN_HOSTS}" \
               -p "${SSH_PORT}" \
               "${SSH_USER}@${SSH_HOST}" \
-              # 记录旧版本并备份服务器本地改动，部署失败时回滚 Git 版本
-              "if [ -d /var/www/Bilibili-Downloader/.git ]; then cd /var/www/Bilibili-Downloader && git fetch origin develop/feature && if [ -n \"$(git status --porcelain)\" ]; then git diff > \"/tmp/bili-local-$(date +%s).patch\" || true; fi && OLD_SHA=$(git rev-parse HEAD) && git checkout -- . && git reset --hard origin/develop/feature && cp -f deploy.sh \"${DEPLOY_SCRIPT}\" && if ! bash ${DEPLOY_SCRIPT}; then echo \"部署失败，回滚到 ${OLD_SHA}\"; git reset --hard \"${OLD_SHA}\" || true; exit 1; fi; else bash ${DEPLOY_SCRIPT}; fi"
+              "if [ -d /var/www/Bilibili-Downloader/.git ]; then cd /var/www/Bilibili-Downloader && git fetch origin develop/feature && if [ -n \"\$(git status --porcelain)\" ]; then git diff > \"/tmp/bili-local-\$(date +%s).patch\" || true; fi && OLD_SHA=\$(git rev-parse HEAD) && git checkout -- . && git reset --hard origin/develop/feature && cp -f deploy.sh \"${DEPLOY_SCRIPT}\" && if ! bash ${DEPLOY_SCRIPT}; then echo \"部署失败，回滚到 \${OLD_SHA}\"; git reset --hard \"\${OLD_SHA}\" || true; exit 1; fi; else bash ${DEPLOY_SCRIPT}; fi"
 
           echo "==> 部署命令已执行完毕"
