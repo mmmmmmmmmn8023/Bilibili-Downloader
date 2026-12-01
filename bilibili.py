@@ -928,7 +928,11 @@ class BilibiliAPI:
             extra_headers={"Referer": f"https://space.bilibili.com/{uid}/dynamic"},
         )
         if data.get("code") != 0:
-            return [], "", False
+            code = data.get("code")
+            msg = data.get("message") or data.get("msg") or ""
+            # 交给上层按「可重试」处理：一次临时风控 (-412/-799) 不能把该 UID
+            # 钉死成「没有更多动态」直到 5 分钟后 TTL 过期。
+            raise RuntimeError(f"获取动态失败(code={code}): {msg or '接口返回异常'}")
         items = data.get("data", {}).get("items", [])
         next_offset = data.get("data", {}).get("offset", "")
         has_more = data.get("data", {}).get("has_more", False)

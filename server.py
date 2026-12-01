@@ -220,6 +220,20 @@ def save_config(config):
 _DYN_STATE = {}   # uid -> {"items":[parsed...], "offset":"", "has_more":bool, "cached_at":float}
 _dyn_lock = threading.Lock()
 _DYN_TTL = 300    # 缓冲 TTL（秒）：5 分钟，超时自动失效重新拉取
+_DYN_MAX_UIDS = 64  # 缓冲最多保留多少个 UID 的动态；超出按最久未用淘汰（防内存无限增长）
+
+
+def _evict_dyn_state_locked():
+    """淘汰最久未用的 UID 缓冲（调用方必须已持 _dyn_lock）。"""
+    if len(_DYN_STATE) <= _DYN_MAX_UIDS:
+        return
+    now = time.time()
+    for k in [k for k, v in _DYN_STATE.items() if v.get("cached_at") and now - v["cached_at"] > _DYN_TTL]:
+        _DYN_STATE.pop(k, None)
+    if len(_DYN_STATE) > _DYN_MAX_UIDS:
+        overflow = len(_DYN_STATE) - _DYN_MAX_UIDS
+        for k, _ in sorted(_DYN_STATE.items(), key=lambda kv: kv[1].get("cached_at", 0))[:overflow]:
+            _DYN_STATE.pop(k, None)
 
 
 def _reset_dyn_state(uid):
@@ -228,26 +242,55 @@ def _reset_dyn_state(uid):
         _DYN_STATE.pop(uid, None)
 
 
-def _ensure_dyn_buffer(uid, api, target_count):
-    """确保缓冲里至少有 target_count 条动态；不够就按游标继续翻页拉取。
-    每次翻页至多补【一批】（B站 每批约 10~20 条），网络 IO 在锁外进行，
-    并且每批之间 sleep 0.3s 限流，避免连续请求触发 B站「请求过于频繁」(-412/-799)。
-    按 id 去重，防止游标分页批间重叠导致重复。
+def _drop_expired_dyn_state(uid):
+    """TTL 过期就丢弃该 UID 的缓冲（必须在补缓冲之前调用）。
+
+    原顺序是「先 _ensure、再 snapshot」，而只有 snapshot 判断过期：
+    ensure 看到旧缓冲还够就直接 return，snapshot 随即判过期 pop 并返回空 →
+    返回 0 条 + has_more=False，前端显示「没有更多动态了」，
+    且这次翻页发的 B 站请求结果被整个丢弃。把过期判定前移即可修复。
     """
-    while True:
+    with _dyn_lock:
+        st = _DYN_STATE.get(uid)
+        if not st:
+            return
+        cached_at = st.get("cached_at", 0)
+        if cached_at and time.time() - cached_at > _DYN_TTL:
+            _DYN_STATE.pop(uid, None)
+
+
+def _ensure_dyn_buffer(uid, api, target_count, max_batches=1):
+    """确保缓冲里至少有 target_count 条动态；不够就按游标继续翻页拉取。
+    网络 IO 在锁外进行，每批之间 sleep 0.3s 限流，避免连续请求触发 -412/-799。
+    按 id 去重，防止游标分页批间重叠导致重复。
+
+    max_batches: 本次调用最多补几批（防止单个 HTTP 请求内连环打 B 站）。
+    批量补拉后必须续期 cached_at，否则 TTL 从「首次创建」起算，
+    活跃用户翻到第 N 页时缓冲照样整体过期，又撞上前面的空页。
+    返回本次实际补了几批。
+    """
+    fetched = 0
+    while fetched < max_batches:
         with _dyn_lock:
             st = _DYN_STATE.setdefault(uid, {"items": [], "offset": "", "has_more": True, "cached_at": time.time()})
             if len(st["items"]) >= target_count or not st["has_more"]:
-                return
+                return fetched
             offset = st["offset"]
         # —— 在锁外做网络请求，避免持锁阻塞其他请求 ——
         try:
             batch, next_offset, has_more = api.fetch_dynamics_batch(uid, offset)
         except Exception:
-            # 网络异常不置 has_more=False（下次调用仍可重试），仅回退本次翻页
-            return
+            # 网络异常不置 has_more=False（下次调用仍可重试），仅回退本次翻页。
+            # 若这是本轮第一批、缓冲还空，就抛出去：否则前端拿到 0 条 + has_more=True
+            # 会显示成「这个 UP 没有动态」，比报错更难排查。
+            if fetched == 0:
+                with _dyn_lock:
+                    empty = not _DYN_STATE.get(uid, {}).get("items")
+                if empty:
+                    raise
+            return fetched
         with _dyn_lock:
-            st = _DYN_STATE.setdefault(uid, {"items": [], "offset": "", "has_more": True})
+            st = _DYN_STATE.setdefault(uid, {"items": [], "offset": "", "has_more": True, "cached_at": time.time()})
             # 去重键：动态 id 唯一；同 bvid 仅对同类标签去重（投稿视频/动态视频），
             # 不互相过滤转发（type_label="转发"）与投稿视频（type_label="视频"）。
             existing = {d.get("id") for d in st["items"]}
@@ -275,23 +318,32 @@ def _ensure_dyn_buffer(uid, api, target_count):
                 st["has_more"] = False
             else:
                 st["offset"] = next_offset
+            st["cached_at"] = time.time()  # 每次补批次续期，避免活跃用户被 TTL 误伤
+            _evict_dyn_state_locked()
+        fetched += 1
         if not batch:
             with _dyn_lock:
-                _DYN_STATE.setdefault(uid, {"items": [], "offset": "", "has_more": True})["has_more"] = False
-            break
+                _DYN_STATE.setdefault(uid, {"items": [], "offset": "", "has_more": True, "cached_at": time.time()})["has_more"] = False
+            return fetched
         time.sleep(0.3)  # 限流保护
+    return fetched
 
 
 def _dyn_buffer_snapshot(uid):
     """读取缓冲快照：已解析列表、是否还有更多、累计条数、图文(type==image)条数。
-    如果缓冲已超过 TTL，视为失效并清空，让调用方重新拉取。"""
+    如果缓冲已超过 TTL，视为失效并清空，让调用方重新拉取。
+
+    返回的 items 是元素级浅拷贝：调用方会往元素上写 downloaded 等字段，
+    直接返回 st["items"] 会让这些字段留在共享缓冲里（main 是单用户版虽影响小，
+    但与 dev 保持同一实现，避免将来合并时行为漂移）。
+    """
     with _dyn_lock:
         st = _DYN_STATE.get(uid, {"items": [], "offset": "", "has_more": False})
         cached_at = st.get("cached_at", 0)
         if cached_at and time.time() - cached_at > _DYN_TTL:
             _DYN_STATE.pop(uid, None)
             st = {"items": [], "offset": "", "has_more": False}
-        items = st["items"]
+        items = [dict(d) for d in st["items"]]
         return (
             items,
             st["has_more"],
@@ -1208,41 +1260,42 @@ class Handler(BaseHTTPRequestHandler):
 
         api = BilibiliAPI(cookie) if cookie else BilibiliAPI()
         per_page = 12
+        # 单次 HTTP 请求内最多补几批。原来「全部」分支用 max(page*per_page,12)
+        # 且完全无上限，page=100 会在一请求内连环打 61 批、18s+，极易触发 -412。
+        MAX_BATCHES_PER_REQUEST = 3
         # 类型筛选（TAB 级）：在整个已加载缓冲上过滤，而不是只过滤当前页
         dtype = params.get("dtype", [""])[0]
         if dtype == "全部":
             dtype = ""
+        # 过期缓冲先丢掉，保证后面的 _ensure 从空缓冲开始补，而不是从
+        # 「旧的、快过期的」缓冲直接返回（那样 snapshot 会立刻判过期并返回空页）。
+        _drop_expired_dyn_state(uid)
         try:
             if not dtype:
                 # 首屏预加载 12 条（适度，降低首次请求面降低风控风险）
-                _ensure_dyn_buffer(uid, api, max(page * per_page, 12))
+                _ensure_dyn_buffer(uid, api, max(page * per_page, 12),
+                                   max_batches=MAX_BATCHES_PER_REQUEST)
                 items, has_more, loaded, image_text = _dyn_buffer_snapshot(uid)
                 filtered = items
-            elif dtype == "联合投稿":
-                # 内容关键词分类：标题/正文含「合作视频」或「联合投稿」。
-                # 与类型筛选共用「稀少类型自动多补批次」逻辑，自动多补批次寻找；
-                # 封顶 12 批（约 144 条）平衡"找全"与风控，避免连环请求触发 -412/-352。
-                need = page * per_page
-                batches, max_batches = 0, 12
-                while True:
-                    items, has_more, loaded, image_text = _dyn_buffer_snapshot(uid)
-                    filtered = [d for d in items if _is_joint_submission(d)]
-                    if len(filtered) >= need or not has_more or batches >= max_batches:
-                        break
-                    _ensure_dyn_buffer(uid, api, loaded + per_page)  # 补一批
-                    batches += 1
             else:
-                # 类型筛选：保证筛选结果够填满第 page 页；该类型稀少时自动多补批次寻找，
-                # 封顶 12 批（约 144 条）平衡"找全"与风控，避免连环请求触发 -412/-352。
+                # 联合投稿与普通类型筛选共用一套 match；补批次同样受封顶约束。
+                match = _is_joint_submission if dtype == "联合投稿" else (lambda d, _t=dtype: _dyn_type_label(d) == _t)
                 need = page * per_page
-                batches, max_batches = 0, 12
+                # 缓冲为空时先无条件拉一批：_dyn_buffer_snapshot 对「从未加载过」的 uid
+                # 返回 has_more=False，直接进 while 会立刻 break，前端就显示
+                # 「没有『转发』类型的动态」——其实一条都没去拉过。
+                if _dyn_buffer_snapshot(uid)[2] == 0:
+                    _ensure_dyn_buffer(uid, api, per_page, max_batches=1)
+                batches = 0
                 while True:
                     items, has_more, loaded, image_text = _dyn_buffer_snapshot(uid)
-                    filtered = [d for d in items if _dyn_type_label(d) == dtype]
-                    if len(filtered) >= need or not has_more or batches >= max_batches:
+                    filtered = [d for d in items if match(d)]
+                    if len(filtered) >= need or not has_more or batches >= MAX_BATCHES_PER_REQUEST:
                         break
-                    _ensure_dyn_buffer(uid, api, loaded + per_page)  # 补一批
-                    batches += 1
+                    got = _ensure_dyn_buffer(uid, api, loaded + per_page, max_batches=1)
+                    if got <= 0:
+                        break  # 这批没补到（网络失败/已到底），别空转
+                    batches += got
         except Exception as e:
             self._json({"error": f"动态加载失败: {e}"})
             return
@@ -1252,9 +1305,14 @@ class Handler(BaseHTTPRequestHandler):
         # 筛选视图的 has_more：原始缓冲还有更多，或筛选结果还有后续页
         view_has_more = has_more or len(filtered) > start + per_page
 
-        # 标记已下载（与服务端历史比对；前端还会用本地集合再合并）
+        # 标记已下载（与服务端历史比对；前端还会用本地集合再合并）。
+        # 批量查询取代逐条 is_downloaded：一页 12 条 = 1 条 SQL 而非 12 次连接。
+        _dids = [str(d.get("id", "")) for d in page_items]
+        _bvids = [str(d.get("bvid", "")) for d in page_items if d.get("bvid")]
+        hit_dids, hit_bvids = db.is_downloaded_many(_dids, _bvids)
         for d in page_items:
-            d["downloaded"] = db.is_downloaded(data_dyid=str(d.get("id", "")), bvid=str(d.get("bvid", "")))
+            d["downloaded"] = (str(d.get("id", "")) in hit_dids) or \
+                              (str(d.get("bvid", "")) in hit_bvids if d.get("bvid") else False)
 
         self._json({
             "dynamics": page_items,
