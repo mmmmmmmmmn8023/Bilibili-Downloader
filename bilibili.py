@@ -653,6 +653,31 @@ class BilibiliAPI:
             raise Exception(f"服务器返回异常 (status={resp.status_code})，可能是请求过于频繁")
         return resp.json()
 
+    def get_up_card(self, uid):
+        """按 UID 取 UP 主卡片（头像/昵称），免 SESSDATA，专用于收藏头像兜底。"""
+        try:
+            data = self._api_get(
+                "https://api.bilibili.com/x/web-interface/card",
+                params={"mid": uid, "photo": "true"},
+            )
+        except Exception:
+            return None
+        if not isinstance(data, dict) or data.get("code") != 0:
+            return None
+        card = (data.get("data") or {}).get("card") or {}
+        if not card:
+            return None
+        face = str(card.get("face") or "")
+        if face.startswith("http://"):
+            face = "https://" + face[len("http://"):]
+        if not face.startswith("https://"):
+            face = ""
+        return {
+            "uid": str(card.get("mid") or uid),
+            "name": str(card.get("name") or ""),
+            "face": face,
+        }
+
     # -------------------- 解析用户输入 --------------------
 
     @staticmethod

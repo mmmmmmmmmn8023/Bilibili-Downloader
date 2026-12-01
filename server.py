@@ -851,6 +851,25 @@ def _auto_download_up(api, uid, uname, seen=None):
 
 
 
+# 需要 B站 SESSDATA 才能工作的接口（搜索/看动态/看个人数据/提交下载等）。
+# 用户明确要求：不填 SESSDATA 或不扫码登录，就不能用这些功能。
+# 只拦「确实没填」这一种情况（后端判空）；「填了但已失效」由前端 verifyCookie
+# 确认后拦截（仅 reason=expired 才拦，风控 blocked / 网络 error 放行+警告），
+# 这样后端不必每个请求都打 B站 nav 接口，避免把临时风控刷成硬封。
+_BILI_ROUTES = frozenset({
+    "/api/search",
+    "/api/videos",
+    "/api/dynamics",
+    "/api/video_pages",
+    "/api/video_page_counts",
+    "/api/self",
+    "/api/watchlater",
+    "/api/favorites",
+    "/api/download/video",
+    "/api/download/dynamic",
+    "/api/auto/status",
+})
+
 # ========================================================
 # 路由表
 #   以前是 do_GET / do_POST 里两条 if-elif 长链，新增接口要在几百行里找位置、改完
@@ -865,6 +884,7 @@ GET_ROUTES = {
     "/api/history": "_api_history",
     "/api/config": "_api_get_config",
     "/api/check_cookie": "_api_check_cookie",
+    "/api/up_card": "_api_up_card",
     "/api/self": "_api_self",
     "/api/watchlater": "_api_watchlater",
     "/api/favorites": "_api_favorites",
@@ -946,16 +966,33 @@ class Handler(BaseHTTPRequestHandler):
         getattr(self, name)(payload)
 
     def _guard(self, path):
-        """访问控制：仅当监听地址非回环时才要求 token（默认 127.0.0.1 无需鉴权）。
+        """访问控制：token（仅非回环监听）+ B站 SESSDATA 门禁。
 
-        返回 False 表示已拒绝并已写出 401 响应。
+        返回 False 表示已拒绝并已写出响应。
         """
-        if ACCESS_TOKEN is None or not path.startswith("/api/"):
+        if not path.startswith("/api/"):
             return True
-        if self._has_valid_token():
-            return True
-        self._json({"error": "unauthorized", "hint": "需要访问令牌（见 config.json 的 access_token）"}, 401)
-        return False
+        if ACCESS_TOKEN is not None and not self._has_valid_token():
+            self._json({"error": "unauthorized", "hint": "需要访问令牌（见 config.json 的 access_token）"}, 401)
+            return False
+        # B站登录门禁：只检查「是否配置了 SESSDATA」，不做网络校验。
+        # 网络校验放前端 verifyCookie()，仅确认 expired 才拦；风控/网络异常放行+警告。
+        if path in _BILI_ROUTES and not self._bili_login_ready():
+            self._json({
+                "error": "未设置 B站 SESSDATA，请先设置 Cookie 或扫码登录",
+                "code": -101,
+                "need_bili_login": True,
+            }, 412)
+            return False
+        return True
+
+    def _bili_login_ready(self):
+        """是否已配置 SESSDATA（仅判空，不发起网络请求）。"""
+        try:
+            cfg = load_config()
+        except Exception:
+            return False
+        return bool((cfg.get("sessdata") or "").strip())
 
     def _has_valid_token(self):
         import hmac
@@ -1845,6 +1882,26 @@ class Handler(BaseHTTPRequestHandler):
         result["has_sessdata"] = bool(cookie)
         result["sessdata_masked"] = _mask_secret(cookie)
         self._json(result)
+
+    def _api_up_card(self, params):
+        """按 UID 获取 UP 主头像/昵称（B站 card 接口，免 SESSDATA），用于收藏头像兜底。"""
+        if isinstance(params, dict):
+            raw = params.get("mid", "") or params.get("uid", "")
+        else:
+            _v = params.get("mid") or params.get("uid")
+            raw = _v[0] if _v else ""
+        mid = "".join(ch for ch in str(raw) if ch.isdigit())
+        if not mid:
+            self._json({"ok": False, "error": "缺少有效UID"})
+            return
+        try:
+            info = BilibiliAPI().get_up_card(mid)
+        except Exception:
+            info = None
+        if info:
+            self._json({"ok": True, **info})
+        else:
+            self._json({"ok": False, "error": "暂时无法获取该UP主信息"})
 
     def _api_self(self, params):
         """返回当前登录用户的信息（头像/昵称/UID/等级），供前端『我的』栏展示。"""
