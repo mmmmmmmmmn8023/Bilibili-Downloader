@@ -14,6 +14,10 @@
 #   merge 保留真实的合并历史与共同祖先，之后再从 main 同步只需 diff 增量；
 #   cherry-pick 会不断制造内容相同但提交不同的副本，冲突面积一次比一次大。
 
+# 本地单机版专用文件（start.bat / ffmpeg/ffmpeg.exe / ARCHITECTURE.md）在合并后
+# 由「移除本地单机版专用文件」步骤自动删除，不会带进 develop/feature。
+# 清单集中在该步骤的 LOCAL_ONLY 变量里，要增减文件只改那一处。
+
 name: 同步 main 到 develop/feature
 
 on:
@@ -81,8 +85,35 @@ jobs:
             echo "已执行 git merge --abort，develop/feature 保持原样。"
           fi
 
+      - name: 移除本地单机版专用文件
+        id: clean
+        if: steps.merge.outputs.ok != 'false'
+        run: |
+          # 这些文件只服务本地 Windows 单机版，服务器部署版用不上：
+          #   start.bat             Windows 双击启动器，容器内不执行
+          #   ffmpeg/ffmpeg.exe     Windows 版 ffmpeg，Docker 由 apt 装 Linux 版
+          #   ARCHITECTURE.md       本地版架构笔记
+          # main 上的原件保持不动，这里只在合并后的 develop/feature 上移除，
+          # 于是同步不会再把这些本地端文件带进服务器分支。
+          LOCAL_ONLY="start.bat ffmpeg/ffmpeg.exe ARCHITECTURE.md"
+          removed=0
+          for f in $LOCAL_ONLY; do
+            if git ls-files --error-unmatch "$f" >/dev/null 2>&1; then
+              git rm -f "$f" >/dev/null
+              removed=1
+              echo "已移除本地专用文件: $f"
+            fi
+          done
+          if [ "$removed" -eq 1 ]; then
+            git commit -m "chore(dev): 移除本地单机版专用文件（同步工作流自动执行）"
+            echo "removed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "removed=false" >> "$GITHUB_OUTPUT"
+            echo "无本地专用文件需要移除。"
+          fi
+
       - name: 质量门禁（合并后自检）
-        if: steps.merge.outputs.ok == 'true'
+        if: steps.merge.outputs.ok == 'true' || steps.clean.outputs.removed == 'true'
         run: |
           # 合并后的代码必须至少能通过语法检查，否则不许推送。
           # 这是最后一道闸：宁可不同步，也不能把坏代码推上去触发部署。
@@ -92,7 +123,7 @@ jobs:
           echo "语法检查通过"
 
       - name: 推送到 develop/feature
-        if: steps.merge.outputs.ok == 'true'
+        if: steps.merge.outputs.ok == 'true' || steps.clean.outputs.removed == 'true'
         id: push
         run: |
           git push origin HEAD:develop/feature
