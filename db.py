@@ -344,8 +344,12 @@ def ensure_admin_user(username, pw):
     with _db_lock:
         conn = _connect()
         try:
-            rec = conn.execute("SELECT salt, password_hash, role FROM users WHERE username=?",
-                               (username,)).fetchone()
+            # fetchone() 返回 tuple（本模块未设 row_factory），必须按下标取值；
+            # 直接 rec["salt"] 会在启动时抛 TypeError 导致容器起不来。
+            r = conn.execute(
+                "SELECT password_hash, salt, role FROM users WHERE username=?", (username,)
+            ).fetchone()
+            rec = {"password_hash": r[0], "salt": r[1], "role": r[2] or "user"} if r else None
             if rec:
                 # 只在 .env 里的密码与当前库里的不一致时才覆盖，避免每次重启
                 # 把用户在网页上改过的密码又改回去。
