@@ -3266,8 +3266,19 @@ async function boot() {
 // 否则用户填完用户名密码才收到 403，白填一遍。
 function syncAuthTabs(canRegister) {
   const regBtn = document.getElementById("regTabBtn");
+  const loginBtn = document.getElementById("loginTabBtn");
+  const tabRow = regBtn && regBtn.parentElement;
   if (!regBtn) return;
-  regBtn.style.display = canRegister ? "" : "none";
+  if (canRegister) {
+    regBtn.style.display = "";
+    if (loginBtn) loginBtn.style.display = "";
+    if (tabRow) tabRow.style.display = "";
+  } else {
+    // 不允许注册时，整行「登录/注册」切换标签都是废案：
+    // 只剩一个「登录」按钮，点了没有任何作用。直接隐藏整行。
+    if (tabRow) tabRow.style.display = "none";
+    if (loginBtn) loginBtn.classList.add("active");
+  }
   if (!canRegister && regBtn.classList.contains("active")) {
     switchAuthTab("login");
   }
