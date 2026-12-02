@@ -415,15 +415,45 @@ def _del_session(sid):
             pass
 
 
-def _current_sid(handler):
+def _candidate_sids(handler):
+    """按优先级返回请求携带的全部会话 ID（高优先级在前）。
+
+    优先 __Host-sid（HTTPS 下的主 cookie），其次 sid（纯 HTTP 直连的降级写法）。
+    早期版本不区分协议、在 http 下也下发 sid=；用户站点切到 HTTPS 后，浏览器会
+    同时保留旧 sid 与新的 __Host-sid，且同一个 Cookie 头里较老的那个可能排在前面。
+    过去只看第一个匹配项，一旦先撞上那条已失效的旧 sid，就会一直判成未登录 ——
+    表现为「登录接口返回 ok、刷新页面又要重登」。所以这里返回候选列表，由
+    _resolve_session 依次校验，能解析出用户的那条才算数。
+    """
     c = handler.headers.get("Cookie", "")
+    host_sids, plain_sids = [], []
     for p in c.split(";"):
         p = p.strip()
         if p.startswith("__Host-sid="):
-            return p[len("__Host-sid="):]
-        if p.startswith("sid="):
-            return p[4:]
-    return None
+            host_sids.append(p[len("__Host-sid="):])
+        elif p.startswith("sid="):
+            plain_sids.append(p[4:])
+    return [s for s in (host_sids + plain_sids) if s]
+
+
+def _current_sid(handler):
+    sids = _candidate_sids(handler)
+    return sids[0] if sids else None
+
+
+def _resolve_session(handler):
+    """返回 (sid, username)：取第一个能解析出有效会话的 Cookie，都没有则 (None, None)。"""
+    for sid in _candidate_sids(handler):
+        user = _get_session_user(sid)
+        if user:
+            return sid, user
+    return None, None
+
+
+def _del_session_all(handler):
+    """登出时把所有候选会话都删掉，避免其它同名 cookie 残留继续有效。"""
+    for sid in _candidate_sids(handler):
+        _del_session(sid)
 
 
 DEFAULT_USER = "default"
@@ -1194,7 +1224,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         params = parse_qs(parsed.query)
-        self.current_user = _get_session_user(_current_sid(self))
+        _sid, self.current_user = _resolve_session(self)
         _req_user_local.user = self.current_user
 
         try:
@@ -1214,7 +1244,7 @@ class Handler(BaseHTTPRequestHandler):
         """处理 POST 请求（设置cookie、发起下载）"""
         parsed = urlparse(self.path)
         path = parsed.path
-        self.current_user = _get_session_user(_current_sid(self))
+        _sid, self.current_user = _resolve_session(self)
         _req_user_local.user = self.current_user
         try:
             if not self._guard(path):
@@ -2341,6 +2371,17 @@ class Handler(BaseHTTPRequestHandler):
             parts.insert(1, "Secure")
         return "; ".join(parts)
 
+    def _stale_cookie_clear(self):
+        """清掉「另一套命名」下的历史会话 cookie。
+
+        同一个浏览器里可能同时残留旧版的 sid= 与本版下发的 __Host-sid=。
+        不清掉的话，旧值会一直跟着每个请求走（虽然 _resolve_session 已经能跳过
+        失效项），而且这个响应头与主 cookie 同名不同前缀，互不干扰。
+        """
+        proto = (self.headers.get("X-Forwarded-Proto") or "").lower()
+        name = "sid" if proto == "https" else "__Host-sid"
+        return "%s=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax" % name
+
     def _api_register(self, data):
         username = (data.get("username") or "").strip()
         password = data.get("password") or ""
@@ -2372,7 +2413,8 @@ class Handler(BaseHTTPRequestHandler):
         sid = _new_session(username)
         _reset_has_users_cache()
         self._json({"ok": True, "user": username, "is_admin": db.is_admin(username)},
-                    extra_headers=[("Set-Cookie", self._session_cookie(sid))])
+                    extra_headers=[("Set-Cookie", self._session_cookie(sid)),
+                                   ("Set-Cookie", self._stale_cookie_clear())])
 
     def _api_login(self, data):
         username = (data.get("username") or "").strip()
@@ -2385,12 +2427,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         sid = _new_session(username)
         self._json({"ok": True, "user": username, "is_admin": db.is_admin(username)},
-                    extra_headers=[("Set-Cookie", self._session_cookie(sid))])
+                    extra_headers=[("Set-Cookie", self._session_cookie(sid)),
+                                   ("Set-Cookie", self._stale_cookie_clear())])
 
     def _api_logout(self, data):
-        _del_session(_current_sid(self))
+        _del_session_all(self)
         self._json({"ok": True},
-                    extra_headers=[("Set-Cookie", self._session_cookie("", 0))])
+                    extra_headers=[("Set-Cookie", self._session_cookie("", 0)),
+                                   ("Set-Cookie", self._stale_cookie_clear())])
 
     def _api_me(self, _payload=None):
         """当前会话身份。
