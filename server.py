@@ -1531,6 +1531,20 @@ class Handler(BaseHTTPRequestHandler):
             }
             errors.append(f"用户信息: {e}")
 
+        # 头像兜底：SESSDATA 失效时 get_user_info() 会降级到方案3/4，只有昵称没有 face，
+        # 搜索卡片就只能显示首字母占位（表现为"有名字没头像"）。用免 SESSDATA 的
+        # card 接口补回来（与常用UP主 /api/up_card 同源）；失败不影响主流程。
+        # 补到 user.face 后，前端 renderUser 直接可用，点「收藏当前」也会带上头像。
+        if user and not user.get("face"):
+            try:
+                card = api.get_up_card(uid)
+                if card and card.get("face"):
+                    user["face"] = card["face"]
+                    if not user.get("name"):
+                        user["name"] = card.get("name") or user.get("name")
+            except Exception:
+                pass
+
         # 2. 视频列表（分页，每页12条）
         videos = []
         video_total = 0
