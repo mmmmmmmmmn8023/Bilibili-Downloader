@@ -1188,6 +1188,17 @@
       font-size: 14px;
     }
     .modal .btn-primary:disabled { opacity: .6; cursor: default; }
+
+    /* ===== 登录弹窗专属布局（居中卡片 + 协调间距） ===== */
+    .login-card { width: 380px; padding: 30px 30px 22px; text-align: center; }
+    .login-icon { font-size: 32px; line-height: 1; margin-bottom: 12px; }
+    .login-card h3 { font-size: 19px; font-weight: 600; margin: 0 0 6px; }
+    .login-card p { font-size: 12px; color: #8b949e; margin: 0 0 22px; line-height: 1.5; }
+    .login-tabs { display: flex; gap: 8px; margin-bottom: 20px; }
+    .login-tabs .btn-secondary { flex: 1; }
+    .login-card input { text-align: left; box-sizing: border-box; padding: 12px; margin-bottom: 14px; }
+    .login-card .login-submit { width: 100%; padding: 12px; font-size: 15px; font-weight: 500; margin-top: 4px; }
+    .login-error { color: #f85149; font-size: 13px; text-align: center; min-height: 18px; margin-top: 12px; }
     .btn-text {
       background: none; border: none; color: #58a6ff; cursor: pointer;
       font-size: 12px; padding: 2px 4px;
@@ -2173,19 +2184,21 @@
   <!-- 默认不显示：由 boot() 依据 /api/me 的 needs_login 决定是否弹出，
        否则单机版（库里无任何账号）启动瞬间会闪一下登录框。 -->
   <div class="modal-overlay" id="loginOverlay">
-    <div class="modal" style="width:340px;">
-      <h3 style="margin:0 0 14px;">账号登录</h3>
-      <div style="display:flex;gap:8px;margin-bottom:16px;">
-        <button class="btn-secondary active" id="loginTabBtn" style="flex:1;" onclick="switchAuthTab('login')">登录</button>
-        <button class="btn-secondary" id="regTabBtn" style="flex:1;" onclick="switchAuthTab('reg')">注册</button>
+    <div class="modal login-card">
+      <div class="login-icon">🔐</div>
+      <h3>账号登录</h3>
+      <p>登录后可使用搜索、动态与下载等全部功能</p>
+      <div class="login-tabs">
+        <button class="btn-secondary active" id="loginTabBtn" onclick="switchAuthTab('login')">登录</button>
+        <button class="btn-secondary" id="regTabBtn" onclick="switchAuthTab('reg')">注册</button>
       </div>
-      <input id="authUser" placeholder="用户名" autocomplete="username" style="width:100%;box-sizing:border-box;padding:10px;margin-bottom:12px;background:#0d1117;border:1px solid #30363d;color:#e6edf3;border-radius:6px;">
-      <input id="authPass" type="password" placeholder="密码" autocomplete="current-password" style="width:100%;box-sizing:border-box;padding:10px;margin-bottom:16px;background:#0d1117;border:1px solid #30363d;color:#e6edf3;border-radius:6px;" onkeydown="if(event.key==='Enter')submitAuth()">
-      <button class="btn-primary" style="width:100%;" onclick="submitAuth()">登录</button>
-      <div id="authErr" style="color:#f85149;font-size:13px;margin-top:10px;text-align:center;min-height:18px;"></div>
+      <input id="authUser" class="login-input" placeholder="用户名" autocomplete="username">
+      <input id="authPass" class="login-input" type="password" placeholder="密码" autocomplete="current-password" onkeydown="if(event.key==='Enter')submitAuth()">
+      <button class="btn-primary login-submit" onclick="submitAuth()">登录</button>
+      <div id="authErr" class="login-error"></div>
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261202-1"></script>
+  <script src="/static/app.js?v=20261202-2"></script>
 </body>
 </html>
