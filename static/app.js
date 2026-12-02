@@ -995,7 +995,9 @@ async function loadDynPage(page, force) {
     }
     // 更新动态分页状态（筛选状态下本页可能为空——继续渲染筛选栏和"继续查找"提示）
     currentData.dynamics = data.dynamics || [];
-    currentDynPage = page;
+    // 后端在极端深页会把 page clamp 到缓冲能提供的最后一页，
+    // 用响应里的实际页码同步分页控件，避免显示与实际内容不一致。
+    currentDynPage = data.page || page;
     dynHasMore = data.has_more;
     dynLoaded = data.loaded;
     dynImageText = data.image_text;

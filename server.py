@@ -1743,11 +1743,14 @@ class Handler(BaseHTTPRequestHandler):
 
         api = BilibiliAPI(cookie) if cookie else BilibiliAPI()
         per_page = 12
-        # 单次 HTTP 请求内最多补几批（每批约 10~20 条）。
-        # 以前「全部」分支用 max(page*per_page, 12) 补到目标条数、完全没有上限：
-        # page=100 会在一请求内连环打 61 批、耗时 18s+，极易触发 -412。
-        # 现在统一封顶，翻页粒度由「点下一页」驱动，而不是一次请求拉穿。
-        MAX_BATCHES_PER_REQUEST = 3
+        # 单次 HTTP 请求内最多补几批（每批约 10~20 条，按 12 条估算）。
+        # - 顺序点「下一页」每页只补 1 批，不受影响；
+        # - 直接跳转到第 N 页要一次补约 N 批才够。若仍固定 3 批，跳到第 10 页
+        #   只有约 36 条，filtered[108:120] 越界 → 空页（表现为「已加载 36 条」）。
+        # - 因此按目标页动态给额度，但设绝对上限，防止 page=100 一次打 61 批触发 -412。
+        ABSOLUTE_CAP = 12  # 约 144 条 / 12 页，兼顾深页跳转与风控
+        needed_batches = max(1, (page * per_page + 11) // 12)
+        MAX_BATCHES_PER_REQUEST = min(needed_batches, ABSOLUTE_CAP)
         # 类型筛选（TAB 级）：在整个已加载缓冲上过滤，而不是只过滤当前页
         dtype = params.get("dtype", [""])[0]
         if dtype == "全部":
@@ -1787,6 +1790,13 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         start = (page - 1) * per_page
+        # 极端深页：即使补到绝对上限仍不够目标页（如 page=100），退回缓冲
+        # 能提供的最后一页并把实际页码回传，避免返回空页。只在「全部」视图做，
+        # 筛选视图可能暂时筛不到（稀少类型埋在深处），此时应保留"继续查找"提示。
+        if not dtype and filtered and start >= len(filtered):
+            max_page = max(1, (len(filtered) + per_page - 1) // per_page)
+            page = min(page, max_page)
+            start = (page - 1) * per_page
         page_items = filtered[start:start + per_page]
         # 筛选视图的 has_more：原始缓冲还有更多，或筛选结果还有后续页
         view_has_more = has_more or len(filtered) > start + per_page
