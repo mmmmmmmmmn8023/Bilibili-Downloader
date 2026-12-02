@@ -8,11 +8,16 @@ ffmpeg/
 .env
 .env.example
 
-# 运行期生成的数据，不应进入镜像
+# 运行期生成的数据与敏感凭据，不应进入镜像
 downloads/
 logs/
 config.json
-download_history.json
+# data/ 内含 bili_history.db（账号哈希 + 会话 token），绝不能进构建上下文
+data/
+# bypy 授权 token（.bypy/bypy.json）与同步设置（sync.json）
+.bypy/
+bypy/
+sync.json
 Caddyfile
 *.log
 

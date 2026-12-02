@@ -7,10 +7,8 @@
 # 这里保留一份，是为了在 Actions 列表里能单独看到「代码质量」这一项成败，
 # 排查问题时不必翻 deploy 的日志。
 #
-# 说明：本项目暂无单元测试，这里用「代码质量门禁」替代——
-#   - py_compile 语法检查：拦截语法错误
-#   - 导入检查：确认依赖可正常 import（Docker 镜像内已装好依赖）
-#   后续可补 pytest 用例，本文件加一步 pytest 即可。
+# 检查逻辑已抽到 .github/actions/py-gate（composite action），
+# 避免本文件与 deploy.yml 各写一份实现而互相漂移。
 
 name: 代码质量检查
 
@@ -37,9 +35,7 @@ jobs:
       - name: 拉取代码
         uses: actions/checkout@v4
 
-      - name: 安装依赖并检查语法/导入
-        run: |
-          set -euo pipefail
-          pip install --no-cache-dir curl_cffi qrcode Pillow
-          python -m py_compile server.py bilibili.py db.py cloudsync.py
-          python -c 'import server, bilibili, db, cloudsync; print("导入检查通过")'
+      - name: 语法 + 导入检查
+        uses: ./.github/actions/py-gate
+        with:
+          install-deps: 'true'

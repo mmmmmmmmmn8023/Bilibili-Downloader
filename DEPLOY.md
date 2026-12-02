@@ -6,7 +6,7 @@
 
 ## 一、为什么必须加 HTTPS 反代
 
-本项目自带 Web 管理界面已内置**自建账号登录鉴权**（网页注册/登录，账号存于 `bili_history.db` 的 `users` 表），但 `server.py` 监听的 `8000` 端口**未加密**。如果直接把 `8000` 端口映射到公网，凭证会以明文传输、有被嗅探的风险。
+本项目自带 Web 管理界面已内置**自建账号登录鉴权**（网页注册/登录，账号存于 `data/bili_history.db` 的 `users` 表），但 `server.py` 监听的 `8000` 端口**未加密**。如果直接把 `8000` 端口映射到公网，凭证会以明文传输、有被嗅探的风险。
 
 因此公网部署时，必须在前面加一层**反向代理**：
 
@@ -30,7 +30,7 @@
 [app 容器]  ← 仅内部暴露 8000（不映射公网），自建账号体系负责登录
   │
   ▼
-持久化卷：downloads / config.json / bili_history.db / logs
+持久化卷：downloads / config.json / data（含 bili_history.db） / logs / bypy
 ```
 
 ---
@@ -90,7 +90,7 @@ git pull
 docker compose -f docker-compose.prod.yml up -d --build
 
 # 管理应用内账号
-#   账号密码在网页内注册 / 登录管理（数据存于 bili_history.db 的 users 表）
+#   账号密码在网页内注册 / 登录管理（数据存于 data/bili_history.db 的 users 表）
 
 # 查看证书状态
 docker compose -f docker-compose.prod.yml exec caddy caddy list-certificates
@@ -121,7 +121,8 @@ docker compose -f docker-compose.prod.yml exec caddy caddy list-certificates
 - 频繁重试可能触发 Let's Encrypt 频率限制，稍后再试
 
 **Q：想用自己的证书（自有 / 通配符）？**
-- 把证书与私钥放到服务器，修改 `Caddyfile` 使用 `tls /path/fullchain.pem /path/privkey.pem` 替换自动申请；再 `docker compose -f docker-compose.prod.yml up -d caddy` 重建 caddy
+- 把证书与私钥放到服务器，修改 **`Caddyfile.template`**（不是 `Caddyfile`）使用 `tls /path/fullchain.pem /path/privkey.pem` 替换自动申请；再执行 `./deploy.sh` 重新渲染并重建 caddy
+- 原因：`Caddyfile` 每次部署都由 `deploy.sh` 从模板重新生成，直接改它会在下次部署时被静默覆盖
 
 **Q：不想用 Caddy，可以用 Nginx 吗？**
 - 可以。用任意反向代理监听 443 并配置 HTTPS，反代到 `http://app:8000` 即可（鉴权由 app 内自建账号体系负责，反代层无需额外配置）。本仓库默认提供 Caddy 方案。
@@ -137,8 +138,8 @@ docker compose -f docker-compose.prod.yml exec caddy caddy list-certificates
 | `.env.example` | 配置模板（DOMAIN / ADMIN_EMAIL） |
 | `deploy.sh` | 一键部署脚本（读 .env → 渲染 Caddyfile → 本地 build 镜像并启动 + 健康检查） |
 | `.github/workflows/build.yml` | CI：推送时做代码质量门禁（语法/导入检查），不参与镜像构建 |
-| `.github/workflows/deploy.yml` | CI：通过 SSH 私钥登录服务器，调用 `deploy-bilibili.sh` 执行部署 |
-| `deploy/deploy-bilibili.sh` | 服务器侧部署脚本（SSH 调用：`git pull` + `./deploy.sh` 本地构建并重启） |
+| `.github/workflows/deploy.yml` | CI：通过 SSH 私钥登录服务器执行部署。会先用仓库内的 `deploy.sh` 覆盖服务器上的 `DEPLOY_SCRIPT` 再执行，确保脚本与代码同版本 |
+| `deploy/deploy-bilibili.sh` | 服务器侧部署脚本（cron 方案用）：`git fetch` + `git reset --hard` + `./deploy.sh` 本地构建并重启 |
 | `.gitignore` | 已排除真实 `.env` 与生成的 `Caddyfile` |
 
 > **GitHub Actions 部署所需的仓库 Secrets**（`Settings → Secrets and variables → Actions`）：

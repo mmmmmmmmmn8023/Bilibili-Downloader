@@ -37,24 +37,16 @@ fi
 
 cd "$DIR"
 
-# 确保挂载所需的运行时文件/目录存在（否则 Docker 会把文件建成目录导致写入失败）
-# ⚠️ bili_history.db 也必须 touch：它是 SQLite 单文件库，若主机不存在，Docker 会建成一个
-#    目录，sqlite3 打开失败 → server 启动即崩溃（容器 unhealthy）。这是持久化卷新增后漏的一项。
-for f in config.json bili_history.db; do
-  # 若上一轮部署已误建为目录：先抢救目录里可能藏着的同名真实文件
-  # （例如用户曾把自己的 bili_history.db 复制到服务器，却被 Docker 建成的目录“吞”进去，
-  #   真实库落在 ./bili_history.db/bili_history.db）。不抢救直接 rm 会丢历史，故先挪到 /tmp。
-  if [ -d "$f" ]; then
-    if [ -f "$f/$f" ]; then mv "$f/$f" "/tmp/${f}.rescued"; fi
-    rm -rf "$f"
-  fi
-  touch "$f"
-done
-# 若上面抢救出了真实库（仅 bili_history.db 有意义），覆盖刚建的空文件；config 等可丢弃
-if [ -f "/tmp/bili_history.db.rescued" ]; then
-  cp "/tmp/bili_history.db.rescued" bili_history.db
+# 确保挂载所需的运行时文件/目录存在（否则 Docker 会把文件建成目录导致写入失败）。
+# 只处理 config.json —— 数据库已迁到 data/bili_history.db（整目录挂载，保住 WAL 的
+# -wal/-shm）。建目录、旧版单文件迁移、防止覆盖等工作统一由 deploy.sh 负责；
+# 本脚本过去也 touch 根目录 bili_history.db，会与 deploy.sh 的迁移互相覆盖，故删除。
+if [ -d config.json ]; then
+  echo "==> 警告：config.json 是目录（历史遗留），已清理为文件"
+  rm -rf config.json
 fi
-mkdir -p downloads logs bypy
+touch config.json
+mkdir -p downloads logs bypy data
 
 # 关键：调用仓库自带的 deploy.sh
 #   deploy.sh 会：读 .env → 渲染 Caddyfile → up -d --build（本地构建 app 镜像）→ 健康检查

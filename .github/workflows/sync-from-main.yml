@@ -119,8 +119,20 @@ jobs:
           # 这是最后一道闸：宁可不同步，也不能把坏代码推上去触发部署。
           # python3 是 ubuntu-latest 自带的，这里不装第三方依赖——
           # 装了 curl_cffi 才能 import，那一步耗时几十秒且与"合并有没有破坏语法"无关。
-          python3 -m py_compile server.py bilibili.py db.py cloudsync.py
-          echo "语法检查通过"
+          # 自动发现而非硬编码清单：main 分支没有 cloudsync.py，dev 有，
+          # 写死清单会在合并或新增模块时漏检。
+          set -euo pipefail
+          mapfile -t files < <(find . -type f -name '*.py' \
+            -not -path './.venv/*' \
+            -not -path './.git/*' \
+            -not -path './data/*' \
+            -not -path './downloads/*' | sort)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::未发现任何 .py 文件"
+            exit 1
+          fi
+          python3 -m py_compile "${files[@]}"
+          echo "语法检查通过（${#files[@]} 个文件）"
 
       - name: 推送到 develop/feature
         if: steps.merge.outputs.ok == 'true' || steps.clean.outputs.removed == 'true'

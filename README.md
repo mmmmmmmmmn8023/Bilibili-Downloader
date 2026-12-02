@@ -190,3 +190,21 @@ You may obtain a copy of the License at
   见 **[DEPLOY.md](DEPLOY.md)**
 - 安全要点与常见问题同样在 `DEPLOY.md`，本附录不再重复
 
+## ⚠️ 本节覆盖上文（本分支必读）
+
+上文与 `main` 逐字一致，描述的是**本地单机版**。在本分支（服务器版）上，以下几点**以上文为准会出错**：
+
+| 上文写的 | 本分支实际情况 |
+| --- | --- |
+| 顶部「本分支为本地单机工具，仅监听 `127.0.0.1`」 | **不适用**。本分支对外提供 HTTPS，`BIND_HOST=0.0.0.0`，靠 Caddy 反代 + 应用内账号鉴权保护 |
+| 徽章 `platform-Windows` | 指本地版。本分支运行在 Linux 容器（Docker） |
+| 「快速开始」双击 `start.bat` | **本分支无 `start.bat`**（同步工作流会自动移除）。部署见 [DEPLOY.md](DEPLOY.md) |
+| 「FFmpeg 已内置在 `ffmpeg/` 目录」 | **本分支无内置 FFmpeg**（同步工作流会自动移除）。镜像内用 `apt install ffmpeg`，代码经 `PATH` 回退查找 |
+| 目录结构里的 `ffmpeg/`、`start.bat` | 同上，本分支没有这两个文件 |
+| 数据库 `bili_history.db*`（根目录） | 已迁至 **`data/bili_history.db`**（整目录挂载，保住 WAL 的 `-wal`/`-shm`）。备份/迁移请拷 `data/` |
+| 配置 `config.json`（扁平） | 本分支按账号分键：`{"default": {...}, "用户名": {...}}` |
+| `insecure_tls` 默认 `true` | 本分支默认 **`false`**（默认校验 TLS） |
+| 「默认仅本机访问」安全须知 | 本分支是公网服务，安全要点见 DEPLOY.md 第六节 |
+
+> 这些文件（`start.bat`、`ffmpeg/ffmpeg.exe`、`ARCHITECTURE.md`）由 `.github/workflows/sync-from-main.yml`
+> 在每次 `main` → 本分支同步时自动删除，因此 `main` 上的改动不会把它们带进来。

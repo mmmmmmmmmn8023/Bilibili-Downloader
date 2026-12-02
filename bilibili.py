@@ -82,15 +82,17 @@ MIXIN_KEY_ENC_TAB = [
 # 辅助函数
 # ========================================================
 
-# 项目内置 FFmpeg 路径（已集成到 项目/ffmpeg/ffmpeg.exe，不再依赖外部路径）
+# 项目内置 FFmpeg 路径。注意：该文件只随本地单机版（main）分发；服务器版
+# （develop/feature）在同步时会被移除，镜像内改用 apt 安装的系统 ffmpeg，
+# 此时由下面的 find_ffmpeg() 经 PATH 回退找到，功能不受影响。
 _FFMPEG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ffmpeg", "ffmpeg.exe")
 
 
 def find_ffmpeg():
     """返回 FFmpeg 可执行文件路径。
 
-    优先使用项目内置的 ffmpeg/ffmpeg.exe（Windows 随项目分发）；
-    非 Windows 或内置文件缺失时，回退到系统 PATH 中的 ffmpeg。
+    若项目目录内存在内置的 ffmpeg/ffmpeg.exe 则优先使用（仅本地单机版附带）；
+    否则回退到系统 PATH 中的 ffmpeg（Docker 镜像即为这种情形）。
     两者皆无则返回 None。
     """
     if os.path.isfile(_FFMPEG_PATH):

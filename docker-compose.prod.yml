@@ -21,7 +21,10 @@ services:
     image: bilibili-downloader:latest
     container_name: bilibili-downloader
     environment:
-      - PORT=8000
+      # 端口只有这一处权威来源：server.py 的 _resolve_port() 只读 BILI_DL_PORT，不读 PORT。
+      # 若改这里，必须同步改 Dockerfile 的 EXPOSE、本文件 healthcheck 与 Caddyfile.template
+      # 的 reverse_proxy，否则健康检查与反代会失配。
+      - BILI_DL_PORT=8000
       # 必须监听所有网卡，否则同网络内 Caddy 反代 app:8000 会 connection refused
       - BIND_HOST=0.0.0.0
       # 管理员账号引导（来自 .env；留空则不自动创建管理员）

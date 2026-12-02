@@ -1,0 +1,49 @@
+name: Python 门禁
+description: 自动发现仓库全部 .py 做语法检查；可选安装依赖后验证核心模块可导入
+
+# 为什么做成 composite action：build.yml 与 deploy.yml 原先各写一份完全相同的
+# pip install + py_compile + import 检查，两处必须同步修改，极易漂移。
+# 抽到这里后只有一个实现，两个 workflow 都调用它。
+
+inputs:
+  install-deps:
+    description: 是否安装第三方依赖以执行导入检查（'true' / 'false'）
+    required: false
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: 安装依赖
+      if: inputs.install-deps == 'true'
+      shell: bash
+      run: pip install --no-cache-dir curl_cffi qrcode Pillow
+
+    - name: 语法检查（自动发现全部 .py）
+      shell: bash
+      run: |
+        set -euo pipefail
+        # 自动发现而非硬编码清单：新增模块（含子目录）无需再改 workflow。
+        # 排除虚拟环境、版本库、运行期数据与下载目录，避免把无关文件纳入检查。
+        mapfile -t files < <(find . -type f -name '*.py' \
+          -not -path './.venv/*' \
+          -not -path './.git/*' \
+          -not -path './data/*' \
+          -not -path './downloads/*' | sort)
+        if [ "${#files[@]}" -eq 0 ]; then
+          echo "::error::未发现任何 .py 文件，检查路径可能异常"
+          exit 1
+        fi
+        printf '待检查 %d 个文件：\n' "${#files[@]}"
+        printf '  %s\n' "${files[@]}"
+        python -m py_compile "${files[@]}"
+        echo "语法检查通过（${#files[@]} 个文件）"
+
+    - name: 导入检查
+      if: inputs.install-deps == 'true'
+      shell: bash
+      # Python 源码放在独立文件里执行，不嵌在 YAML 的 run 块内：
+      # YAML 块标量只会剥掉公共缩进，写成 heredoc 时结束符一旦带缩进 bash 就不肯闭合，
+      # 正文若整体带缩进又会触发 IndentationError——这类错误要等 CI 跑起来才暴露。
+      # import_check.py 在 workspace 根目录下执行，故能 import 到 server/bilibili/db。
+      run: python "${GITHUB_ACTION_PATH}/import_check.py"

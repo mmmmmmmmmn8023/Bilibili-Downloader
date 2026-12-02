@@ -24,18 +24,17 @@ jobs:
   # job，build.yml 与 deploy.yml 是两个独立 workflow，监听同一个 push 时并行启动，
   # deploy 根本不会等 build 出结果。原先这里注释写着「build 通过后 deploy 才触发」，
   # 那是错的——build 失败时 deploy 照样会把坏代码部署上线。
+  # 检查实现与 build.yml 共用 .github/actions/py-gate，只有一份。
   gate:
     name: 代码质量门禁
     runs-on: ubuntu-latest
     container: python:3.13-slim
     steps:
       - uses: actions/checkout@v4
-      - name: 安装依赖并检查语法/导入
-        run: |
-          set -euo pipefail
-          pip install --no-cache-dir curl_cffi qrcode Pillow
-          python -m py_compile server.py bilibili.py db.py cloudsync.py
-          python -c 'import server, bilibili, db, cloudsync; print("导入检查通过")'
+      - name: 语法 + 导入检查
+        uses: ./.github/actions/py-gate
+        with:
+          install-deps: 'true'
 
   deploy:
     name: SSH 执行部署脚本
@@ -100,6 +99,12 @@ jobs:
           ssh-keyscan -p "${SSH_PORT}" -T 10 "${SSH_HOST}" >> "${KNOWN_HOSTS}"
           # 记录旧版本并备份服务器本地改动，部署失败时回滚 Git 版本。
           # 远程命令里的 $ 全部转义，避免被 runner 本地 bash 提前展开（deploy job 未 checkout）。
+          #
+          # 回滚分支里的 `cp -f data/bili_history.db bili_history.db` 是刻意保留的：
+          # 回滚会把代码 reset 回旧版，而旧版读的是根目录 bili_history.db。拷贝内容与
+          # data/ 里的库完全相同，即便旧版 deploy.sh 再把它搬回去也是同内容覆盖，不会丢数据。
+          # 反过来，新版 deploy.sh 已改为「data/bili_history.db 存在时跳过迁移」，
+          # 因此根目录残留这个文件也不会反向覆盖线上库，两端都安全。
           ssh -o StrictHostKeyChecking=yes \
               -o UserKnownHostsFile="${KNOWN_HOSTS}" \
               -p "${SSH_PORT}" \

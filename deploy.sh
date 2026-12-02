@@ -10,7 +10,7 @@ set -euo pipefail
 HEALTH_RETRIES=30
 HEALTH_INTERVAL=2
 
-echo "==> [1/7] 检查 Docker / Docker Compose 插件"
+echo "==> [1/6] 检查 Docker / Docker Compose 插件"
 if ! command -v docker >/dev/null 2>&1; then
   echo "错误：未检测到 docker，请先安装 Docker（https://docs.docker.com/get-docker/）"
   exit 1
@@ -20,7 +20,7 @@ if ! docker compose version >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "==> [2/7] 读取 .env 配置"
+echo "==> [2/6] 读取 .env 配置"
 if [ ! -f .env ]; then
   echo "错误：未找到 .env，请先执行  cp .env.example .env  并填写"
   exit 1
@@ -38,11 +38,26 @@ set +a
 # 注意：config.json 必须以【文件】形式存在；数据库已改为 ./data/bili_history.db
 # （目录挂载，保住 WAL 的 -wal/-shm），旧版单文件 db 会在这里迁移一次。
 mkdir -p data
+# 迁移旧版单文件库，但【绝不覆盖已存在的 data/bili_history.db】。
+# 早期版本这里无条件 mv：只要根目录出现一个同名文件（例如回滚分支 cp 出来的，
+# 或人为拷入的旧副本），就会把线上真正的库整体覆盖 —— 账号、会话、下载历史全丢。
 if [ -f bili_history.db ]; then
-  echo "   迁移：bili_history.db → data/bili_history.db（保留 WAL 兼容性）"
-  mv -f bili_history.db data/bili_history.db 2>/dev/null || true
+  if [ -f data/bili_history.db ]; then
+    echo "   警告：根目录残留 bili_history.db，但 data/bili_history.db 已存在。"
+    echo "         为避免覆盖线上数据，本次跳过迁移；确认根目录该文件无用后可手工删除。"
+  else
+    echo "   迁移：bili_history.db → data/bili_history.db（保留 WAL 兼容性）"
+    mv -f bili_history.db data/bili_history.db 2>/dev/null || true
+  fi
 fi
 if [ -d bili_history.db ]; then
+  # 目录形态是历史事故：旧版 deploy 对不存在的挂载点执行 touch，被 Docker 建成了目录，
+  # 用户早先拷进来的真库会落在 ./bili_history.db/bili_history.db 里被"吞"进去。
+  # 直接 rm -rf 会把这份真库一起删掉，所以先把同名文件抢救出来再删目录。
+  if [ -f bili_history.db/bili_history.db ] && [ ! -f data/bili_history.db ]; then
+    echo "   抢救：从目录 ./bili_history.db/ 中取出真实数据库 → data/bili_history.db"
+    mv -f bili_history.db/bili_history.db data/bili_history.db 2>/dev/null || true
+  fi
   echo "   警告：bili_history.db 是目录（历史遗留），已清理"
   rm -rf bili_history.db
 fi
@@ -55,7 +70,7 @@ if [ -d config.json ]; then
 fi
 touch config.json 2>/dev/null || true
 
-echo "==> [3/7] 预检 80 / 443 端口是否被占用"
+echo "==> [3/6] 预检 80 / 443 端口是否被占用"
 for port in 80 443; do
   # 排除本项目自己的 caddy 容器（bilibili-caddy）：
   # 重复部署时它本就占着 80/443，属正常情况，不应判定为冲突
@@ -77,16 +92,16 @@ for port in 80 443; do
   fi
 done
 
-echo "==> [4/7] 拉取基础镜像（确保使用最新安全补丁）"
+echo "==> [4/6] 拉取基础镜像（确保使用最新安全补丁）"
 docker compose -f docker-compose.prod.yml pull caddy
 
-echo "==> [5/7] 生成 Caddyfile（仅 HTTPS 反代，鉴权由应用内账号体系负责）"
+echo "==> [5/6] 生成 Caddyfile（仅 HTTPS 反代，鉴权由应用内账号体系负责）"
 sed -e "s|__DOMAIN__|${DOMAIN}|g" \
     -e "s|__ADMIN_EMAIL__|${ADMIN_EMAIL}|g" \
     Caddyfile.template > Caddyfile
 echo "    Caddyfile 已生成（域名：${DOMAIN}）"
 
-echo "==> [7/7] 构建镜像并启动服务"
+echo "==> [6/6] 构建镜像并启动服务"
 # 运行期目录（含网盘同步凭据 ./bypy）先建好，避免 Docker 以 root 建目录导致写入失败
 mkdir -p downloads logs bypy data
 # 以非 root 用户运行容器（Dockerfile USER appuser, UID 10001），
