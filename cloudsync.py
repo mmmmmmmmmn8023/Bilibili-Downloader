@@ -48,7 +48,7 @@ DEFAULT_CONFIG = {
     "interval_seconds": 60,         # 扫描间隔
     "settle_seconds": 300,          # 文件最后修改后至少等这么久才上传
     "on_dup": "overwrite",           # 远端已存在同名文件时：overwrite（内容变了要覆盖）/ skip
-    "delete_local": False,          # 上传成功后是否删除本地文件（默认保留）
+    "delete_local": False,          # 上传成功后删除本地文件并清理变空的目录（默认保留）
     "delete_remote": False,         # 镜像清理：删除本地已不存在、且由本程序上传的网盘副本（默认关闭）
     "exclude_suffixes": [".m4s", ".part", ".tmp", ".download", ".crdownload", ".log"],
     "upload_timeout": 600,          # 单个文件上传超时（秒，上限 600）
@@ -426,6 +426,34 @@ class CloudSync:
                 self._busy = False
                 self._last = stat
 
+    @staticmethod
+    def _prune_empty_dirs(start, base):
+        """删文件后向上逐级清理变空的目录，但不删除 base（下载根目录）本身。"""
+        try:
+            d = os.path.abspath(start)
+            b = os.path.abspath(base) if base else None
+        except Exception:
+            return
+        while True:
+            if not d or (b and d == b):
+                break
+            if b:
+                try:
+                    if os.path.commonpath([d, b]) != b:
+                        break
+                except ValueError:
+                    break
+            try:
+                if os.listdir(d):
+                    break  # 非空即停，绝不误删还有内容的结果目录
+                os.rmdir(d)
+            except OSError:
+                break
+            parent = os.path.dirname(d)
+            if parent == d:
+                break
+            d = parent
+
     def _iter_files(self, root, exts, now, settle):
         """扫描可上传文件。fresh 路径（刚下载完成）跳过 settle 稳定期。"""
         for dirpath, dirnames, filenames in os.walk(root):
@@ -474,32 +502,40 @@ class CloudSync:
                                  remote_file, "", 0)  # 成功后清零失败计数
             self._log("info", f"已上传 {rel} → {APPS_ROOT}/{remote_file}")
             if cfg.get("delete_local"):
-                # 只删「确实由本程序上传成功过、且位于明确用户下载子目录」的文件。
-                # 旧的 os.sep in rel 启发式会把共享根目录里用户手动放的文件也删掉。
+                # 本次上传成功即可删本地（含首次上传，不再要求之前上传过）。
+                # 只删位于明确下载子目录内的文件，保护共享根目录与 download_dir 顶层。
+                _user_roots = []
+                try:
+                    for _name, _cfg in (self._db.all_user_configs() or {}).items():
+                        _d = str((_cfg or {}).get("download_dir") or "").strip()
+                        if _d and os.path.isdir(_d):
+                            _user_roots.append(os.path.abspath(_d))
+                except Exception:
+                    pass
+                # 本次扫描的 root 也作为基准，覆盖共享 DOWNLOAD_DIR 作为 root 的情况
+                try:
+                    _user_roots.append(os.path.abspath(root))
+                except Exception:
+                    pass
                 _under_user_dir = False
-                if prev_state.get("status") in ("done", "failed"):
-                    _user_roots = []
+                _base = None
+                for _b in _user_roots:
                     try:
-                        for _name, _cfg in (self._db.all_user_configs() or {}).items():
-                            _d = str((_cfg or {}).get("download_dir") or "").strip()
-                            if _d and os.path.isdir(_d):
-                                _user_roots.append(os.path.abspath(_d))
-                    except Exception:
-                        pass
-                    for _root in _user_roots:
-                        try:
-                            _rel = os.path.relpath(path, _root)
-                        except ValueError:
-                            continue
-                        if _rel and not _rel.startswith("..") and os.sep in _rel:
-                            _under_user_dir = True
-                            break
+                        _rel = os.path.relpath(path, _b)
+                    except ValueError:
+                        continue
+                    if _rel and not _rel.startswith("..") and os.sep in _rel:
+                        _under_user_dir = True
+                        _base = _b
+                        break
                 if not _under_user_dir:
-                    self._log("warn", f"跳过删除共享目录文件 {rel}（delete_local 仅作用于用户子目录）")
+                    self._log("warn", f"跳过删除根目录文件 {rel}（delete_local 仅作用于下载子目录）")
                 else:
                     try:
                         os.remove(path)
                         self._log("info", f"已删除本地文件 {rel}")
+                        # 清理变空的父目录（逐级向上，保留下载根目录本身）
+                        self._prune_empty_dirs(os.path.dirname(path), _base)
                     except OSError as e:
                         self._log("warn", f"删除本地文件失败 {rel}：{e}")
             return True
