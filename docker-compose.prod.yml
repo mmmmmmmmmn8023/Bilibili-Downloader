@@ -44,9 +44,10 @@ services:
       - ./logs:/app/logs
       # 百度网盘授权凭据 + 同步状态配置（sync.json 放在这里，避免宿主机上多一个文件）
       - ./bypy:/app/.bypy
-    # 健康检查：TCP 探测 8000，确认服务已监听再放行流量
+    # 健康检查：HTTP 探测 /api/health（匿名可访问、不碰用户数据）。
+    # 旧版只探 TCP：端口起来但 server.py 卡在 DB 初始化/死锁时也会被判健康。
     healthcheck:
-      test: ["CMD", "python", "-c", "import socket,sys; s=socket.socket(); sys.exit(0) if s.connect_ex(('127.0.0.1', 8000))==0 else sys.exit(1)"]
+      test: ["CMD", "python", "-c", "import urllib.request,sys; r=urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3); sys.exit(0) if r.status==200 else sys.exit(1)"]
       interval: 15s
       timeout: 5s
       retries: 5

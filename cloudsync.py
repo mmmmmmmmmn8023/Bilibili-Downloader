@@ -51,7 +51,7 @@ DEFAULT_CONFIG = {
     "delete_local": False,          # 上传成功后是否删除本地文件（默认保留）
     "delete_remote": False,         # 镜像清理：删除本地已不存在、且由本程序上传的网盘副本（默认关闭）
     "exclude_suffixes": [".m4s", ".part", ".tmp", ".download", ".crdownload", ".log"],
-    "upload_timeout": 7200,         # 单个文件上传超时（秒）
+    "upload_timeout": 600,          # 单个文件上传超时（秒，上限 600）
 }
 
 _MAX_ATTEMPTS = 5                    # 失败次数上限（仅用于退避时长，不再永久封杀）
@@ -60,6 +60,21 @@ _FAIL_RETRY_MAX = 86400              # 退避上限 24 小时
 _DELETE_GRACE_SECONDS = 3600         # 网盘清理宽限期：本地连续消失满 1 小时才删云端副本
 _MAX_UPLOADS_PER_SCAN = 50           # 单轮最多上传多少个，避免一次卡太久
 _MAX_DELETES_PER_SCAN = 50           # 单轮最多删除多少个网盘副本，避免误删时影响面过大
+_MIN_INTERVAL = 15                   # 扫描间隔下限（与页面 min="15" 一致）
+_MAX_UPLOAD_TIMEOUT = 600            # 单文件上传超时上限（原 7200s 会拖死一整轮）
+_SCAN_TIME_BUDGET = 1800             # 单轮扫描总时限 30 分钟，超时余量下轮再传
+_FRESH_TTL = 600                     # 下载完成后"刚落盘"标记的存活期，用于跳过 settle 等待
+
+
+def _as_bool(v):
+    """正确转换前端/手改配置里的字符串布尔值（bool("false") 是 True 的陷阱）。"""
+    if isinstance(v, str):
+        s = v.strip().lower()
+        if s in ("false", "0", "no", "off", "", "none", "null"):
+            return False
+        if s in ("true", "1", "yes", "on"):
+            return True
+    return bool(v)
 
 
 def _unique_roots(roots):
@@ -100,24 +115,37 @@ class CloudSync:
                       "deleted": 0, "error": ""}
         self._logs = []              # [(ts, level, text)] 最近 50 条
         self._missing_since = {}     # path -> 首次发现本地不存在的时间（网盘清理宽限期）
+        self._fresh = {}             # path|dir -> 标记时间（下载完成后跳过 settle 等待）
 
     # ---------------------------- 配置 ----------------------------
     def _load(self):
         cfg = dict(DEFAULT_CONFIG)
-        try:
-            # utf-8-sig：容忍 Windows 记事本/PowerShell 写入的 BOM
-            with open(self._config_path, "r", encoding="utf-8-sig") as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                for k, v in data.items():
-                    if k in DEFAULT_CONFIG and v is not None:
-                        cfg[k] = v
-        except Exception:
-            pass
+        with self._lock:
+            try:
+                # utf-8-sig：容忍 Windows 记事本/PowerShell 写入的 BOM
+                with open(self._config_path, "r", encoding="utf-8-sig") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    for k, v in data.items():
+                        if k in DEFAULT_CONFIG and v is not None:
+                            cfg[k] = v
+            except Exception as e:
+                # 以前静默 pass：坏配置被"修好"后一保存就把用户设置全抹掉。
+                # 现在备份坏文件、写日志、回落默认值，让用户有机会人工恢复。
+                try:
+                    self._log("warn", "读取同步配置失败：%s，已回落默认值" % e)
+                    if os.path.exists(self._config_path):
+                        with open(self._config_path, "rb") as f:
+                            raw = f.read()
+                        with open(self._config_path + ".corrupt", "wb") as f:
+                            f.write(raw)
+                except Exception:
+                    pass
         return cfg
 
     def _save(self, cfg):
-        db.write_json_file(self._config_path, cfg)
+        with self._lock:
+            db.write_json_file(self._config_path, cfg)
 
     def config(self):
         return self._load()
@@ -129,10 +157,14 @@ class CloudSync:
             if k not in DEFAULT_CONFIG or v is None:
                 continue
             try:
-                if k in ("interval_seconds", "settle_seconds", "upload_timeout"):
-                    v = max(5, int(v))
+                if k == "interval_seconds":
+                    v = max(_MIN_INTERVAL, int(v))
+                elif k == "settle_seconds":
+                    v = max(0, int(v))
+                elif k == "upload_timeout":
+                    v = max(60, min(_MAX_UPLOAD_TIMEOUT, int(v)))
                 elif k in ("enabled", "delete_local", "delete_remote"):
-                    v = bool(v)
+                    v = _as_bool(v)
                 elif k == "remote_dir":
                     v = str(v).strip().strip("/")
                     # 用户可能误填完整路径，这里容错：/apps/bypy/xxx → xxx
@@ -234,9 +266,35 @@ class CloudSync:
         self._stop.set()
         self._wake.set()
 
-    def kick(self):
-        """下载完成后调用：立即唤醒一次扫描。"""
-        self._wake.set()
+    def kick(self, paths=None):
+        """下载完成后调用：立即唤醒扫描，并把落盘路径/目录标记为 fresh。
+
+        fresh 路径在 _iter_files 里跳过 settle 等待 —— 否则默认 300 秒的稳定期会把
+        刚下载完的文件挡掉，用户要等 5 分钟才看到云端副本。标记只活 _FRESH_TTL 秒。
+        """
+        now = time.time()
+        with self._lock:
+            for p in (paths or []):
+                try:
+                    q = os.path.abspath(os.path.expanduser(str(p)))
+                    if q:
+                        self._fresh[q] = now
+                except Exception:
+                    pass
+            for q in list(self._fresh):
+                if now - self._fresh[q] > _FRESH_TTL:
+                    self._fresh.pop(q, None)
+            self._wake.set()
+
+    def _is_fresh(self, path, now):
+        with self._lock:
+            ts = self._fresh.get(path)
+            if ts is None:
+                for key, t in self._fresh.items():
+                    if path.startswith(key.rstrip(os.sep) + os.sep):
+                        ts = t
+                        break
+        return ts is not None and (now - ts) < _FRESH_TTL
 
     def reset_failed(self):
         """重置所有失败记录（attempts 清零），让它们立刻重新进入同步队列。"""
@@ -257,7 +315,7 @@ class CloudSync:
     def _loop(self):
         while not self._stop.is_set():
             cfg = self._load()
-            interval = max(15, int(cfg.get("interval_seconds") or 60))
+            interval = max(_MIN_INTERVAL, int(cfg.get("interval_seconds") or 60))
             self._wake.wait(interval)
             if self._stop.is_set():
                 break
@@ -314,27 +372,44 @@ class CloudSync:
                 stat["error"] = "没有可扫描的下载目录"
                 return
 
-            settle = int(cfg.get("settle_seconds") or 300)
+            try:
+                settle = max(0, int(cfg.get("settle_seconds", 300)))
+            except Exception:
+                settle = 300
             exts = set(cfg.get("exclude_suffixes") or [])
             now = time.time()
+            t0 = now
 
-            todo = []
+            # 先把候选收齐，再一次性取回所有同步状态（原来每文件一次 DB 连接）。
+            candidates = []
             for root in roots:
                 for path, st in self._iter_files(root, exts, now, settle):
-                    state = self._db.sync_get(path) or {}
-                    if (state.get("status") == "done"
-                            and int(state.get("size") or -1) == st.st_size
-                            and abs(float(state.get("mtime") or 0) - st.st_mtime) < 1.0):
-                        stat["skipped"] += 1
-                        continue
-                    if state.get("status") == "failed" and self._failed_waiting(state, st, now):
-                        stat["skipped"] += 1
-                        continue
-                    todo.append((root, path, st, state))
+                    candidates.append((root, path, st))
+            try:
+                states = self._db.sync_get_many([c[1] for c in candidates])
+            except Exception:
+                states = {}
+            todo = []
+            for root, path, st in candidates:
+                state = states.get(path) or {}
+                if (state.get("status") == "done"
+                        and int(state.get("size") or -1) == st.st_size
+                        and abs(float(state.get("mtime") or 0) - st.st_mtime) < 1.0):
+                    stat["skipped"] += 1
+                    continue
+                if state.get("status") == "failed" and self._failed_waiting(state, st, now):
+                    stat["skipped"] += 1
+                    continue
+                todo.append((root, path, st, state))
             stat["found"] = len(todo)
 
             for root, path, st, state in todo[:_MAX_UPLOADS_PER_SCAN]:
                 if self._stop.is_set():
+                    break
+                # 单轮总时限：一个 2GB 文件卡满 upload_timeout 也不能拖死整轮扫描。
+                if time.time() - t0 > _SCAN_TIME_BUDGET:
+                    self._log("info", "本轮同步达到 %ds 时限，剩余 %d 个文件下轮继续"
+                              % (_SCAN_TIME_BUDGET, _MAX_UPLOADS_PER_SCAN))
                     break
                 if self._upload_one(cfg, root, path, st, state):
                     stat["uploaded"] += 1
@@ -352,6 +427,7 @@ class CloudSync:
                 self._last = stat
 
     def _iter_files(self, root, exts, now, settle):
+        """扫描可上传文件。fresh 路径（刚下载完成）跳过 settle 稳定期。"""
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = sorted(d for d in dirnames
                                  if not d.startswith(".") and d != "__pycache__")
@@ -366,7 +442,9 @@ class CloudSync:
                     st = os.stat(path)
                 except OSError:
                     continue
-                if st.st_size <= 0 or now - st.st_mtime < settle:
+                if st.st_size <= 0:
+                    continue
+                if not self._is_fresh(path, now) and (now - st.st_mtime) < settle:
                     continue
                 yield path, st
 
@@ -389,24 +467,33 @@ class CloudSync:
             on_dup = "overwrite" if changed else (cfg.get("on_dup") or "overwrite")
             rc, out = self._run_bypy(cfg, ["--on-dup", on_dup,
                                            "upload", path, remote_file],
-                                     timeout=int(cfg.get("upload_timeout") or 7200))
+                                     timeout=int(cfg.get("upload_timeout") or 600))
             if rc != 0:
                 raise RuntimeError(_tail(out) or f"bypy 退出码 {rc}")
             self._db.sync_upsert(path, st.st_size, st.st_mtime, "done",
                                  remote_file, "", 0)  # 成功后清零失败计数
             self._log("info", f"已上传 {rel} → {APPS_ROOT}/{remote_file}")
             if cfg.get("delete_local"):
-                # 只删「用户子目录」里的文件：共享根目录里的文件可能被其他用户正在使用。
-                # 路径形如 <download_root>/<用户名>/<UP主>/...，取 root 之后的第一段即用户名。
+                # 只删「确实由本程序上传成功过、且位于明确用户下载子目录」的文件。
+                # 旧的 os.sep in rel 启发式会把共享根目录里用户手动放的文件也删掉。
                 _under_user_dir = False
-                for _root in self._roots():
+                if prev_state.get("status") in ("done", "failed"):
+                    _user_roots = []
                     try:
-                        _rel = os.path.relpath(path, _root)
-                    except ValueError:
-                        continue
-                    if not _rel.startswith("..") and os.sep in _rel:
-                        _under_user_dir = True
-                        break
+                        for _name, _cfg in (self._db.all_user_configs() or {}).items():
+                            _d = str((_cfg or {}).get("download_dir") or "").strip()
+                            if _d and os.path.isdir(_d):
+                                _user_roots.append(os.path.abspath(_d))
+                    except Exception:
+                        pass
+                    for _root in _user_roots:
+                        try:
+                            _rel = os.path.relpath(path, _root)
+                        except ValueError:
+                            continue
+                        if _rel and not _rel.startswith("..") and os.sep in _rel:
+                            _under_user_dir = True
+                            break
                 if not _under_user_dir:
                     self._log("warn", f"跳过删除共享目录文件 {rel}（delete_local 仅作用于用户子目录）")
                 else:

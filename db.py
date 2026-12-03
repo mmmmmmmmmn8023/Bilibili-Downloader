@@ -848,6 +848,34 @@ def sync_get(path):
             "remote": row[4], "error": row[5], "attempts": row[6], "ts": row[7]}
 
 
+def sync_get_many(paths):
+    """批量取同步状态：一条 IN 查询取代每文件一次 connect。
+
+    网盘扫描一轮最多看 50 个文件，以前每个都 sync_get() 新建连接并跑两条 PRAGMA；
+    现在按 400 个一块分查，只取本轮真正扫到的路径，一次建 dict 返回。
+    """
+    paths = [str(p or "") for p in (paths or []) if p]
+    if not paths:
+        return {}
+    wanted = list(dict.fromkeys(paths))
+    out = {}
+    with _db_lock:
+        conn = _connect()
+        try:
+            for chunk in _chunks(wanted, 400):
+                ph = ",".join("?" * len(chunk))
+                for row in conn.execute(
+                    f"SELECT path,size,mtime,status,remote,error,attempts,ts FROM sync_files WHERE path IN ({ph})",
+                    chunk,
+                ):
+                    out[row[0]] = {"path": row[0], "size": row[1], "mtime": row[2],
+                                   "status": row[3], "remote": row[4], "error": row[5],
+                                   "attempts": row[6], "ts": row[7]}
+        finally:
+            conn.close()
+    return out
+
+
 def sync_upsert(path, size, mtime, status, remote="", error="", attempts=0):
     """写入/更新一条同步记录。"""
     path = str(path or "")

@@ -52,6 +52,7 @@ DEFAULT_PORT = 8000
 # 其余全部要求登录——尤其是 /api/config、/api/history、/api/status 这类会碰到用户数据或
 # 写操作数据的接口（haoch1.me 实测：匿名 POST /api/history/clear 能清空默认用户历史）。
 _ANON_ALLOWED = frozenset({
+    "/api/health",  # Docker 健康探针：无用户数据、只读存活状态
     "/api/me",
     "/api/login",
     "/api/register",
@@ -96,6 +97,7 @@ _HAS_USERS_TTL = 5.0
 # 现在改成：登录闭环这 4 个接口免令牌，令牌只作为脚本/CLI 的独立入口，
 # 浏览器侧则完全走账号密码，两条路互不依赖。
 _TOKEN_EXEMPT = frozenset({
+    "/api/health",  # 同上：令牌门禁也不能挡健康探针
     "/api/me",
     "/api/login",
     "/api/register",
@@ -136,9 +138,10 @@ _CONFIG_WRITABLE_KEYS = frozenset({
     "fav_ups",
     # 登录态
     "sessdata",
-    # 网盘同步
-    "enabled", "remote_dir", "delete_local", "interval_seconds",
-    "settle_seconds", "notify_urls",
+    # 通知 URL 属于自动监控通知，仍由 /api/config 写入；
+    # 网盘同步的 enabled/remote_dir/delete_local/... 只走 /api/sync/config，
+    # 以免两个入口互相覆盖（这里曾混入 5 个网盘键）。
+    "notify_urls",
 })
 
 # 进程内自调用密钥：自动下载通过内部 HTTP 提交任务，但它既没有会话 cookie，
@@ -201,11 +204,15 @@ def _log_internal_error(method, path, exc):
         pass
 
 
-def _kick_sync():
-    """通知同步线程有新文件（下载成功后调用，绝不抛异常影响下载）。"""
+def _kick_sync(paths=None):
+    """通知同步线程有新文件（下载成功后调用，绝不抛异常影响下载）。
+
+    paths 传入本次新落盘的目录/文件：同步线程会对这些路径跳过 settle 静默期，
+    否则默认 300 秒内新文件永远不算「稳定」，下载完成通知等于白打。
+    """
     if SYNC is not None:
         try:
-            SYNC.kick()
+            SYNC.kick(paths)
         except Exception:
             pass
 
@@ -323,6 +330,9 @@ _DEFAULT_QN = 80
 _download_executor = None
 _executor_workers = 0
 _executor_lock = threading.Lock()
+MAX_CONCURRENT_CAP = 8              # 与 get_max_concurrent() 的上限一致
+_concurrency_sem = None
+_concurrency_sem_value = 0
 DEFAULT_MAX_CONCURRENT = 2          # 默认同时下载数量（用户可在设置里调）
 TASK_KEEP_DONE = 50                 # 自动清理后保留的已完成任务上限
 TASK_AUTO_CLEANUP_THRESHOLD = 150   # 任务总数超过此值时触发自动清理
@@ -352,19 +362,50 @@ def get_max_concurrent():
 
 
 def get_download_executor():
-    """获取（按需重建）下载线程池。max_concurrent 变更后下次调用自动套用。"""
-    global _download_executor, _executor_workers
+    """获取下载线程池（只建一次）。
+
+    以前 max_concurrent 一变就 shutdown(wait=False) 再建新池：旧池里已排队/正在
+    运行的任务无人接管，新旧两个池同时下载，实际并发能到 2×n，还会把任务卡死。
+    现在固定池大小取上限 8，并发数交给 get_concurrency_semaphore() 的闸门控制。
+    """
+    global _download_executor
+    with _executor_lock:
+        if _download_executor is None:
+            _download_executor = ThreadPoolExecutor(max_workers=MAX_CONCURRENT_CAP)
+        return _download_executor
+
+
+def get_concurrency_semaphore():
+    """返回唯一的并发闸门；max_concurrent 变更时原地调整容量，不换对象。
+
+    换信号量对象会让持有旧信号量的在途任务与新人任务各算各的额度，
+    同样会突破并发上限。这里复用同一个 BoundedSemaphore，只增/减许可数。
+    """
+    global _concurrency_sem, _concurrency_sem_value
     n = get_max_concurrent()
     with _executor_lock:
-        if _download_executor is None or _executor_workers != n:
-            if _download_executor is not None:
+        if _concurrency_sem is None:
+            sem = threading.BoundedSemaphore(MAX_CONCURRENT_CAP)
+            for _ in range(MAX_CONCURRENT_CAP - n):
+                sem.acquire(blocking=False)
+            _concurrency_sem, _concurrency_sem_value = sem, n
+            return sem
+        delta = n - _concurrency_sem_value
+        applied = 0
+        if delta > 0:
+            for _ in range(delta):
                 try:
-                    _download_executor.shutdown(wait=False)
-                except Exception:
-                    pass
-            _download_executor = ThreadPoolExecutor(max_workers=n)
-            _executor_workers = n
-        return _download_executor
+                    _concurrency_sem.release()
+                    applied += 1
+                except ValueError:
+                    break  # 已到初始上限
+        elif delta < 0:
+            for _ in range(-delta):
+                if not _concurrency_sem.acquire(blocking=False):
+                    break  # 许可都在途，下次再收
+                applied += 1
+        _concurrency_sem_value += applied
+        return _concurrency_sem
 
 
 def _autoclean_tasks():
@@ -746,6 +787,28 @@ def _safe_auto_interval(cfg):
         return DEFAULT_AUTO_INTERVAL
 
 
+def _sanitize_auto_uids(uids):
+    """清洗监控列表：只保留数字 UID、去重保序、忽略空项/畸形结构。
+
+    前端虽已做正则校验，但 /api/config 可被脚本直接调用，
+    后端必须自己把关，否则 "abc" / {"uid": "../x"} 会打进 B站接口。
+    """
+    out, seen = [], set()
+    for u in uids or []:
+        v = u.get("uid") if isinstance(u, dict) else u
+        v = str(v or "").strip()
+        if not v.isdigit() or v in seen:
+            continue
+        seen.add(v)
+        if isinstance(u, dict):
+            item = dict(u)
+            item["uid"] = v
+            out.append(item)
+        else:
+            out.append(v)
+    return out
+
+
 def _auto_notify(cfg, label, total_new):
     """自动检查结束后推送通知（webhook / Server酱 / 企业微信等）。
 
@@ -802,9 +865,9 @@ def _do_auto_check(label="定时检查", user=None):
         return
     try:
         cfg = load_config(_user)
-        uids = cfg.get("auto_uids") or []
+        uids = _sanitize_auto_uids(cfg.get("auto_uids") or [])
         if not uids:
-            auto_log("监控列表为空，跳过检查")
+            auto_log("监控列表为空或全部无效，跳过检查")
             return
         cookie = cfg.get("sessdata", "")
         proxy = cfg.get("proxy", "")
@@ -825,13 +888,17 @@ def _do_auto_check(label="定时检查", user=None):
                 auto_log(f"{label} {uname}({uid})")
                 total_new += _auto_download_up(api, uid, uname, seen, user=_user)
         auto_log(f"{label}完成，本次新增 {total_new} 条")
-        # 完成通知（webhook / Server酱等），配置为空则跳过
-        _auto_notify(cfg, label, total_new)
     except Exception as e:
         auto_log(f"{label}异常: {e}", "error")
     finally:
         _auto_check_lock.release()
         _auto_busy = False
+    # 完成通知必须放在检查锁外：每条 webhook 可能同步等待 10 秒，
+    # 放在锁内会把后续所有定时/手动检查一起堵住。
+    try:
+        _auto_notify(cfg, label, total_new)
+    except Exception:
+        pass
 
 
 def _schedule_next_check(user=None):
@@ -1207,6 +1274,7 @@ def _auto_download_up(api, uid, uname, seen=None, user=None):
 #   路径 → Handler 方法名。新增接口 = 加一行；测试会校验每个名字在 Handler 上存在。
 # ========================================================
 GET_ROUTES = {
+    "/api/health": "_api_health",
     "/api/me": "_api_me",
     "/api/admin/users": "_api_admin_list_users",
     "/api/search": "_api_search",
@@ -1255,6 +1323,10 @@ POST_ROUTES = {
     "/api/sync/auth_code": "_api_sync_auth_code",
     "/api/sync/reset_failed": "_api_sync_reset_failed",
 }
+
+
+# 手动检查节流时间戳（避免连点起一堆排队线程）
+_last_auto_check_ts = 0
 
 
 # ========================================================
@@ -2004,8 +2076,17 @@ class Handler(BaseHTTPRequestHandler):
         # 写入完整元信息（含 params 供失败重试）
         update_task(task_id, "queued", 0, "排队中...", title=title,
                     upname=upname, task_type=ttype, params=params)
-        get_download_executor().submit(self._run_download, task_id, kind, params)
+        sem = get_concurrency_semaphore()
+        get_download_executor().submit(self._run_download_limited, sem, task_id, kind, params)
         return task_id
+
+    def _run_download_limited(self, sem, task_id, kind, params):
+        """在线程池里排队等并发槽位，拿到槽位后才真正下载。"""
+        sem.acquire()
+        try:
+            self._run_download(task_id, kind, params)
+        finally:
+            sem.release()
 
     def _run_download(self, task_id, kind, params):
         """在 executor 线程中真正执行下载。取消/失败都会被正确标记。"""
@@ -2129,7 +2210,7 @@ class Handler(BaseHTTPRequestHandler):
                                     up_uid=params.get("uid", ""), up_name=params.get("username", ""),
                                     user=_owner)
             # 下载成功：唤醒网盘同步（异步扫描上传，不阻塞下载线程）
-            _kick_sync()
+            _kick_sync([base_dir] if kind == "video" else [save_dir])
         except DownloadCancelled:
             update_task(task_id, "cancelled", 0, "已取消")
             clear_cancel(task_id)
@@ -2354,7 +2435,17 @@ class Handler(BaseHTTPRequestHandler):
                     "dropped_keys": dropped})
 
     def _api_auto_check(self, _payload=None):
-        """手动触发一次检查（后台线程执行，不阻塞响应）"""
+        """手动触发一次检查（后台线程执行，不阻塞响应）。
+
+        前端连点「立即检查」会在 1 秒内起十几个线程抢同一把锁，
+        后面的全排队等着，界面却显示一堆「已触发」。这里做 5 秒节流。
+        """
+        global _last_auto_check_ts
+        now = time.time()
+        if now - _last_auto_check_ts < 5:
+            self._json({"ok": False, "error": "检查过于频繁，请 5 秒后再试"}, 429)
+            return
+        _last_auto_check_ts = now
         _user = self.current_user or DEFAULT_USER
         threading.Thread(target=lambda: _do_auto_check(label="手动检查", user=_user), daemon=True).start()
         self._json({"ok": True})
@@ -2367,7 +2458,7 @@ class Handler(BaseHTTPRequestHandler):
         """
         _user = self.current_user or DEFAULT_USER
         _cfg = load_config(_user)
-        uids_data = data.get("uids") or _cfg.get("auto_uids") or []
+        uids_data = _sanitize_auto_uids(data.get("uids") or _cfg.get("auto_uids") or [])
         cookie = _cfg.get("sessdata", "")
         types = _cfg.get("download_types") if "download_types" in _cfg else ["投稿视频", "动态视频", "图文", "文字", "转发", "联合投稿"]
         api = BilibiliAPI(cookie, proxy=_cfg.get("proxy", "")) if cookie else BilibiliAPI(proxy=_cfg.get("proxy", ""))
@@ -2529,6 +2620,10 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True},
                     extra_headers=[("Set-Cookie", self._session_cookie("", 0)),
                                    ("Set-Cookie", self._stale_cookie_clear())])
+
+    def _api_health(self, _payload=None):
+        """容器健康探针：匿名可访问、不碰任何用户数据，只报存活。"""
+        self._json({"ok": True})
 
     def _api_me(self, _payload=None):
         """当前会话身份。

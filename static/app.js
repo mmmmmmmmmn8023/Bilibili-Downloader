@@ -2199,7 +2199,7 @@ async function loadSyncStatus() {
       box.appendChild(_syncLine(s.authorized ? "百度网盘：已授权" : "百度网盘：未授权，需完成下方授权",
         s.authorized ? "sync-ok" : "sync-bad"));
       const c = s.counts || {};
-      box.appendChild(_syncLine(`已同步 ${c.done || 0} · 失败 ${c.failed || 0} · 待传 ${c.pending || 0} · 共 ${c.total || 0}`));
+      box.appendChild(_syncLine(`已同步 ${c.done || 0} · 失败 ${c.failed || 0} · 待传 ${c.pending || 0} · 网盘已清理 ${c.deleted || 0} · 共 ${c.total || 0}`));
       const roots = (s.roots || []).join(" ; ");
       box.appendChild(_syncLine("扫描目录：" + (roots || "（无）")));
       const last = s.last_scan || {};
