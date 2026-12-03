@@ -49,12 +49,14 @@ DEFAULT_CONFIG = {
     "settle_seconds": 300,          # 文件最后修改后至少等这么久才上传
     "on_dup": "skip",               # 远端已存在同名文件时：skip / overwrite
     "delete_local": False,          # 上传成功后是否删除本地文件（默认保留）
+    "delete_remote": False,         # 镜像清理：删除本地已不存在、且由本程序上传的网盘副本（默认关闭）
     "exclude_suffixes": [".m4s", ".part", ".tmp", ".download", ".crdownload", ".log"],
     "upload_timeout": 7200,         # 单个文件上传超时（秒）
 }
 
 _MAX_ATTEMPTS = 5                    # 失败重试上限
 _MAX_UPLOADS_PER_SCAN = 50           # 单轮最多上传多少个，避免一次卡太久
+_MAX_DELETES_PER_SCAN = 50           # 单轮最多删除多少个网盘副本，避免误删时影响面过大
 
 
 def _unique_roots(roots):
@@ -91,7 +93,8 @@ class CloudSync:
         self._thread = None
         self._busy = False
         self._made_dirs = set()      # 本轮已 mkdir 过的远端目录
-        self._last = {"ts": 0, "found": 0, "uploaded": 0, "failed": 0, "skipped": 0, "error": ""}
+        self._last = {"ts": 0, "found": 0, "uploaded": 0, "failed": 0, "skipped": 0,
+                      "deleted": 0, "error": ""}
         self._logs = []              # [(ts, level, text)] 最近 50 条
 
     # ---------------------------- 配置 ----------------------------
@@ -124,7 +127,7 @@ class CloudSync:
             try:
                 if k in ("interval_seconds", "settle_seconds", "upload_timeout"):
                     v = max(5, int(v))
-                elif k in ("enabled", "delete_local"):
+                elif k in ("enabled", "delete_local", "delete_remote"):
                     v = bool(v)
                 elif k == "remote_dir":
                     v = str(v).strip().strip("/")
@@ -259,7 +262,7 @@ class CloudSync:
                 return
             self._busy = True
         stat = {"ts": int(time.time()), "found": 0, "uploaded": 0,
-                "failed": 0, "skipped": 0, "error": ""}
+                "failed": 0, "skipped": 0, "deleted": 0, "error": ""}
         try:
             cfg = self._load()
             if not cfg.get("enabled"):
@@ -302,6 +305,9 @@ class CloudSync:
                     stat["uploaded"] += 1
                 else:
                     stat["failed"] += 1
+
+            # 上传完成后再做镜像清理（每轮一次，受同一开关与授权门禁保护）
+            self._cleanup_remote(cfg, stat)
         except Exception as e:
             stat["error"] = str(e)[:300]
             self._log("error", f"同步失败：{e}")
@@ -374,6 +380,81 @@ class CloudSync:
                                  remote_file, msg, attempts)
             self._log("error", f"上传失败 {rel}（第 {attempts} 次）：{msg}")
             return False
+
+    def _cleanup_remote(self, cfg, stat):
+        """删除『本程序上传过、但本地已不存在』的网盘副本，并顺带清掉留下的空目录。
+
+        安全边界（很重要）：
+          - 默认关闭，必须显式开启 delete_remote；
+          - 只处理 sync_files 里 status=done 且 remote 非空、由本程序上传的记录；
+          - 远端路径必须位于 remote_dir 之下，且不含 .. 段；
+          - 绝不删除 remote_dir 根目录本身，也不清除空目录以外的内容。
+        """
+        if not cfg.get("delete_remote") or self._stop.is_set():
+            return
+        # 与「上传后删除本地文件」互斥：那种模式下本地文件是本程序主动删的，
+        # 若再来清理网盘副本，等于把刚搬上云的文件立刻删掉，违背用户意图。
+        if cfg.get("delete_local"):
+            self._log("warn", "同步删除网盘端副本 与 上传后删除本地文件 不能同时开启，已跳过网盘清理")
+            return
+        remote_root = (cfg.get("remote_dir") or REMOTE_DEFAULT).strip("/")
+        prefix = remote_root + "/"
+        try:
+            records = self._db.sync_done_records()
+        except Exception as e:
+            self._log("warn", "读取同步记录失败，跳过网盘清理：%s" % e)
+            return
+
+        cleaned_dirs = set()
+        for rec in records:
+            if self._stop.is_set() or stat["deleted"] >= _MAX_DELETES_PER_SCAN:
+                break
+            path = rec.get("path") or ""
+            remote = rec.get("remote") or ""
+            if os.path.exists(path):
+                continue
+            if not remote.startswith(prefix) or ".." in remote.split("/"):
+                self._log("warn", "跳过异常远端路径 %s" % remote)
+                continue
+            rc, out = self._run_bypy(cfg, ["delete", remote], timeout=120)
+            if rc != 0:
+                self._log("warn", "删除网盘文件失败 %s：%s" % (remote, _tail(out)))
+                continue
+            try:
+                self._db.sync_mark_deleted(path)
+            except Exception as e:
+                self._log("warn", "更新同步记录失败 %s：%s" % (path, e))
+            stat["deleted"] += 1
+            self._log("info", "已删除网盘文件 %s/%s（本地文件已不存在）" % (APPS_ROOT, remote))
+            # 记录待检查的父目录， deepest-first 清理空目录
+            parent = remote.rsplit("/", 1)[0]
+            while parent.startswith(prefix):
+                cleaned_dirs.add(parent)
+                parent = parent.rsplit("/", 1)[0]
+
+        for d in sorted(cleaned_dirs, key=lambda x: x.count("/"), reverse=True):
+            if self._stop.is_set():
+                break
+            rc, out = self._run_bypy(cfg, ["list", d, "$f"], timeout=120)
+            if rc != 0:
+                self._log("warn", "读取远端目录失败 %s：%s" % (d, _tail(out)))
+                continue
+            # bypy list 首行是 "/apps/bypy/... ($f):" 标题，其余为条目文件名
+            entries = [ln.strip() for ln in (out or "").replace("\r", "\n").split("\n")
+                       if ln.strip() and not ln.strip().startswith(APPS_ROOT + "/")]
+            if entries:
+                continue
+            rc2, out2 = self._run_bypy(cfg, ["delete", d], timeout=120)
+            if rc2 != 0:
+                self._log("warn", "删除网盘空目录失败 %s：%s" % (d, _tail(out2)))
+                continue
+            self._log("info", "已删除网盘空目录 %s/%s" % (APPS_ROOT, d))
+            # 目录已删，清掉本轮的 mkdir 缓存，下次上传会重建
+            cdir = self.config_dir(cfg)
+            with self._lock:
+                for key in list(self._made_dirs):
+                    if key[0] == cdir and (key[1] == d or key[1].startswith(d + "/")):
+                        self._made_dirs.discard(key)
 
     def _ensure_remote_dir(self, cfg, remote_dir):
         """递归创建远端目录（bypy mkdir 只建一级），进程内缓存已建过的。"""

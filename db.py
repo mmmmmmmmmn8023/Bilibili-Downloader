@@ -870,6 +870,34 @@ def sync_upsert(path, size, mtime, status, remote="", error="", attempts=0):
             conn.close()
 
 
+def sync_done_records():
+    """列出所有『已上传成功且远端路径非空』的记录，供网盘镜像清理使用。"""
+    with _db_lock:
+        conn = _connect()
+        try:
+            rows = conn.execute(
+                "SELECT path,remote FROM sync_files WHERE status='done' AND remote!=''"
+            ).fetchall()
+        finally:
+            conn.close()
+    return [{"path": r[0], "remote": r[1]} for r in rows]
+
+
+def sync_mark_deleted(path):
+    """把一条同步记录标记为『网盘副本已清理』，保留记录便于审计。"""
+    path = str(path or "")
+    if not path:
+        return
+    with _db_lock:
+        conn = _connect()
+        try:
+            conn.execute("UPDATE sync_files SET status='deleted', error='', ts=? WHERE path=?",
+                         (time.time(), path))
+            conn.commit()
+        finally:
+            conn.close()
+
+
 def sync_counts():
     """按状态汇总同步条数。"""
     counts = {"done": 0, "failed": 0, "pending": 0, "total": 0}
