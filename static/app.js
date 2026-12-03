@@ -1134,7 +1134,7 @@ async function downloadVideo(bvid, title, username, silent, page, dynType, sourc
   if (!checkDownloadType("投稿视频", isCharge, silent)) return false;
   username = username || (currentData ? currentData.user.name : "未知UP主");
   try {
-    const payload = { bvid, title, username, cookie, uid: currentData ? currentData.user.uid : "", qn: getVideoQn() };
+    const payload = { bvid, title, username, cookie, uid: currentData ? currentData.user.uid : "", qn: getVideoQn(), self_name: (typeof selfInfo !== "undefined" && selfInfo.name) ? selfInfo.name : "" };
     if (dynType) payload.dynType = dynType;
     if (source) { payload.source = source; payload.self_name = selfInfo.name || "我"; }
     if (source === "favorites") { payload.fav_name = favName || ""; }
@@ -1188,7 +1188,7 @@ async function downloadDynamic(dynamic, silent, page) {
   if (!checkDownloadType(label, dynamic.charge_only, silent)) return false;
   const username = currentData ? currentData.user.name : "未知UP主";
   try {
-    const payload = { dynamic, username, cookie, uid: currentData ? currentData.user.uid : "", qn: getVideoQn() };
+    const payload = { dynamic, username, cookie, uid: currentData ? currentData.user.uid : "", qn: getVideoQn(), self_name: (typeof selfInfo !== "undefined" && selfInfo.name) ? selfInfo.name : "" };
     if (page) payload.page = page;
     const resp = await fetch("/api/download/dynamic", {
       method: "POST",

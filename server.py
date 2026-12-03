@@ -1978,7 +1978,7 @@ class Handler(BaseHTTPRequestHandler):
             "qn": data.get("qn") or _DEFAULT_QN, "task_type": "video", "page": page or None,
             "dynType": data.get("dynType") or "",
             "source": data.get("source") or "",          # watchlater / favorites（我的来源归档）
-            "self_name": data.get("self_name") or "",     # 登录用户名（稍后再看/收藏夹顶层目录）
+            "self_name": data.get("self_name") or "",     # B站昵称（下载目录顶层，服务端会用 SESSDATA 权威复核）
             "fav_name": data.get("fav_name") or "",       # 收藏夹名字（仅 favorites 来源，用于二级子目录）
             "user": _user,                                # 下载归属用户（历史写入与去重都按它）
         }
@@ -2056,6 +2056,7 @@ class Handler(BaseHTTPRequestHandler):
         type_label = {"video": "dynamic_video", "image": "image", "text": "text"}.get(dtype, "dynamic")
         params = {
             "dynamic": dynamic, "username": username, "cookie": cookie,
+            "self_name": data.get("self_name") or "",     # B站昵称（下载目录顶层）
             "uid": data.get("uid", ""), "qn": data.get("qn") or _DEFAULT_QN,
             "title": dynamic.get("title", dynamic.get("text", "")[:30]),
             "task_type": type_label, "page": page or None,
@@ -2134,40 +2135,37 @@ class Handler(BaseHTTPRequestHandler):
             use_cache = True
             cache_root = None
             api = BilibiliAPI(cookie, proxy=cfg.get("proxy", ""), speed_limit=cfg.get("speed_limit", 0)) if cookie else BilibiliAPI(proxy=cfg.get("proxy", ""), speed_limit=cfg.get("speed_limit", 0))
+            # 统一归档结构：下载根/网页账号/B站昵称/来源...（稍后再看、收藏夹、直接搜UP主、动态一致）
+            #   例：downloads/mmmmmmmmmn8023/好chi/稍后再看/视频/{标题}.mp4
+            _dl_root = os.path.normpath(get_download_base(_owner))
+            # 历史配置里 download_dir 可能已带一层网页账号名，剥掉避免重复叠加
+            if os.path.basename(_dl_root) == str(_owner):
+                _dl_root = os.path.dirname(_dl_root)
+            # B 站昵称：服务端用 SESSDATA 现取（权威），前端 self_name 兜底，再回退账号名
+            _bili_name = params.get("self_name") or ""
+            if cookie:
+                try:
+                    _self = api.get_self_info()
+                    if _self and _self.get("login") and _self.get("name"):
+                        _bili_name = _self["name"]
+                except Exception:
+                    pass
+            _bili_name = _bili_name or str(_owner)
+            _acct_dir = os.path.join(_dl_root, sanitize_filename(_owner), sanitize_filename(_bili_name))
             if kind == "video":
                 bvid = params["bvid"]
                 page = params.get("page")
                 source = params.get("source") or ""
                 if source:
-                    # 「我的」来源（稍后再看 / 收藏夹）：归档到 B站昵称/来源/... 下，
+                    # 「我的」来源（稍后再看 / 收藏夹）：账号/B站昵称/来源/...，
                     # 并套用下载设置里的全局 folder_template / file_template 变量。
-                    # 结构示例（顶层固定为 B 站昵称，不用网页账号名）：
-                    #   稍后再看  → 好chi/稍后再看/{folder_template}/
-                    #   收藏夹    → 好chi/收藏夹/{收藏夹名字}/{folder_template}/
-                    my_name = params.get("self_name") or "我"
-                    # 服务端权威解析 B 站昵称：前端 selfInfo 可能尚未加载或为空，
-                    # 此时不能退回网页账号名/占位名。用 SESSDATA 现取一次 uname。
-                    if cookie:
-                        try:
-                            _self = api.get_self_info()
-                            if _self and _self.get("login") and _self.get("name"):
-                                my_name = _self["name"]
-                        except Exception:
-                            pass
-                    # 顶层目录固定用 B 站昵称（self_name），不用网页账号名。
-                    # 历史配置里 download_dir 可能带了一层网页账号名（如 .../downloads/mmmmmmmmmn8023），
-                    # 这里剥掉它，避免「稍后再看/收藏夹」下载多出一层账号目录。
-                    _dl_root = os.path.normpath(get_download_base(_owner))
-                    if os.path.basename(_dl_root) == str(_owner):
-                        _dl_root = os.path.dirname(_dl_root)
+                    #   稍后再看  → 账号/好chi/稍后再看/{folder_template}/
+                    #   收藏夹    → 账号/好chi/收藏夹/{收藏夹名字}/{folder_template}/
                     if source == "watchlater":
-                        base_dir = os.path.join(_dl_root, sanitize_filename(my_name), "稍后再看")
+                        base_dir = os.path.join(_acct_dir, "稍后再看")
                     else:  # favorites
                         fav_name = params.get("fav_name") or "收藏夹"
-                        base_dir = os.path.join(
-                            _dl_root, sanitize_filename(my_name), "收藏夹",
-                            sanitize_filename(fav_name),
-                        )
+                        base_dir = os.path.join(_acct_dir, "收藏夹", sanitize_filename(fav_name))
                     os.makedirs(base_dir, exist_ok=True)
                     api.download_video(bvid, base_dir, task_id, qn=qn,
                                        folder_template=folder_tpl, file_template=file_tpl,
@@ -2175,10 +2173,8 @@ class Handler(BaseHTTPRequestHandler):
                                        target_page=page, use_stage=use_cache, cache_root=cache_root,
                                        max_pages=params.get("max_pages", 0) or 0)
                 else:
-                    # 加上用户目录：多用户同名 UP 主不再互相覆盖文件
-                    base_dir = os.path.join(get_download_base(_owner),
-                                            sanitize_filename(_owner),
-                                            sanitize_filename(params.get("username", "未知UP主")))
+                    # 统一结构：账号/B站昵称/UP主名；多用户、同名 UP 主都不互相覆盖
+                    base_dir = os.path.join(_acct_dir, sanitize_filename(params.get("username", "未知UP主")))
                     os.makedirs(base_dir, exist_ok=True)
                     extra = {"dynType": params["dynType"]} if params.get("dynType") else None
                     api.download_video(bvid, base_dir, task_id, qn=qn,
@@ -2194,9 +2190,8 @@ class Handler(BaseHTTPRequestHandler):
                                 user=_owner)
             else:
                 dynamic = params["dynamic"]
-                save_dir = os.path.join(get_download_base(_owner),
-                                        sanitize_filename(_owner),
-                                        sanitize_filename(params.get("username", "未知UP主")))
+                # 统一结构：账号/B站昵称/UP主名（与普通视频一致）
+                save_dir = os.path.join(_acct_dir, sanitize_filename(params.get("username", "未知UP主")))
                 os.makedirs(save_dir, exist_ok=True)
                 dtype = dynamic.get("type", "")
                 if dtype == "video" and dynamic.get("bvid"):
