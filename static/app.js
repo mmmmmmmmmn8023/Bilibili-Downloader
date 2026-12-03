@@ -1973,12 +1973,22 @@ async function clearTasks(scope) {
   renderDownloadPanel();
 }
 
+// 用户是否手动收起了下载面板（记住选择：刷新页面后仍不自动弹出）
+let downloadPanelCollapsedByUser = false;
+try {
+  downloadPanelCollapsedByUser = localStorage.getItem("bili_dl_panel_collapsed") === "1";
+} catch (e) { /* 隐私模式下 localStorage 不可用，忽略 */ }
+
 function toggleDownloadPanel(force) {
   const p = document.getElementById("downloadPanel");
   if (force === undefined) {
+    // 用户手动点击面板标题栏：记住这次的展开/收起偏好
     p.classList.toggle("collapsed");
+    downloadPanelCollapsedByUser = !isDownloadPanelOpen();
+    try { localStorage.setItem("bili_dl_panel_collapsed", downloadPanelCollapsedByUser ? "1" : "0"); } catch (e) {}
   } else if (force) {
-    p.classList.remove("collapsed");
+    // 新下载任务请求展开面板：用户主动收起过时尊重其选择，不再强行弹出
+    if (!downloadPanelCollapsedByUser) p.classList.remove("collapsed");
   } else {
     p.classList.add("collapsed");
   }
