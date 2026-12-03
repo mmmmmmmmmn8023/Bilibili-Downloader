@@ -47,14 +47,17 @@ DEFAULT_CONFIG = {
     "bypy_config_dir": "",          # 空 = <程序目录>/.bypy
     "interval_seconds": 60,         # 扫描间隔
     "settle_seconds": 300,          # 文件最后修改后至少等这么久才上传
-    "on_dup": "skip",               # 远端已存在同名文件时：skip / overwrite
+    "on_dup": "overwrite",           # 远端已存在同名文件时：overwrite（内容变了要覆盖）/ skip
     "delete_local": False,          # 上传成功后是否删除本地文件（默认保留）
     "delete_remote": False,         # 镜像清理：删除本地已不存在、且由本程序上传的网盘副本（默认关闭）
     "exclude_suffixes": [".m4s", ".part", ".tmp", ".download", ".crdownload", ".log"],
     "upload_timeout": 7200,         # 单个文件上传超时（秒）
 }
 
-_MAX_ATTEMPTS = 5                    # 失败重试上限
+_MAX_ATTEMPTS = 5                    # 失败次数上限（仅用于退避时长，不再永久封杀）
+_FAIL_RETRY_BASE = 300               # 失败后基础退避 5 分钟，按次数指数增长
+_FAIL_RETRY_MAX = 86400              # 退避上限 24 小时
+_DELETE_GRACE_SECONDS = 3600         # 网盘清理宽限期：本地连续消失满 1 小时才删云端副本
 _MAX_UPLOADS_PER_SCAN = 50           # 单轮最多上传多少个，避免一次卡太久
 _MAX_DELETES_PER_SCAN = 50           # 单轮最多删除多少个网盘副本，避免误删时影响面过大
 
@@ -96,6 +99,7 @@ class CloudSync:
         self._last = {"ts": 0, "found": 0, "uploaded": 0, "failed": 0, "skipped": 0,
                       "deleted": 0, "error": ""}
         self._logs = []              # [(ts, level, text)] 最近 50 条
+        self._missing_since = {}     # path -> 首次发现本地不存在的时间（网盘清理宽限期）
 
     # ---------------------------- 配置 ----------------------------
     def _load(self):
@@ -135,7 +139,7 @@ class CloudSync:
                     if v.lower().startswith(APPS_ROOT.strip("/")):
                         v = v[len(APPS_ROOT.strip("/")):].strip("/")
                 elif k == "on_dup":
-                    v = v if v in ("skip", "overwrite") else "skip"
+                    v = v if v in ("skip", "overwrite") else "overwrite"
                 elif k == "exclude_suffixes":
                     v = [str(x).strip().lower() for x in (v or []) if str(x).strip()]
                 elif k == "bypy_config_dir":
@@ -223,6 +227,7 @@ class CloudSync:
         t = threading.Thread(target=self._loop, name="cloudsync", daemon=True)
         t.start()
         self._thread = t
+        self._missing_since.clear()
         self._log("info", f"同步线程已启动，配置目录 {self.config_dir()}")
 
     def stop(self):
@@ -232,6 +237,14 @@ class CloudSync:
     def kick(self):
         """下载完成后调用：立即唤醒一次扫描。"""
         self._wake.set()
+
+    def reset_failed(self):
+        """重置所有失败记录（attempts 清零），让它们立刻重新进入同步队列。"""
+        n = self._db.sync_reset_failed()
+        self._missing_since.clear()
+        self._log("info", f"已重置 {n} 条失败同步记录")
+        self.kick()
+        return {"ok": True, "reset": int(n or 0)}
 
     def scan_now(self):
         if not self.installed():
@@ -246,9 +259,14 @@ class CloudSync:
             cfg = self._load()
             interval = max(15, int(cfg.get("interval_seconds") or 60))
             self._wake.wait(interval)
-            self._wake.clear()
             if self._stop.is_set():
                 break
+            # 若上一轮仍在跑，别清掉 wake：那是上传期间新下载文件发来的通知，
+            # 清掉会让它白等一个 interval（竞态吞噬唤醒）。
+            with self._lock:
+                if self._busy:
+                    continue
+            self._wake.clear()
             try:
                 if self._load().get("enabled"):
                     self._scan_and_upload()
@@ -256,6 +274,23 @@ class CloudSync:
                 self._log("error", f"扫描异常：{e}")
 
     # ---------------------------- 扫描 + 上传 ----------------------------
+    def _failed_waiting(self, state, st, now):
+        """失败记录是否仍在退避期内。
+
+        旧逻辑 attempts>=5 就永久跳过 —— 一次断网/授权过期耗尽 5 次后，
+        文件再也不会同步，且没有任何自助恢复入口。改为按时间指数退避：
+        文件变了立即重试；否则等 5min/10min/20min...（上限 24h）再试。
+        """
+        attempts = int(state.get("attempts") or 0)
+        if attempts <= 0:
+            return False
+        # 文件 size/mtime 变了：视为新内容，立刻重试并重置计数
+        if (int(state.get("size") or -1) != st.st_size
+                or abs(float(state.get("mtime") or 0) - st.st_mtime) >= 1.0):
+            return False
+        backoff = min(_FAIL_RETRY_BASE * (2 ** min(attempts - 1, 8)), _FAIL_RETRY_MAX)
+        return (now - float(state.get("ts") or 0)) < backoff
+
     def _scan_and_upload(self):
         with self._lock:
             if self._busy:
@@ -292,7 +327,7 @@ class CloudSync:
                             and abs(float(state.get("mtime") or 0) - st.st_mtime) < 1.0):
                         stat["skipped"] += 1
                         continue
-                    if state.get("status") == "failed" and int(state.get("attempts") or 0) >= _MAX_ATTEMPTS:
+                    if state.get("status") == "failed" and self._failed_waiting(state, st, now):
                         stat["skipped"] += 1
                         continue
                     todo.append((root, path, st, state))
@@ -336,6 +371,7 @@ class CloudSync:
                 yield path, st
 
     def _upload_one(self, cfg, root, path, st, state):
+        prev_state = dict(state or {})  # 调用方传入的旧状态（写 pending 之前），用于判断内容是否变化
         rel = os.path.relpath(path, root).replace(os.sep, "/")
         remote_dir = (cfg.get("remote_dir") or REMOTE_DEFAULT).strip("/")
         remote_file = f"{remote_dir}/{rel}"
@@ -345,13 +381,19 @@ class CloudSync:
         try:
             if not self._ensure_remote_dir(cfg, os.path.dirname(remote_file)):
                 raise RuntimeError("创建远端目录失败")
-            rc, out = self._run_bypy(cfg, ["--on-dup", cfg.get("on_dup") or "skip",
+            # 文件 previously 上传过且内容变了（size/mtime 与记录不符）时强制覆盖，
+            # 否则 on_dup=skip 会让 bypy 跳过实际传输却返回成功 → 云端永远停在旧版本。
+            changed = (prev_state.get("status") in ("done", "failed", "pending")
+                       and (int(prev_state.get("size") or -1) != st.st_size
+                            or abs(float(prev_state.get("mtime") or 0) - st.st_mtime) >= 1.0))
+            on_dup = "overwrite" if changed else (cfg.get("on_dup") or "overwrite")
+            rc, out = self._run_bypy(cfg, ["--on-dup", on_dup,
                                            "upload", path, remote_file],
                                      timeout=int(cfg.get("upload_timeout") or 7200))
             if rc != 0:
                 raise RuntimeError(_tail(out) or f"bypy 退出码 {rc}")
             self._db.sync_upsert(path, st.st_size, st.st_mtime, "done",
-                                 remote_file, "", attempts)
+                                 remote_file, "", 0)  # 成功后清零失败计数
             self._log("info", f"已上传 {rel} → {APPS_ROOT}/{remote_file}")
             if cfg.get("delete_local"):
                 # 只删「用户子目录」里的文件：共享根目录里的文件可能被其他用户正在使用。
@@ -412,6 +454,13 @@ class CloudSync:
             path = rec.get("path") or ""
             remote = rec.get("remote") or ""
             if os.path.exists(path):
+                self._missing_since.pop(path, None)
+                continue
+            now = time.time()
+            first = self._missing_since.setdefault(path, now)
+            # 单次 exists 判定太脆：挂载抖动 / 目录临时改名都会让整批文件被误判
+            # "本地已不存在" → 云端副本成批被删。连续消失满宽限期才真删。
+            if now - first < _DELETE_GRACE_SECONDS:
                 continue
             if not remote.startswith(prefix) or ".." in remote.split("/"):
                 self._log("warn", "跳过异常远端路径 %s" % remote)
@@ -420,6 +469,7 @@ class CloudSync:
             if rc != 0:
                 self._log("warn", "删除网盘文件失败 %s：%s" % (remote, _tail(out)))
                 continue
+            self._missing_since.pop(path, None)
             try:
                 self._db.sync_mark_deleted(path)
             except Exception as e:

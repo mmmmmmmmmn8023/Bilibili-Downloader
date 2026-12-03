@@ -723,12 +723,27 @@ _auto_log_user = threading.local()  # 后台任务把所属用户写入这里，
 # 导致重复下载、历史误判和 part 文件/视频流竞争（[Errno 2] / "视频流文件不存在"）。
 _auto_check_lock = threading.Lock()
 
-# 后台定时调度器（仅一个实例，线程安全）
-_auto_schedule_timer = None     # threading.Timer 引用
+# 后台定时调度器：每个启用自动监控的用户各一条 Timer（user -> Timer）。
+# 后台 Timer 线程没有请求上下文，若只按 default 建一条，登录账号（非 default）
+# 打开开关后实际跑的却是 default 的空监控列表 —— 因此改为按账号各一条。
+_auto_schedule_timers = {}      # user -> threading.Timer（或 True 占位）
 _auto_schedule_lock = threading.Lock()
 
 DEFAULT_AUTO_INTERVAL = 1800    # 默认 30 分钟
 MIN_AUTO_INTERVAL = 300         # 最短 5 分钟，防止误设过短触发风控
+
+
+def _safe_auto_interval(cfg):
+    """安全解析自动检查间隔：非法值回落到默认值，不让一次手滑毁掉整条调度链。"""
+    try:
+        v = int(cfg.get("auto_interval", DEFAULT_AUTO_INTERVAL) or DEFAULT_AUTO_INTERVAL)
+        return max(MIN_AUTO_INTERVAL, v)
+    except Exception:
+        try:
+            auto_log(f"auto_interval 配置非法（{cfg.get('auto_interval')!r}），已回落到 {DEFAULT_AUTO_INTERVAL} 秒", "warn")
+        except Exception:
+            pass
+        return DEFAULT_AUTO_INTERVAL
 
 
 def _auto_notify(cfg, label, total_new):
@@ -821,65 +836,84 @@ def _do_auto_check(label="定时检查", user=None):
 
 def _schedule_next_check(user=None):
     """安排下一次定时检查（由前一次检查完成时调用，形成闭环）。
-    每次读取最新 config 中的 auto_interval 和 auto_schedule_enabled，
-    如果关闭则不安排下一次。
+    user 必须显式落到具体账号：后台 Timer 线程没有请求上下文，
+    load_config() 不传 user 会回落到 default，导致登录账号的监控永远不跑。
     """
-    global _auto_schedule_timer
+    _u = user or DEFAULT_USER
     try:
+        cfg = load_config(_u)
+        if not cfg.get("auto_schedule_enabled", False):
+            auto_log("定时检查已关闭，停止调度")
+            with _auto_schedule_lock:
+                t = _auto_schedule_timers.pop(_u, None)
+                if t and t is not True:
+                    t.cancel()
+            return
+        interval = _safe_auto_interval(cfg)
         with _auto_schedule_lock:
-            cfg = load_config(user)
-            enabled = cfg.get("auto_schedule_enabled", False)
-            if not enabled:
-                auto_log("定时检查已关闭，停止调度")
-                _auto_schedule_timer = None
-                return
-            interval = max(MIN_AUTO_INTERVAL, int(cfg.get("auto_interval", DEFAULT_AUTO_INTERVAL) or DEFAULT_AUTO_INTERVAL))
-            _auto_schedule_timer = threading.Timer(interval, lambda: _run_scheduled_check(user))
-            _auto_schedule_timer.daemon = True
-            _auto_schedule_timer.start()
-            mm = interval // 60
-            auto_log(f"下一次定时检查: {mm} 分钟后")
-    except Exception:
-        # 异常时清除占位符，防止 start_auto_scheduler 误判"已在运行"而导致调度器无法恢复
+            old = _auto_schedule_timers.get(_u)
+            if old and old is not True:
+                old.cancel()  # 换掉旧 Timer，避免重入时出现两条链
+            t = threading.Timer(interval, lambda: _run_scheduled_check(_u))
+            t.daemon = True
+            _auto_schedule_timers[_u] = t
+            t.start()
+        auto_log(f"下一次定时检查: {interval // 60} 分钟后（账号 {_u}）")
+    except Exception as e:
         with _auto_schedule_lock:
-            _auto_schedule_timer = None
-        raise
+            old = _auto_schedule_timers.pop(_u, None)
+            if old and old is not True:
+                old.cancel()
+        auto_log(f"安排定时检查失败（账号 {_u}）：{e}", "error")
+        # 不 raise：调度链即便出错也要能自愈，见 _run_scheduled_check 的 finally 保底
 
 
 def _run_scheduled_check(user=None):
-    """定时器回调：执行检查，完成后安排下一次。user 由闭包携带。"""
-    _do_auto_check(label="定时检查", user=user)
-    _schedule_next_check(user=user)
+    """定时器回调：执行检查，无论成功失败都安排下一次（异常不终结调度链）。"""
+    _u = user or DEFAULT_USER
+    try:
+        _do_auto_check(label="定时检查", user=_u)
+    except Exception as e:
+        auto_log(f"定时检查异常（账号 {_u}）：{e}", "error")
+    finally:
+        # 关键：即便本次检查抛异常，也要重新排下一次，否则整条链永久静默停摆
+        try:
+            _schedule_next_check(user=_u)
+        except Exception as e:
+            auto_log(f"重建定时检查失败（账号 {_u}）：{e}", "error")
 
 
 def start_auto_scheduler():
     """启动定时检查调度器（由 main() 调用）。
-    如果 config 中 auto_schedule_enabled 为 false，不启动。
-    已启动时重复调用是安全的（幂等）。
+    遍历所有用户配置，为每个打开 auto_schedule_enabled 的账号各起一条 Timer；
+    已启动的账号幂等跳过。这样登录账号不叫 default 时也能正常自动下载。
     """
-    with _auto_schedule_lock:
-        global _auto_schedule_timer
-        if _auto_schedule_timer is not None:
-            return  # 已在运行
-        cfg = load_config()
+    users = [DEFAULT_USER]
+    try:
+        users.extend(u["username"] for u in db.list_users())
+    except Exception:
+        pass
+    for _u in dict.fromkeys(users):
+        cfg = load_config(_u)
         if not cfg.get("auto_schedule_enabled", False):
-            return
-        _auto_schedule_timer = True  # 占位，防重入
-    interval = max(MIN_AUTO_INTERVAL, int(cfg.get("auto_interval", DEFAULT_AUTO_INTERVAL) or DEFAULT_AUTO_INTERVAL))
-    mm = interval // 60
-    auto_log(f"定时检查已启用，间隔 {mm} 分钟")
-    # 首次不立即检查，等一个间隔后再开始（避免启动时立即消耗请求额度）
-    _schedule_next_check(user=None)
+            continue
+        with _auto_schedule_lock:
+            if _u in _auto_schedule_timers:
+                continue
+            _auto_schedule_timers[_u] = True  # 占位，防重入
+        # 首次不立即检查，等一个间隔后再开始（避免启动时立即消耗请求额度）
+        _schedule_next_check(user=_u)
 
 
-def stop_auto_scheduler():
-    """停止定时检查调度器（供配置变更时重建）。"""
-    global _auto_schedule_timer
+def stop_auto_scheduler(user=None):
+    """停止定时检查调度器。user=None 停全部；传用户名只停该账号那条。"""
+    global _auto_schedule_timers
     with _auto_schedule_lock:
-        t = _auto_schedule_timer
-        _auto_schedule_timer = None
-        if t and t is not True:
-            t.cancel()
+        targets = list(_auto_schedule_timers.keys()) if user is None else [user]
+        for _u in targets:
+            t = _auto_schedule_timers.pop(_u, None)
+            if t and t is not True:
+                t.cancel()
 
 
 def auto_log(msg, level="info"):
@@ -1011,6 +1045,14 @@ def _auto_download_up(api, uid, uname, seen=None, user=None):
                 continue
 
             empty_batch_count = 0
+            # cutoff_date 早停：整批动态都比截止日期还老时，后续批次只会更老，
+            # 直接停。否则这些批全被日期过滤 → passed_filter=False → 一路翻满 50 批，
+            # 每轮每 UP 空打 50 次接口，既费额度又极易触发风控。
+            all_older_than_cutoff = False
+            if cutoff_end is not None and dyns:
+                _times = [int(d.get("timestamp") or 0) for d in dyns]
+                if _times and max(_times) <= cutoff_end:
+                    all_older_than_cutoff = True
             # passed_filter：本批是否有「通过类型+日期过滤」的动态。
             # 与旧版 batch_all_old（是否有提交下载）不同 —— 即便本批全因类型/日期被跳过，
             # 只要确实扫到了「该类型/日期范围内」的动态，就不应误判整批已下载而 break，
@@ -1125,6 +1167,9 @@ def _auto_download_up(api, uid, uname, seen=None, user=None):
             # 注意判据是 passed_filter（而非“有提交下载”）—— 即便本批全因去重/已下载被跳过，
             # 只要它确属该类型+日期范围，就说明已扫到历史边界；反之若整批都被类型/日期过滤掉
             # （passed_filter=False），则不提前停，继续翻页找真正的目标内容。
+            if all_older_than_cutoff:
+                auto_log(f"{uname}({uid}): 第 {batch_no} 批均早于截止日期，停止继续扫描")
+                break
             if passed_filter and sub_new == 0 and dyns:
                 auto_log(f"{uname}({uid}): 第 {batch_no} 批均为已下载内容，停止继续扫描")
                 break
@@ -1208,6 +1253,7 @@ POST_ROUTES = {
     "/api/sync/config": "_api_sync_config",
     "/api/sync/scan": "_api_sync_scan",
     "/api/sync/auth_code": "_api_sync_auth_code",
+    "/api/sync/reset_failed": "_api_sync_reset_failed",
 }
 
 
@@ -2092,8 +2138,10 @@ class Handler(BaseHTTPRequestHandler):
             # 可恢复错误码：传输层/连接/超时类错误，外加临时风控/限流类
             # （BILI -352 风控、-412 请求拦截、BILI -509/-799 频繁限制、HTTP 412/HTTP 503）；
             # 这类多为临时异常，稍后重试常能恢复，配合下方指数退避避免对风控接口狂打。
+            # UNKNOWN 不再自动重试：它包含 ffmpeg 缺失、文件名非法、磁盘权限等
+            # 确定性失败，重试 3 次只是白等 210 秒并占住 executor 槽位。
             RETRYABLE_CODES = frozenset({"CURL 7", "CURL 28", "CURL 92", "CURL 18", "CURL 35", "CURL 56", "CURL 6",
-                                          "TIMEOUT", "CONN", "UNKNOWN",
+                                          "TIMEOUT", "CONN",
                                           "HTTP 500", "HTTP 502", "HTTP 503",
                                           "BILI -352", "HTTP 412", "BILI -509", "BILI -799"})
             MAX_AUTO_RETRIES = 3
@@ -2115,6 +2163,16 @@ class Handler(BaseHTTPRequestHandler):
                     download_tasks[task_id] = t
                 # 延迟后回队列（新的 task_id 不变，完全复用 download_tasks 里的状态）
                 def _retry(task_id=task_id, kind=kind, params=params):
+                    # 等待重试期间用户点了取消：不要再清标记、不要重新入队。
+                    # 否则取消形同虚设，还会白耗一次下载/风控额度。
+                    if is_cancelled(task_id):
+                        auto_log(f"任务 {task_id[:8]} 已取消，跳过自动重试")
+                        update_task(task_id, "cancelled", 0, "已取消（重试等待期）")
+                        return
+                    with tasks_lock:
+                        _cur = download_tasks.get(task_id, {})
+                    if _cur.get("status") not in ("retrying", "queued"):
+                        return  # 状态已被外部改动（取消/删除/手动重试）
                     clear_cancel(task_id)
                     update_task(task_id, "queued", 0,
                                 f"正在重试 ({retry_count}/{MAX_AUTO_RETRIES})...")
@@ -2122,7 +2180,9 @@ class Handler(BaseHTTPRequestHandler):
                         self._run_download(task_id, kind, params)
                     except Exception:
                         pass  # 已由 _run_download 自身处理
-                threading.Timer(delay, _retry).start()
+                _t = threading.Timer(delay, _retry)
+                _t.daemon = True   # 不拖住进程退出
+                _t.start()
                 return
             # 不可恢复或重试耗尽 → 标记为 error
             detail = str(e)[:600]
@@ -2239,6 +2299,15 @@ class Handler(BaseHTTPRequestHandler):
         db.remove_history(dyid, bvid, self.current_user)
         self._json({"ok": True})
 
+    def _api_sync_reset_failed(self, _payload=None):
+        if not self.current_user or not db.is_admin(self.current_user):
+            self._json({"error": "需要管理员权限"}, 403)
+            return
+        if SYNC is None:
+            self._json({"error": "同步模块未启用"}, 404)
+            return
+        self._json(SYNC.reset_failed())
+
     def _api_get_config(self, params):
         """返回配置。**SESSDATA 与访问令牌永远不出现明文**，只给 has_sessdata / 掩码。
 
@@ -2278,7 +2347,8 @@ class Handler(BaseHTTPRequestHandler):
             bilibili.VERIFY_SSL = not config.get("insecure_tls", False)
         # 如果保存的配置涉及定时检查，重建调度器
         if "auto_interval" in data or "auto_schedule_enabled" in data:
-            stop_auto_scheduler()
+            _u = getattr(_req_user_local, "user", None) or DEFAULT_USER
+            stop_auto_scheduler(user=_u)
             start_auto_scheduler()
         self._json({"ok": True, "has_sessdata": bool(config.get("sessdata")),
                     "dropped_keys": dropped})
@@ -2300,7 +2370,7 @@ class Handler(BaseHTTPRequestHandler):
         uids_data = data.get("uids") or _cfg.get("auto_uids") or []
         cookie = _cfg.get("sessdata", "")
         types = _cfg.get("download_types") if "download_types" in _cfg else ["投稿视频", "动态视频", "图文", "文字", "转发", "联合投稿"]
-        api = BilibiliAPI(cookie) if cookie else BilibiliAPI()
+        api = BilibiliAPI(cookie, proxy=_cfg.get("proxy", "")) if cookie else BilibiliAPI(proxy=_cfg.get("proxy", ""))
         result = {}
         for u in uids_data:
             uid = u.get("uid", u) if isinstance(u, dict) else str(u)
@@ -2916,12 +2986,31 @@ def main():
     print("=" * 50)
     # 启动定时检查调度器（若配置启用）
     start_auto_scheduler()
+
+    def _graceful_stop(signum=None, frame=None):
+        """优雅停机：Docker 发 SIGTERM 不会触发 KeyboardInterrupt，
+        不注册这个 handler 时正在跑的同步上传/自动检查会被硬杀，任务停在中间态。"""
+        print("\n正在停止服务器…")
+        stop_auto_scheduler()
+        if SYNC is not None:
+            try:
+                SYNC.stop()
+            except Exception:
+                pass
+        get_download_executor().shutdown(wait=False)
+        # shutdown() 必须在 serve_forever 之外调用，否则会死锁
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    try:
+        import signal
+        signal.signal(signal.SIGTERM, _graceful_stop)
+        signal.signal(signal.SIGINT, _graceful_stop)
+    except Exception:
+        pass
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\n服务器已停止")
-        stop_auto_scheduler()
-        server.shutdown()
+        _graceful_stop()
 
 
 if __name__ == "__main__":

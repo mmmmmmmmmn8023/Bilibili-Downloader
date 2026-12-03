@@ -2026,6 +2026,11 @@
         <label class="dl-form-label">网盘目录 <span>(相对应用根，实际路径 /apps/bypy/<b id="syncRemoteHint">bilibili</b>)</span></label>
         <input type="text" id="syncRemoteDir" placeholder="bilibili">
         <div class="sync-box" id="syncStatusBox">正在读取状态…</div>
+        <label class="dl-form-label">同名文件处理 <span>(内容变了要覆盖，否则云端一直旧版本)</span></label>
+        <select id="syncOnDup">
+          <option value="overwrite">覆盖（推荐，内容变了自动更新云端）</option>
+          <option value="skip">跳过（保留云端旧版本）</option>
+        </select>
         <label class="dl-form-label">等待文件稳定 <span>(秒，最后修改后至少等这么久才上传)</span></label>
         <input type="number" id="syncSettle" min="10" placeholder="300">
         <label class="dl-form-label">扫描间隔 <span>(秒)</span></label>
@@ -2052,6 +2057,7 @@
         <div class="sync-recent" id="syncRecent"></div>
       </div>
       <div class="modal-actions">
+        <button class="btn-secondary" onclick="syncResetFailed()">重置失败记录</button>
         <button class="btn-secondary" onclick="syncScanNow()">立即扫描</button>
         <button class="btn-secondary" onclick="closeSyncModal()">取消</button>
         <button class="btn-primary" onclick="saveSyncConfig()">保存</button>
@@ -2200,6 +2206,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261203-1"></script>
+  <script src="/static/app.js?v=20261203-2"></script>
 </body>
 </html>

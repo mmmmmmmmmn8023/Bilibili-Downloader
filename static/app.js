@@ -2140,6 +2140,12 @@ function openSyncModal() {
   const el = document.getElementById("syncModal");
   if (el) el.classList.add("show");
   loadSyncStatus();
+  if (window._syncPoll) clearInterval(window._syncPoll);
+  window._syncPoll = setInterval(() => {
+    const m = document.getElementById("syncModal");
+    if (!m || !m.classList.contains("show")) { clearInterval(window._syncPoll); window._syncPoll = null; return; }
+    loadSyncStatus();
+  }, 5000);
 }
 
 function closeSyncModal() {
@@ -2182,6 +2188,7 @@ async function loadSyncStatus() {
     if (g("syncInterval")) g("syncInterval").value = cfg.interval_seconds || 60;
     if (g("syncDeleteLocal")) g("syncDeleteLocal").checked = !!cfg.delete_local;
     if (g("syncDeleteRemote")) g("syncDeleteRemote").checked = !!cfg.delete_remote;
+    if (g("syncOnDup")) g("syncOnDup").value = cfg.on_dup || "overwrite";
     if (g("syncRemoteHint")) g("syncRemoteHint").textContent = cfg.remote_dir || "bilibili";
 
     if (box) {
@@ -2200,6 +2207,14 @@ async function loadSyncStatus() {
         let line = `上次扫描 ${new Date(last.ts * 1000).toLocaleString()}：发现 ${last.found || 0}，上传 ${last.uploaded || 0}，失败 ${last.failed || 0}，网盘删除 ${last.deleted || 0}`;
         if (last.error) line += "，" + last.error;
         box.appendChild(_syncLine(line, last.error ? "sync-bad" : ""));
+      }
+      const logs = s.logs || [];
+      if (logs.length) {
+        box.appendChild(_syncLine("最近日志："));
+        logs.slice(-8).forEach(l => {
+          const cls = l.level === "error" ? "sync-bad" : (l.level === "warn" ? "" : "sync-ok");
+          box.appendChild(_syncLine("  " + new Date(l.ts * 1000).toLocaleTimeString() + " " + l.text, cls));
+        });
       }
     }
     if (authState) {
@@ -2223,6 +2238,17 @@ async function loadSyncStatus() {
   }
 }
 
+async function syncResetFailed() {
+  if (!confirm("重置所有失败同步记录？它们会在下一轮扫描立即重新上传。")) return;
+  try {
+    const resp = await fetch("/api/sync/reset_failed", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    const d = await resp.json();
+    if (!d.ok) { showToast(d.error || "重置失败"); return; }
+    showToast("已重置 " + d.reset + " 条失败记录");
+    loadSyncStatus();
+  } catch (e) { showToast("重置失败: " + e.message); }
+}
+
 async function saveSyncConfig() {
   const g = id => document.getElementById(id);
   const payload = {
@@ -2232,6 +2258,7 @@ async function saveSyncConfig() {
     interval_seconds: g("syncInterval") ? (parseInt(g("syncInterval").value, 10) || 60) : 60,
     delete_local: !!(g("syncDeleteLocal") && g("syncDeleteLocal").checked),
     delete_remote: !!(g("syncDeleteRemote") && g("syncDeleteRemote").checked),
+    on_dup: g("syncOnDup") ? g("syncOnDup").value : "overwrite",
   };
   try {
     const resp = await fetch("/api/sync/config", {

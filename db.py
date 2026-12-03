@@ -898,6 +898,19 @@ def sync_mark_deleted(path):
             conn.close()
 
 
+def sync_reset_failed():
+    """把所有 failed 记录的 attempts 清零（下一次扫描立即重试）。返回受影响行数。"""
+    with _db_lock:
+        conn = _connect()
+        try:
+            cur = conn.execute("UPDATE sync_files SET attempts=0, error='', ts=? WHERE status='failed'",
+                               (time.time(),))
+            conn.commit()
+            return cur.rowcount or 0
+        finally:
+            conn.close()
+
+
 def sync_counts():
     """按状态汇总同步条数。"""
     counts = {"done": 0, "failed": 0, "pending": 0, "total": 0}
