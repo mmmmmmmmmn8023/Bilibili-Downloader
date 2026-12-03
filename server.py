@@ -146,6 +146,9 @@ _DEFAULT_QN = 80
 _download_executor = None
 _executor_workers = 0
 _executor_lock = threading.Lock()
+MAX_CONCURRENT_CAP = 8
+_concurrency_sem = None
+_concurrency_sem_value = 0
 DEFAULT_MAX_CONCURRENT = 2          # 默认同时下载数量（用户可在设置里调）
 TASK_KEEP_DONE = 50                 # 自动清理后保留的已完成任务上限
 TASK_AUTO_CLEANUP_THRESHOLD = 150   # 任务总数超过此值时触发自动清理
@@ -169,19 +172,41 @@ def get_max_concurrent():
 
 
 def get_download_executor():
-    """获取（按需重建）下载线程池。max_concurrent 变更后下次调用自动套用。"""
-    global _download_executor, _executor_workers
+    """获取下载线程池（只建一次）；并发数由 BoundedSemaphore 闸门控制。"""
+    global _download_executor
+    with _executor_lock:
+        if _download_executor is None:
+            _download_executor = ThreadPoolExecutor(max_workers=MAX_CONCURRENT_CAP)
+        return _download_executor
+
+
+def get_concurrency_semaphore():
+    """复用同一个闸门对象，只增减许可数——换对象会让在途任务各算各的额度。"""
+    global _concurrency_sem, _concurrency_sem_value
     n = get_max_concurrent()
     with _executor_lock:
-        if _download_executor is None or _executor_workers != n:
-            if _download_executor is not None:
+        if _concurrency_sem is None:
+            sem = threading.BoundedSemaphore(MAX_CONCURRENT_CAP)
+            for _ in range(MAX_CONCURRENT_CAP - n):
+                sem.acquire(blocking=False)
+            _concurrency_sem, _concurrency_sem_value = sem, n
+            return sem
+        delta = n - _concurrency_sem_value
+        applied = 0
+        if delta > 0:
+            for _ in range(delta):
                 try:
-                    _download_executor.shutdown(wait=False)
-                except Exception:
-                    pass
-            _download_executor = ThreadPoolExecutor(max_workers=n)
-            _executor_workers = n
-        return _download_executor
+                    _concurrency_sem.release()
+                    applied += 1
+                except ValueError:
+                    break
+        elif delta < 0:
+            for _ in range(-delta):
+                if not _concurrency_sem.acquire(blocking=False):
+                    break
+                applied += 1
+        _concurrency_sem_value += applied
+        return _concurrency_sem
 
 
 def _autoclean_tasks():
@@ -441,6 +466,51 @@ DEFAULT_AUTO_INTERVAL = 1800    # 默认 30 分钟
 MIN_AUTO_INTERVAL = 300         # 最短 5 分钟，防止误设过短触发风控
 
 
+def _mask_url(url):
+    """把 URL 里的密钥段打码后再进日志（Server酱 SendKey / 各类 token）。
+
+    与服务器版 server.py 的实现一致：路径最后一段（通常是 SendKey）与查询串
+    的值全部打码，只保留 scheme://host/结构 与查询键名，便于排查又不泄密。
+    """
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(raw)
+    except Exception:
+        return "<无效URL>"
+    if not parts.scheme or not parts.netloc:
+        return "<无效URL>"
+    segs = [s for s in parts.path.split("/") if s]
+    if segs:
+        segs[-1] = "***"
+    path = "/" + "/".join(segs) if segs else ""
+    keys = [k for k, _ in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)]
+    query = "&".join(f"{k}=***" for k in keys)
+    out = f"{parts.scheme}://{parts.netloc}{path}"
+    if query:
+        out += "?" + query
+    return out
+
+
+def _sanitize_auto_uids(uids):
+    """只保留数字 UID、去重保序（后端自己把关，防脚本绕过前端校验）。"""
+    out, seen = [], set()
+    for u in uids or []:
+        v = u.get("uid") if isinstance(u, dict) else u
+        v = str(v or "").strip()
+        if not v.isdigit() or v in seen:
+            continue
+        seen.add(v)
+        if isinstance(u, dict):
+            item = dict(u)
+            item["uid"] = v
+            out.append(item)
+        else:
+            out.append(v)
+    return out
+
+
 def _auto_notify(cfg, label, total_new):
     """自动检查结束后推送通知（webhook / Server酱 / 企业微信等）。
 
@@ -474,9 +544,9 @@ def _auto_notify(cfg, label, total_new):
                     method="POST",
                 )
                 with urllib.request.urlopen(req, timeout=10) as resp:
-                    auto_log(f"通知已发送(webhook {u}) 状态={resp.status}")
+                    auto_log(f"通知已发送(webhook {_mask_url(u)}) 状态={resp.status}")
         except Exception as e:
-            auto_log(f"通知发送失败({u}): {e}", "error")
+            auto_log(f"通知发送失败({_mask_url(u)}): {e}", "error")
 
 
 def _do_auto_check(label="定时检查"):
@@ -492,9 +562,9 @@ def _do_auto_check(label="定时检查"):
         return
     try:
         cfg = load_config()
-        uids = cfg.get("auto_uids") or []
+        uids = _sanitize_auto_uids(cfg.get("auto_uids") or [])
         if not uids:
-            auto_log("监控列表为空，跳过检查")
+            auto_log("监控列表为空或全部无效，跳过检查")
             return
         cookie = cfg.get("sessdata", "")
         proxy = cfg.get("proxy", "")
@@ -515,13 +585,16 @@ def _do_auto_check(label="定时检查"):
                 auto_log(f"{label} {uname}({uid})")
                 total_new += _auto_download_up(api, uid, uname, seen)
         auto_log(f"{label}完成，本次新增 {total_new} 条")
-        # 完成通知（webhook / Server酱等），配置为空则跳过
-        _auto_notify(cfg, label, total_new)
     except Exception as e:
         auto_log(f"{label}异常: {e}", "error")
     finally:
         _auto_check_lock.release()
         _auto_busy = False
+    # 通知放在检查锁外：单条 webhook 同步等待最多 10 秒，锁内会堵住后续检查。
+    try:
+        _auto_notify(cfg, label, total_new)
+    except Exception:
+        pass
 
 
 def _schedule_next_check():
@@ -940,6 +1013,10 @@ POST_ROUTES = {
 # ========================================================
 # 请求处理器
 # ========================================================
+
+# 手动检查节流时间戳
+_last_auto_check_ts = 0
+
 
 class Handler(BaseHTTPRequestHandler):
 
@@ -1545,8 +1622,17 @@ class Handler(BaseHTTPRequestHandler):
         # 写入完整元信息（含 params 供失败重试）
         update_task(task_id, "queued", 0, "排队中...", title=title,
                     upname=upname, task_type=ttype, params=params)
-        get_download_executor().submit(self._run_download, task_id, kind, params)
+        sem = get_concurrency_semaphore()
+        get_download_executor().submit(self._run_download_limited, sem, task_id, kind, params)
         return task_id
+
+    def _run_download_limited(self, sem, task_id, kind, params):
+        """在线程池里排队等并发槽位，拿到槽位后才真正下载。"""
+        sem.acquire()
+        try:
+            self._run_download(task_id, kind, params)
+        finally:
+            sem.release()
 
     def _run_download(self, task_id, kind, params):
         """在 executor 线程中真正执行下载。取消/失败都会被正确标记。"""
@@ -1855,7 +1941,13 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "has_sessdata": bool(config.get("sessdata"))})
 
     def _api_auto_check(self, _payload=None):
-        """手动触发一次检查（后台线程执行，不阻塞响应）"""
+        """手动触发一次检查（后台线程执行，不阻塞响应，5 秒节流）。"""
+        global _last_auto_check_ts
+        now = time.time()
+        if now - _last_auto_check_ts < 5:
+            self._json({"ok": False, "error": "检查过于频繁，请 5 秒后再试"}, 429)
+            return
+        _last_auto_check_ts = now
         threading.Thread(target=lambda: _do_auto_check(label="手动检查"), daemon=True).start()
         self._json({"ok": True})
 
@@ -1865,7 +1957,7 @@ class Handler(BaseHTTPRequestHandler):
         复用动态缓冲(_ensure_dyn_buffer / _DYN_STATE，TTL 5 分钟)，与手动检查/动态页共享，
         前端每切到监控页不会狂打接口（同一 UP 5 分钟内只打一次真实请求）。
         """
-        uids_data = data.get("uids") or load_config().get("auto_uids") or []
+        uids_data = _sanitize_auto_uids(data.get("uids") or load_config().get("auto_uids") or [])
         cookie = load_config().get("sessdata", "")
         types = load_config().get("download_types") if "download_types" in load_config() else ["投稿视频", "动态视频", "图文", "文字", "转发", "联合投稿"]
         api = BilibiliAPI(cookie) if cookie else BilibiliAPI()
