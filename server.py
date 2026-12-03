@@ -538,7 +538,11 @@ def _schedule_next_check():
                 auto_log("定时检查已关闭，停止调度")
                 _auto_schedule_timer = None
                 return
-            interval = max(MIN_AUTO_INTERVAL, int(cfg.get("auto_interval", DEFAULT_AUTO_INTERVAL) or DEFAULT_AUTO_INTERVAL))
+            try:
+                interval = max(MIN_AUTO_INTERVAL, int(cfg.get("auto_interval", DEFAULT_AUTO_INTERVAL) or DEFAULT_AUTO_INTERVAL))
+            except Exception:
+                interval = DEFAULT_AUTO_INTERVAL
+                auto_log(f"auto_interval 配置非法，已回落到 {interval} 秒", "warn")
             _auto_schedule_timer = threading.Timer(interval, _run_scheduled_check)
             _auto_schedule_timer.daemon = True
             _auto_schedule_timer.start()
@@ -552,9 +556,17 @@ def _schedule_next_check():
 
 
 def _run_scheduled_check():
-    """定时器回调：执行检查，完成后安排下一次。"""
-    _do_auto_check(label="定时检查")
-    _schedule_next_check()
+    """定时器回调：无论成功失败都安排下一次（异常不终结调度链）。"""
+    try:
+        _do_auto_check(label="定时检查")
+    except Exception as e:
+        auto_log(f"定时检查异常：{e}", "error")
+    finally:
+        # 异常也要重建下一次，否则一次手滑配置就让自动监控永久停摆
+        try:
+            _schedule_next_check()
+        except Exception as e:
+            auto_log(f"重建定时检查失败：{e}", "error")
 
 
 def start_auto_scheduler():
@@ -570,7 +582,10 @@ def start_auto_scheduler():
         if not cfg.get("auto_schedule_enabled", False):
             return
         _auto_schedule_timer = True  # 占位，防重入
-    interval = max(MIN_AUTO_INTERVAL, int(cfg.get("auto_interval", DEFAULT_AUTO_INTERVAL) or DEFAULT_AUTO_INTERVAL))
+    try:
+        interval = max(MIN_AUTO_INTERVAL, int(cfg.get("auto_interval", DEFAULT_AUTO_INTERVAL) or DEFAULT_AUTO_INTERVAL))
+    except Exception:
+        interval = DEFAULT_AUTO_INTERVAL
     mm = interval // 60
     auto_log(f"定时检查已启用，间隔 {mm} 分钟")
     # 首次不立即检查，等一个间隔后再开始（避免启动时立即消耗请求额度）
@@ -710,6 +725,13 @@ def _auto_download_up(api, uid, uname, seen=None):
                 continue
 
             empty_batch_count = 0
+            # 整批都早于截止日期时直接停：否则整批被日期过滤 → passed_filter=False
+            # → 不早停 → 每个 UP 每轮空扫 50 批、狂打接口触发风控。
+            all_older_than_cutoff = False
+            if cutoff_end is not None and dyns:
+                _times = [int(d.get("timestamp") or 0) for d in dyns]
+                if _times and max(_times) <= cutoff_end:
+                    all_older_than_cutoff = True
             # passed_filter：本批是否有「通过类型+日期过滤」的动态。
             # 与旧版 batch_all_old（是否有提交下载）不同 —— 即便本批全因类型/日期被跳过，
             # 只要确实扫到了「该类型/日期范围内」的动态，就不应误判整批已下载而 break，
@@ -821,6 +843,9 @@ def _auto_download_up(api, uid, uname, seen=None):
             # 注意判据是 passed_filter（而非“有提交下载”）—— 即便本批全因去重/已下载被跳过，
             # 只要它确属该类型+日期范围，就说明已扫到历史边界；反之若整批都被类型/日期过滤掉
             # （passed_filter=False），则不提前停，继续翻页找真正的目标内容。
+            if all_older_than_cutoff:
+                auto_log(f"{uname}({uid}): 第 {batch_no} 批均早于截止日期，停止继续扫描")
+                break
             if passed_filter and sub_new == 0 and dyns:
                 auto_log(f"{uname}({uid}): 第 {batch_no} 批均为已下载内容，停止继续扫描")
                 break
@@ -1640,8 +1665,9 @@ class Handler(BaseHTTPRequestHandler):
             # 可恢复错误码：传输层/连接/超时类错误，外加临时风控/限流类
             # （BILI -352 风控、-412 请求拦截、BILI -509/-799 频繁限制、HTTP 412/HTTP 503）；
             # 这类多为临时异常，稍后重试常能恢复，配合下方指数退避避免对风控接口狂打。
+            # UNKNOWN 不再自动重试（ffmpeg 缺失/文件名非法等确定性失败白等 210s）
             RETRYABLE_CODES = frozenset({"CURL 7", "CURL 28", "CURL 92", "CURL 18", "CURL 35", "CURL 56", "CURL 6",
-                                          "TIMEOUT", "CONN", "UNKNOWN",
+                                          "TIMEOUT", "CONN",
                                           "HTTP 500", "HTTP 502", "HTTP 503",
                                           "BILI -352", "HTTP 412", "BILI -509", "BILI -799"})
             MAX_AUTO_RETRIES = 3
@@ -1663,14 +1689,25 @@ class Handler(BaseHTTPRequestHandler):
                     download_tasks[task_id] = t
                 # 延迟后回队列（新的 task_id 不变，完全复用 download_tasks 里的状态）
                 def _retry(task_id=task_id, kind=kind, params=params):
+                    # 等待重试期间用户点取消：不再清标记、不重新入队
+                    if is_cancelled(task_id):
+                        auto_log(f"任务 {task_id[:8]} 已取消，跳过自动重试")
+                        update_task(task_id, "cancelled", 0, "已取消（重试等待期）")
+                        return
+                    with tasks_lock:
+                        _cur = download_tasks.get(task_id, {})
+                    if _cur.get("status") not in ("retrying", "queued"):
+                        return
                     clear_cancel(task_id)
                     update_task(task_id, "queued", 0,
                                 f"正在重试 ({retry_count}/{MAX_AUTO_RETRIES})...")
                     try:
                         self._run_download(task_id, kind, params)
                     except Exception:
-                        pass  # 已由 _run_download 自身处理
-                threading.Timer(delay, _retry).start()
+                        pass
+                _t = threading.Timer(delay, _retry)
+                _t.daemon = True
+                _t.start()
                 return
             # 不可恢复或重试耗尽 → 标记为 error
             detail = str(e)[:600]
@@ -2132,14 +2169,25 @@ def main():
     print(f"  下载目录:   {get_download_base()}")
     print("  按 Ctrl+C 停止服务器")
     print("=" * 50)
-    # 启动定时检查调度器（若配置启用）
     start_auto_scheduler()
+
+    def _graceful_stop(signum=None, frame=None):
+        """Docker SIGTERM 不会触发 KeyboardInterrupt，注册后统一停调度器与线程池。"""
+        print("\n正在停止服务器…")
+        stop_auto_scheduler()
+        get_download_executor().shutdown(wait=False)
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    try:
+        import signal
+        signal.signal(signal.SIGTERM, _graceful_stop)
+        signal.signal(signal.SIGINT, _graceful_stop)
+    except Exception:
+        pass
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\n服务器已停止")
-        stop_auto_scheduler()
-        server.shutdown()
+        _graceful_stop()
 
 
 if __name__ == "__main__":
