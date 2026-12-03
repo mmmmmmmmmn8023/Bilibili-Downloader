@@ -2139,18 +2139,33 @@ class Handler(BaseHTTPRequestHandler):
                 page = params.get("page")
                 source = params.get("source") or ""
                 if source:
-                    # 「我的」来源（稍后再看 / 收藏夹）：归档到 我的用户名/来源/... 下，
+                    # 「我的」来源（稍后再看 / 收藏夹）：归档到 B站昵称/来源/... 下，
                     # 并套用下载设置里的全局 folder_template / file_template 变量。
-                    # 结构示例：
-                    #   稍后再看  → 用户名/稍后再看/{folder_template}/
-                    #   收藏夹    → 用户名/收藏夹/{收藏夹名字}/{folder_template}/
+                    # 结构示例（顶层固定为 B 站昵称，不用网页账号名）：
+                    #   稍后再看  → 好chi/稍后再看/{folder_template}/
+                    #   收藏夹    → 好chi/收藏夹/{收藏夹名字}/{folder_template}/
                     my_name = params.get("self_name") or "我"
+                    # 服务端权威解析 B 站昵称：前端 selfInfo 可能尚未加载或为空，
+                    # 此时不能退回网页账号名/占位名。用 SESSDATA 现取一次 uname。
+                    if cookie:
+                        try:
+                            _self = api.get_self_info()
+                            if _self and _self.get("login") and _self.get("name"):
+                                my_name = _self["name"]
+                        except Exception:
+                            pass
+                    # 顶层目录固定用 B 站昵称（self_name），不用网页账号名。
+                    # 历史配置里 download_dir 可能带了一层网页账号名（如 .../downloads/mmmmmmmmmn8023），
+                    # 这里剥掉它，避免「稍后再看/收藏夹」下载多出一层账号目录。
+                    _dl_root = os.path.normpath(get_download_base(_owner))
+                    if os.path.basename(_dl_root) == str(_owner):
+                        _dl_root = os.path.dirname(_dl_root)
                     if source == "watchlater":
-                        base_dir = os.path.join(get_download_base(_owner), sanitize_filename(my_name), "稍后再看")
+                        base_dir = os.path.join(_dl_root, sanitize_filename(my_name), "稍后再看")
                     else:  # favorites
                         fav_name = params.get("fav_name") or "收藏夹"
                         base_dir = os.path.join(
-                            get_download_base(_owner), sanitize_filename(my_name), "收藏夹",
+                            _dl_root, sanitize_filename(my_name), "收藏夹",
                             sanitize_filename(fav_name),
                         )
                     os.makedirs(base_dir, exist_ok=True)
