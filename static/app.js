@@ -2149,7 +2149,7 @@ let syncInfo = null;
 function openSyncModal() {
   const el = document.getElementById("syncModal");
   if (el) el.classList.add("show");
-  loadSyncStatus();
+  loadSyncStatus(true);
   if (window._syncPoll) clearInterval(window._syncPoll);
   window._syncPoll = setInterval(() => {
     const m = document.getElementById("syncModal");
@@ -2178,7 +2178,7 @@ function _syncLine(text, cls) {
   return div;
 }
 
-async function loadSyncStatus() {
+async function loadSyncStatus(fillForm) {
   const box = document.getElementById("syncStatusBox");
   const recent = document.getElementById("syncRecent");
   const authState = document.getElementById("syncAuthState");
@@ -2192,13 +2192,16 @@ async function loadSyncStatus() {
     }
     syncInfo = s;
     const cfg = s.config || {};
-    if (g("syncEnabled")) g("syncEnabled").checked = !!cfg.enabled;
-    if (g("syncRemoteDir")) g("syncRemoteDir").value = cfg.remote_dir || "bilibili";
-    if (g("syncSettle")) g("syncSettle").value = cfg.settle_seconds || 300;
-    if (g("syncInterval")) g("syncInterval").value = cfg.interval_seconds || 60;
-    if (g("syncDeleteLocal")) g("syncDeleteLocal").checked = !!cfg.delete_local;
-    if (g("syncOnDup")) g("syncOnDup").value = cfg.on_dup || "overwrite";
-    if (g("syncRemoteHint")) g("syncRemoteHint").textContent = cfg.remote_dir || "bilibili";
+    // 只在首次打开时回填表单；轮询刷新状态时绝不能覆盖用户正在编辑、尚未保存的值。
+    if (fillForm) {
+      if (g("syncEnabled")) g("syncEnabled").checked = !!cfg.enabled;
+      if (g("syncRemoteDir")) g("syncRemoteDir").value = cfg.remote_dir || "bilibili";
+      if (g("syncSettle")) g("syncSettle").value = cfg.settle_seconds || 300;
+      if (g("syncInterval")) g("syncInterval").value = cfg.interval_seconds || 60;
+      if (g("syncDeleteLocal")) g("syncDeleteLocal").checked = !!cfg.delete_local;
+      if (g("syncOnDup")) g("syncOnDup").value = cfg.on_dup || "overwrite";
+      if (g("syncRemoteHint")) g("syncRemoteHint").textContent = cfg.remote_dir || "bilibili";
+    }
 
     if (box) {
       box.textContent = "";
