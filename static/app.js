@@ -13,6 +13,7 @@ let downloadTasks = {};    // 下载任务进度
 let prevActiveCount = 0;   // 上一轮"进行中"任务数（用于完成提示判定）
 let pollTimer = null;      // 轮询定时器
 let downloadedItems = new Set();  // 已下载记录：{data-dyid}|{bvid} 键集合
+let autoUpList = [];              // 监控UP主列表 [{uid, name, enabled}]（自动化下载弹窗共用）
 
 function markDownloaded(dataDyid, bvid) {
   if (dataDyid && dataDyid !== "0") downloadedItems.add("dy:" + dataDyid);
@@ -470,6 +471,38 @@ function renderUser(user) {
       lpt.onclick = null;
     }
   }
+  syncMonitorBtn();
+}
+
+// 用户卡片右上角「监控此UP主」：与自动化下载列表共用 autoUpList
+function syncMonitorBtn() {
+  const btn = document.getElementById("userMonitorBtn");
+  if (!btn) return;
+  const uid = String(currentUid || "");
+  const inList = !!uid && autoUpList.some(u => String(u.uid) === uid);
+  btn.textContent = inList ? "✓ 已监控" : "+ 监控此UP主";
+  btn.classList.toggle("added", inList);
+  btn.disabled = !uid;
+}
+
+async function toggleMonitorCurrentUp() {
+  const uid = String(currentUid || "");
+  if (!uid) return;
+  const idx = autoUpList.findIndex(u => String(u.uid) === uid);
+  if (idx >= 0) {
+    if (!confirm("确定取消监控此UP主？")) return;
+    autoUpList.splice(idx, 1);
+    showToast("已取消监控");
+  } else {
+    const name = (currentData && currentData.user && currentData.user.name) || ("UID:" + uid);
+    autoUpList.push({ uid, name, enabled: true });
+    showToast("已加入自动化下载监控");
+  }
+  await persistAutoUids();
+  syncMonitorBtn();
+  renderAutoList();
+  // 让自动化弹窗下次打开时拉到最新状态
+  if (typeof autoStatus === "object") autoStatus = {};
 }
 
 function renderCounts(videoCount, dynamicCount) {
@@ -2358,7 +2391,6 @@ function syncAuthChange() {
 // ==================== Cookie 管理 ====================
 
 // ==================== 自动化下载弹窗 ====================
-let autoUpList = []; // [{uid, name}]
 let autoStatus = {}; // uid → {has_new, count}
 let autoLogLastId = 0;   // 实时日志轮询游标
 let autoLogTimer = null; // 轮询定时器
@@ -2405,6 +2437,7 @@ async function loadAutoData() {
     autoStatus = {};
   }
   renderAutoList();
+  syncMonitorBtn();
 }
 async function addAutoUpManually() {
   const inp = document.getElementById("autoUidInput");
@@ -3294,6 +3327,18 @@ let currentUser = null;
 let isAdmin = false;
 
 async function boot() {
+  // 先拉监控列表，让用户卡片按钮在搜索前就显示正确状态
+  (async () => {
+    try {
+      const r = await fetch("/api/config");
+      if (r.ok) {
+        const cfg = await r.json();
+        autoUpList = cfg.auto_uids || [];
+        renderAutoList();
+        syncMonitorBtn();
+      }
+    } catch (e) { /* 忽略：搜索后 renderUser 仍会同步 */ }
+  })();
   // needsLogin 只在「服务器部署且库里有账号、但当前会话未登录」时为 true。
   // 单机版（库里没有任何账号）不会弹登录框，直接进主界面——否则本地工具一启动就被挡住。
   let needsLogin = false;

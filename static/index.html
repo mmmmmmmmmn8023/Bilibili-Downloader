@@ -313,6 +313,22 @@
       border-radius: 8px;
       white-space: nowrap;
     }
+    .user-info .monitor-btn {
+      flex-shrink: 0;
+      margin-left: auto;
+      padding: 6px 14px;
+      line-height: 20px;
+      background: #21262d;
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      color: #e6edf3;
+      font-size: 13px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .user-info .monitor-btn:hover { border-color: #fb7299; color: #fb7299; }
+    .user-info .monitor-btn.added { background: transparent; border-color: #3fb950; color: #3fb950; }
+    .user-info .monitor-btn:disabled { opacity: .55; cursor: default; }
     .user-info .sign {
       font-size: 13px;
       color: #7d8590;
@@ -1811,6 +1827,7 @@
           <span class="name" id="userName"></span>
           <span class="uid-badge" id="userUid"></span>
           <span class="level-badge" id="userLevel"></span>
+          <button type="button" class="monitor-btn" id="userMonitorBtn" onclick="toggleMonitorCurrentUp()" title="把当前UP主加入/移出自动化下载监控列表">+ 监控此UP主</button>
         </div>
         <div class="sign" id="userSign"></div>
         <div class="stats">
@@ -2342,6 +2359,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261204-9"></script>
+  <script src="/static/app.js?v=20261204-10"></script>
 </body>
 </html>
