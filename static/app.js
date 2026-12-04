@@ -2066,6 +2066,29 @@ function toggleHelp(id) {
   el.style.display = visible ? "none" : "block";
 }
 
+// 下载类型：全选 / 全不选（对应「一个都不勾选就什么都不下载」这个坑）
+function setAllDlTypes(checked) {
+  const ac = document.getElementById("typeCheckGroup");
+  if (!ac) return;
+  ac.querySelectorAll("input[type=checkbox]").forEach(cb => { cb.checked = !!checked; });
+}
+
+// 把下载设置各字段恢复为出厂默认值（只改表单，不会自动保存）
+function resetDlSettings() {
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+  set("qnSelectModal", "80");
+  set("downloadDirInput", "");
+  set("folderTemplateInput", "");
+  set("fileTemplateInput", "");
+  set("maxDurationInput", "0");
+  set("threadCountInput", "3");
+  set("maxConcurrentInput", "2");
+  set("maxPagesInput", "0");
+  set("proxyInput", "");
+  set("speedLimitInput", "0");
+  renderDownloadTypeCheckboxes(DYN_CATEGORIES);
+}
+
 // ==================== 下载设置弹窗（画质 + 保存位置 + 命名方式）====================
 function openDlModal() {
   const qnSel = document.getElementById("qnSelectModal");

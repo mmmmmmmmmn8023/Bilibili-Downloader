@@ -1127,20 +1127,33 @@
     }
     .help-btn:hover { background: #fb7299; }
     .help-detail {
-      font-size: 12px;
-      color: #58a6ff;
+      font-size: 11px;
+      color: #6e7681;
       line-height: 1.7;
-      margin: 6px 0 10px;
+      margin: 4px 0 8px;
       padding: 8px 10px;
       background: #0d1117;
-      border: 1px solid #30363d;
+      border: 1px solid #21262d;
       border-radius: 6px;
     }
-    .help-detail code { background: #21262d; padding: 1px 5px; border-radius: 3px; font-size: 12px; }
+    .help-detail strong { color: #9da7b3; font-weight: 600; }
+    .help-detail code { background: #21262d; color: #c9d1d9; padding: 1px 5px; border-radius: 3px; font-size: 11px; }
     /* 下载设置表单标签（原 10 处重复内联样式抽取） */
     .dl-form-label { font-size: 13px; color: #7d8590; margin-bottom: 4px; display: block; }
     .dl-form-label.mb6 { margin-bottom: 6px; }
     .dl-form-label > span { font-weight: 400; }
+    /* ===== 下载设置弹窗：复用 .auto-adv-block 做分组卡片，收敛组内间距 ===== */
+    #dlModal .auto-adv-block > .dl-form-label { margin-top: 6px; margin-bottom: 4px; }
+    #dlModal .auto-adv-block > input,
+    #dlModal .auto-adv-block > select { margin-bottom: 6px; }
+    #dlModal .dl-label-row {
+      display: flex; align-items: baseline; justify-content: space-between;
+      gap: 8px; margin-top: 6px; margin-bottom: 4px;
+    }
+    #dlModal .dl-label-row .dl-form-label { margin: 0; }
+    #dlModal .auto-adv-title + .dl-label-row,
+    #dlModal .auto-adv-title + .dl-form-label { margin-top: 0; }
+    #dlModal .auto-adv-block > :last-child { margin-bottom: 0; }
     .type-check-group {
       display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px;
     }
@@ -1284,7 +1297,8 @@
     .auto-add-row input { flex: 1; min-width: 0; margin-bottom: 0; }
     /* 高级设置分组（风控冷却 / 完成通知） */
     .auto-adv-block { margin: 6px 0 8px; padding: 8px 10px; background: #161b22; border: 1px solid #30363d; border-radius: 8px; }
-    .auto-adv-title { font-size: 12px; color: #7d8590; margin-bottom: 6px; }
+    /* 分组卡片标题：与 .auto-section-title 同一视觉规格，保证三个弹窗的块标题一致 */
+    .auto-adv-title { font-size: 13px; line-height: 20px; color: #c9d1d9; font-weight: 600; margin-bottom: 6px; }
     .auto-adv-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
     .auto-adv-label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; font-size: 11px; color: #c9d1d9; }
     .auto-adv-label .adv-name { width: 64px; flex-shrink: 0; text-align: right; }
@@ -1951,69 +1965,113 @@
   </div>
 
 
-  <!-- 下载设置弹窗（画质 + 保存位置 + 命名方式） -->
+  <!-- 下载设置弹窗（画质 + 下载类型 + 下载行为 + 保存与命名） -->
+  <!-- 结构与样式与「自动化下载」「网盘同步」统一：
+       .auto-modal 骨架 + .auto-modal-head + .auto-modal-body + .auto-adv-block 分组卡片
+       + 底部 .modal-actions。不再使用内联样式写头部。 -->
   <div class="modal-overlay" id="dlModal">
-    <div class="modal">
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
-        <h3 style="margin-bottom:0;">下载设置</h3>
+    <div class="modal auto-modal">
+      <div class="auto-modal-head">
+        <h3>下载设置</h3>
         <button class="history-close" onclick="closeDlModal()" title="关闭">&times;</button>
       </div>
-      <div class="dl-modal-body">
-        <label class="dl-form-label">下载画质</label>
-        <select id="qnSelectModal" class="qn-select-modal">
-          <option value="127">最高画质</option>
-          <option value="120">4K</option>
-          <option value="80">1080P</option>
-          <option value="64">720P</option>
-          <option value="32">480P</option>
-          <option value="16">360P</option>
-        </select>
-        <label class="dl-form-label mb6">下载类型</label>
-        <div class="type-check-group" id="typeCheckGroup">
-          <!-- 由 app.js 的 renderDownloadTypeCheckboxes() 从 DYN_CATEGORIES 动态渲染，与 TAB 栏同步 -->
+      <div class="auto-modal-body">
+
+        <div class="auto-adv-block">
+          <div class="auto-adv-title">画质与类型</div>
+          <label class="dl-form-label">下载画质</label>
+          <select id="qnSelectModal" class="qn-select-modal">
+            <option value="127">最高画质</option>
+            <option value="120">4K</option>
+            <option value="116">1080P 60 帧</option>
+            <option value="112">1080P 高码率</option>
+            <option value="80">1080P</option>
+            <option value="64">720P</option>
+            <option value="32">480P</option>
+            <option value="16">360P</option>
+          </select>
+          <div class="dl-label-row">
+            <label class="dl-form-label">下载类型 <span class="auto-sub">(不勾选该类则不下载)</span></label>
+            <span class="auto-up-quick"><a onclick="setAllDlTypes(true)">全选</a><i>·</i><a onclick="setAllDlTypes(false)">全不选</a></span>
+          </div>
+          <div class="type-check-group" id="typeCheckGroup">
+            <!-- 由 app.js 的 renderDownloadTypeCheckboxes() 从 DYN_CATEGORIES 动态渲染，与 TAB 栏同步 -->
+          </div>
         </div>
-        <label class="dl-form-label">视频时长上限 <span>(分钟，超过不下载，0=不限)</span></label>
-        <input type="number" id="maxDurationInput" placeholder="0" min="0">
-        <label class="dl-form-label">下载线程数 <span>(1-8，多线程提速)</span></label>
-        <input type="number" id="threadCountInput" placeholder="3" min="1" max="8">
-        <label class="dl-form-label">同时下载任务数 <span>(1-8，并发下载的视频数，2=默认)</span></label>
-        <input type="number" id="maxConcurrentInput" placeholder="2" min="1" max="8">
-        <label class="dl-form-label">分P集数上限 <span>(单个视频最多下载多少P，0=不限，避免多P番剧爆盘)</span></label>
-        <input type="number" id="maxPagesInput" placeholder="0" min="0">
-        <label class="dl-form-label">HTTP 代理 <span>(如 http://127.0.0.1:7890)</span></label>
-        <input type="text" id="proxyInput" placeholder="留空=直连">
-        <label class="dl-form-label">下载限速 <span>(KB/s，0=不限速，限速时自动单线程)</span></label>
-        <input type="number" id="speedLimitInput" placeholder="0" min="0">
-        <label class="dl-form-label">下载保存位置</label>
-        <input type="text" id="downloadDirInput" placeholder="默认：程序目录下 downloads">
-        <label class="dl-form-label">文件夹命名方式 <span class="help-btn" onclick="toggleHelp('folderHelp')" title="查看变量说明">?</span></label>
-        <input type="text" id="folderTemplateInput" placeholder="默认：视频">
-        <div id="folderHelp" class="help-detail" style="display:none">
-          <strong>可用变量：</strong><br>
-          <code>uid</code> UID &nbsp; <code>UpName</code> UP主 &nbsp; <code>bvid</code> BV号(图文为空)<br>
-          <code>dynType</code> 类型 &nbsp; <code>dynamicId</code> 动态ID<br>
-          <code>pubdate</code> 日期 &nbsp; <code>pubtime</code> 时间 &nbsp; <code>qn</code> 画质(图文为空)<br><br>
-          <strong>语法：</strong><br>
-          <code>变量名</code> 直接替换 &nbsp; <code>(:变量 默认值)</code> 空时用默认 &nbsp; <code>/</code> 子文件夹<br><br>
-          <strong>示例：</strong><br>
-          <code>dynType</code> → 按类型分目录(投稿视频/图文/…) &nbsp; <code>pubdate/UpName-bvid</code> → 日期/UP主-BV号
+
+        <div class="auto-adv-block">
+          <div class="auto-adv-title">下载行为</div>
+          <div class="auto-adv-row">
+            <label class="auto-adv-label">
+              <span class="adv-name">下载线程</span>
+              <input type="number" id="threadCountInput" class="auto-adv-input" min="1" max="8" placeholder="3">
+              <span class="date-hint">1-8，单视频提速</span>
+            </label>
+            <label class="auto-adv-label">
+              <span class="adv-name">并发任务</span>
+              <input type="number" id="maxConcurrentInput" class="auto-adv-input" min="1" max="8" placeholder="2">
+              <span class="date-hint">1-8，同时下载的视频数</span>
+            </label>
+            <label class="auto-adv-label">
+              <span class="adv-name">下载限速</span>
+              <input type="number" id="speedLimitInput" class="auto-adv-input" min="0" placeholder="0">
+              <span class="date-hint">KB/s，0=不限速</span>
+            </label>
+            <label class="auto-adv-label">
+              <span class="adv-name">时长上限</span>
+              <input type="number" id="maxDurationInput" class="auto-adv-input" min="0" placeholder="0">
+              <span class="date-hint">分钟，超出不下载</span>
+            </label>
+            <label class="auto-adv-label">
+              <span class="adv-name">分P上限</span>
+              <input type="number" id="maxPagesInput" class="auto-adv-input" min="0" placeholder="0">
+              <span class="date-hint">集，避免多P番剧爆盘</span>
+            </label>
+          </div>
+          <label class="auto-adv-notify" style="margin-top:8px;">
+            <span class="adv-name">HTTP 代理</span>
+            <input type="text" id="proxyInput" placeholder="如 http://127.0.0.1:7890，留空=直连">
+          </label>
+          <div class="auto-adv-foot">线程数越大单视频越快；并发任务数决定同时下几个视频。时长与分P上限填 0 表示不限。限速时自动单线程。</div>
         </div>
-        <label class="dl-form-label">文件命名方式 <span class="help-btn" onclick="toggleHelp('fileHelp')" title="查看变量说明">?</span></label>
-        <input type="text" id="fileTemplateInput" placeholder="默认：avTitle">
-        <div id="fileHelp" class="help-detail" style="display:none">
-          <strong>可用变量：</strong><br>
-          <code>avTitle</code> 标题 &nbsp; <code>UpName</code> UP主 &nbsp; <code>uid</code> UID<br>
-          <code>bvid</code> BV号(图文为空) &nbsp; <code>dynType</code> 类型 &nbsp; <code>dynamicId</code> 动态ID<br>
-          <code>pubdate</code> 日期 &nbsp; <code>pubtime</code> 时间 &nbsp; <code>qn</code> 画质(图文为空)<br><br>
-          <strong>语法：</strong><br>
-          <code>变量名</code> 直接替换 &nbsp; <code>(:变量 默认值)</code> 空时用默认 &nbsp; ⚠️ 不可用 <code>/</code> 分文件夹<br><br>
-          <strong>示例：</strong><br>
-          <code>avTitle-UpName</code> → 标题-UP主 &nbsp; <code>bvid-pubdate</code> → BV号-日期 &nbsp; <code>dynamicId</code> → 动态ID
+
+        <div class="auto-adv-block">
+          <div class="auto-adv-title">保存与命名</div>
+          <label class="dl-form-label">下载保存位置</label>
+          <input type="text" id="downloadDirInput" placeholder="默认：程序目录下 downloads">
+          <div class="dl-label-row">
+            <label class="dl-form-label">文件夹结构 <span class="help-btn" onclick="toggleHelp('folderHelp')" title="查看变量说明">?</span></label>
+          </div>
+          <input type="text" id="folderTemplateInput" placeholder="默认：视频">
+          <div id="folderHelp" class="help-detail" style="display:none">
+            <strong>可用变量：</strong><br>
+            <code>uid</code> UID &nbsp; <code>UpName</code> UP主 &nbsp; <code>bvid</code> BV号(图文为空)<br>
+            <code>dynType</code> 类型 &nbsp; <code>dynamicId</code> 动态ID<br>
+            <code>pubdate</code> 日期 &nbsp; <code>pubtime</code> 时间 &nbsp; <code>qn</code> 画质(图文为空)<br><br>
+            <strong>语法：</strong><br>
+            <code>变量名</code> 直接替换 &nbsp; <code>(:变量 默认值)</code> 空时用默认 &nbsp; <code>/</code> 子文件夹<br><br>
+            <strong>示例：</strong><br>
+            <code>dynType</code> → 按类型分目录(投稿视频/图文/…) &nbsp; <code>pubdate/UpName-bvid</code> → 日期/UP主-BV号
+          </div>
+          <label class="dl-form-label">文件命名 <span class="help-btn" onclick="toggleHelp('fileHelp')" title="查看变量说明">?</span></label>
+          <input type="text" id="fileTemplateInput" placeholder="默认：avTitle">
+          <div id="fileHelp" class="help-detail" style="display:none">
+            <strong>可用变量：</strong><br>
+            <code>avTitle</code> 标题 &nbsp; <code>UpName</code> UP主 &nbsp; <code>uid</code> UID<br>
+            <code>bvid</code> BV号(图文为空) &nbsp; <code>dynType</code> 类型 &nbsp; <code>dynamicId</code> 动态ID<br>
+            <code>pubdate</code> 日期 &nbsp; <code>pubtime</code> 时间 &nbsp; <code>qn</code> 画质(图文为空)<br><br>
+            <strong>语法：</strong><br>
+            <code>变量名</code> 直接替换 &nbsp; <code>(:变量 默认值)</code> 空时用默认 &nbsp; ⚠️ 不可用 <code>/</code> 分文件夹<br><br>
+            <strong>示例：</strong><br>
+            <code>avTitle-UpName</code> → 标题-UP主 &nbsp; <code>bvid-pubdate</code> → BV号-日期 &nbsp; <code>dynamicId</code> → 动态ID
+          </div>
         </div>
+
       </div>
-      <div class="modal-actions">
+      <div class="modal-actions" style="margin-top:10px;">
+        <button class="btn-text" style="margin-right:auto;" onclick="resetDlSettings()" title="把各字段恢复为默认值（不会立即保存）">恢复默认</button>
         <button class="btn-secondary" onclick="closeDlModal()">取消</button>
-        <button class="btn-primary" onclick="saveDlSettings()">保存</button>
+        <button class="btn-primary" onclick="saveDlSettings()">保存设置</button>
       </div>
     </div>
   </div>
@@ -2270,6 +2328,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261204-4"></script>
+  <script src="/static/app.js?v=20261204-5"></script>
 </body>
 </html>
