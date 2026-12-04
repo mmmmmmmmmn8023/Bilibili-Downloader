@@ -3482,16 +3482,9 @@ async function logout() {
 }
 
 function updateUserHeader() {
-  const header = document.getElementById("userHeader");
   const logoutItem = document.getElementById("logoutItem");
   const adminBtn = document.getElementById("adminBtn");
-  if (currentUser) {
-    if (header) header.textContent = "👤 " + currentUser;
-    if (logoutItem) logoutItem.style.display = "";
-  } else {
-    if (header) header.textContent = "未登录";
-    if (logoutItem) logoutItem.style.display = "none";
-  }
+  if (logoutItem) logoutItem.style.display = currentUser ? "" : "none";
   if (adminBtn) adminBtn.style.display = (currentUser && isAdmin) ? "" : "none";
 }
 
