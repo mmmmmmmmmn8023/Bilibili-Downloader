@@ -12,9 +12,15 @@ RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 FROM python:3.13-slim AS runtime
 
 # Linux 下由 bilibili.py 自动回退到 PATH 中的 ffmpeg（明确来源为系统 apt）
+# tzdata 必需：TZ=Asia/Shanghai 命名时区依赖 /usr/share/zoneinfo，
+# slim 镜像默认没有，缺它则 time.localtime() 静默回退 UTC。
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
+    tzdata \
     && rm -rf /var/lib/apt/lists/*
+
+# 兜底：即使 compose 未注入 TZ，容器内也用北京时间
+ENV TZ=Asia/Shanghai
 
 # 把 builder 阶段装好的依赖合并进系统路径
 COPY --from=builder /install /usr/local
