@@ -1171,6 +1171,7 @@
     }
     .modal .btn-secondary {
       padding: 8px 16px;
+      line-height: 20px;
       background: #21262d;
       border: 1px solid #30363d;
       border-radius: 6px;
@@ -1180,8 +1181,10 @@
     }
     .modal .btn-primary {
       padding: 8px 16px;
+      line-height: 20px;
       background: #fb7299;
-      border: none;
+      /* 用透明边框占位，保证与 .btn-secondary 的自然高度一致（否则差 2px） */
+      border: 1px solid transparent;
       border-radius: 6px;
       color: #fff;
       cursor: pointer;
@@ -1235,7 +1238,8 @@
       background: #0d1117; border: 1px solid #21262d; border-radius: 6px;
     }
     .auto-date-row.mt8 { margin-top: 8px; }
-    .auto-date-row label { font-size: 11px; color: #c9d1d9; white-space: nowrap; }
+    /* 排除复选框标签，避免压掉 .auto-check-label 的字号 */
+    .auto-date-row label:not(.auto-check-label) { font-size: 11px; color: #c9d1d9; white-space: nowrap; }
     .auto-date-row input[type="date"] {
       background: #161b22; color: #e6edf3;
       border: 1px solid #30363d; border-radius: 4px;
@@ -1246,7 +1250,15 @@
     .auto-date-row input[type="date"] + .date-hint { margin-left: 5px; }
     .auto-date-row input[type="date"]:focus { border-color: #fb7299; }
     .auto-date-row .date-hint { font-size: 10px; color: #484f58; margin-left: auto; white-space: nowrap; }
-    .auto-section-title { font-size: 13px; color: #c9d1d9; font-weight: 600; }
+    /* 行内紧凑下拉：自动化下载的「定时检查」与网盘同步的「同名文件」共用 */
+    .auto-date-row select, .sync-inline select {
+      width: auto; margin-bottom: 0; padding: 2px 6px;
+      background: #161b22; color: #e6edf3;
+      border: 1px solid #30363d; border-radius: 4px;
+      font-size: 12px; outline: none; cursor: pointer;
+    }
+    .auto-date-row select:focus, .sync-inline select:focus { border-color: #fb7299; }
+    .auto-section-title { font-size: 13px; line-height: 20px; color: #c9d1d9; font-weight: 600; }
     .auto-run-pill {
       display: inline-flex; align-items: center; gap: 4px;
       font-size: 11px; color: #7d8590; vertical-align: middle;
@@ -1277,14 +1289,19 @@
     .auto-adv-label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; font-size: 11px; color: #c9d1d9; }
     .auto-adv-label .adv-name { width: 64px; flex-shrink: 0; text-align: right; }
     .auto-adv-label .date-hint { font-size: 10px; color: #484f58; }
-    .auto-adv-input { width: 60px; padding: 2px 6px; background: #0d1117; color: #e6edf3; border: 1px solid #30363d; border-radius: 4px; font-size: 12px; outline: none; margin-bottom: 0; }
+    /* 需压过 .modal input (0,1,1) 的全宽样式，故用 .modal .auto-adv-input (0,2,0)；
+       网盘同步弹窗的「等待稳定 / 扫描间隔」也复用这个类，保证两处一致。 */
+    .modal .auto-adv-input { width: 64px; padding: 2px 6px; margin-bottom: 0; background: #161b22; color: #e6edf3; border: 1px solid #30363d; border-radius: 4px; font-size: 12px; outline: none; }
+    .modal .auto-adv-input:focus { border-color: #fb7299; }
     .auto-adv-notify { display: flex; flex: 1 1 280px; align-items: center; gap: 5px; white-space: nowrap; font-size: 11px; color: #c9d1d9; }
     .auto-adv-notify input { flex: 1; min-width: 180px; box-sizing: border-box; padding: 5px 8px; background: #0d1117; border: 1px solid #30363d; border-radius: 4px; color: #e6edf3; font-size: 12px; outline: none; margin-bottom: 0; }
-    .auto-adv-save { margin-left: auto; padding: 6px 14px; }
+    .auto-adv-save { margin-left: auto; }
     .auto-adv-foot { font-size: 11px; color: #6e7681; margin-top: 4px; }
-    .auto-check-label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
-    .auto-check-label input[type="checkbox"] { margin: 0; width: 16px; height: 16px; cursor: pointer; }
-    #autoIntervalSel { margin-left: 8px; width: 110px; margin-bottom: 0; }
+    .auto-check-label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+      font-size: 13px; line-height: 20px; color: #c9d1d9; }
+    .auto-check-label span { line-height: 1.5; }
+    .auto-check-label input[type="checkbox"] { margin: 0; width: 15px; height: 15px; accent-color: #fb7299; cursor: pointer; }
+    #autoIntervalSel:disabled { opacity: .5; cursor: not-allowed; }
     #autoStatusBar { color: #fb7299; margin-left: 6px; }
     /* 导航栏自动化运行指示胶囊 */
     #autoFloat { display: none; align-items: center; gap: 8px; background: #21262d; border: 1px solid #30363d; border-radius: 16px; padding: 0 12px; font-size: 13px; color: #e6edf3; cursor: pointer; white-space: nowrap; height: 34px; flex-shrink: 0; }
@@ -2002,100 +2019,110 @@
   </div>
 
   <!-- 网盘同步弹窗（百度网盘，bypy 上传） -->
+  <!-- 样式全部复用「下载设置」「自动化下载」的既有类（.dl-form-label / .auto-* / .btn-*），
+       仅保留少量 sync-* 类处理网盘独有的状态胶囊与授权折叠。 -->
   <style>
-    .sync-line { font-size: 12px; color: #c9d1d9; line-height: 1.6; word-break: break-all; }
+    .sync-modal { width: 560px; }
+    .sync-status { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 12px; }
+    .sync-pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      font-size: 11px; color: #7d8590;
+      background: #0d1117; border: 1px solid #30363d;
+      border-radius: 8px; padding: 1px 7px;
+    }
+    .sync-pill.ok { color: #3fb950; border-color: #3fb95055; }
+    .sync-pill.bad { color: #f85149; border-color: #f8514955; }
+    .sync-block { margin: 6px 0 8px; padding: 8px 10px; background: #161b22; border: 1px solid #30363d; border-radius: 8px; }
+    .sync-block-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+    .sync-auth-form { display: flex; gap: 6px; align-items: center; }
+    .sync-auth-form input { flex: 1; min-width: 0; margin-bottom: 0; }
+    .sync-auth.done .sync-auth-form { display: none; }
+    .sync-auth.done .sync-auth-done { display: inline-flex; }
+    .sync-auth-done { display: none; align-items: center; gap: 8px; font-size: 13px; color: #3fb950; }
+    /* 与 .auto-date-row 完全同规格（宽度/间距/内边距/配色一致） */
+    .sync-inline {
+      display: flex; align-items: center; gap: 5px;
+      width: 100%; max-width: 310px; flex-wrap: wrap;
+      margin-bottom: 8px; min-height: 36px; padding: 6px 10px;
+      background: #0d1117; border: 1px solid #21262d; border-radius: 6px;
+    }
+    .sync-inline label { font-size: 11px; color: #c9d1d9; white-space: nowrap; }
+    .sync-inline .auto-adv-input { flex: none; }
+    .sync-line { font-size: 12px; line-height: 1.5; font-family: monospace; white-space: pre-wrap; color: #9da7b3; word-break: break-all; }
     .sync-line.sync-ok { color: #3fb950; }
     .sync-line.sync-bad { color: #f85149; }
-    .sync-status { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 10px 12px; margin-bottom: 8px; border: 1px solid #30363d; border-radius: 8px; background: #0d1117; }
-    .sync-pill { padding: 3px 10px; border-radius: 20px; font-size: 12px; background: #21262d; color: #c9d1d9; }
-    .sync-pill.ok { background: #23863633; color: #3fb950; }
-    .sync-pill.bad { background: #da363333; color: #f85149; }
-    .sync-modal { width: 540px; }
-    .sync-section { border: 1px solid #30363d; border-radius: 8px; padding: 10px 12px; margin: 8px 0; background: #0d1117; }
-    .sync-section-title { font-size: 13px; font-weight: 600; color: #58a6ff; margin-bottom: 8px; display: flex; align-items: center; gap: 7px; }
-    .sync-section-title .idx { display: inline-flex; width: 18px; height: 18px; align-items: center; justify-content: center; border-radius: 50%; background: #1f6feb33; color: #58a6ff; font-size: 11px; flex: none; }
-    .sync-choice { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: #c9d1d9; cursor: pointer; }
-    .sync-choice input { width: auto; margin: 2px 0 0; flex: none; }
-    .sync-choice small { display: block; color: #8b949e; margin-top: 3px; font-size: 12px; }
-    .sync-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #c9d1d9; }
-    .sync-row input[type=checkbox] { width: auto; margin: 0; }
-    .sync-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; }
-    .sync-grid .dl-form-label { margin-bottom: 3px; }
-    .sync-grid input, .sync-grid select { margin-bottom: 0; }
-    .sync-auth-form { display: flex; gap: 8px; align-items: center; }
-    .sync-auth-form input { flex: 1; margin-bottom: 0; }
-    .sync-auth.done .sync-auth-form { display: none; }
-    .sync-auth.done .sync-auth-done { display: flex; }
-    .sync-auth-done { display: none; align-items: center; gap: 10px; font-size: 13px; color: #3fb950; }
-    .sync-recent { max-height: 120px; overflow: auto; border-top: 1px solid #21262d; margin-top: 8px; padding-top: 8px; }
-    .sync-link-btn { background: none; border: none; color: #8b949e; cursor: pointer; font-size: 12px; padding: 4px; }
-    .sync-link-btn:hover { color: #58a6ff; }
   </style>
   <div class="modal-overlay" id="syncModal">
     <div class="modal sync-modal">
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
-        <h3 style="margin-bottom:0;">网盘同步</h3>
+      <div class="auto-modal-head">
+        <h3>网盘同步</h3>
         <button class="history-close" onclick="closeSyncModal()" title="关闭">&times;</button>
       </div>
-      <div class="dl-modal-body">
+      <div class="auto-modal-body">
         <div class="sync-status" id="syncStatusBox"><span class="sync-pill">正在读取状态…</span></div>
 
-        <div class="sync-section sync-auth" id="syncAuthSection">
-          <div class="sync-section-title"><span class="idx">1</span>连接百度网盘</div>
-          <div class="sync-auth-done" id="syncAuthDone"><span>✓ 已连接百度网盘</span><button class="sync-link-btn" onclick="syncAuthChange()">更换账号</button></div>
+        <div class="sync-block sync-auth" id="syncAuthSection">
+          <div class="sync-block-head">
+            <span class="auto-section-title">百度网盘授权</span>
+            <span class="sync-auth-done" id="syncAuthDone">
+              <span>✓ 已连接</span>
+              <button class="btn-text" onclick="syncAuthChange()">更换账号</button>
+            </span>
+          </div>
           <div class="sync-auth-form">
             <button class="btn-secondary" onclick="syncAuthStart()">打开授权页</button>
             <input type="text" id="syncAuthCode" placeholder="粘贴授权码">
             <button class="btn-primary" onclick="syncAuthSubmit()">提交</button>
           </div>
-          <div class="sync-line" style="color:#8b949e;margin-top:8px;">点「打开授权页」登录百度账号，复制授权码粘贴后提交。仅换机器或重装后才需重新授权。</div>
+          <div class="auto-adv-foot">点「打开授权页」登录百度账号，复制授权码粘贴后提交。仅换机器或重装后才需重新授权。</div>
         </div>
 
-        <div class="sync-section">
-          <div class="sync-section-title"><span class="idx">2</span>同步规则</div>
-          <label class="sync-row" style="margin-bottom:10px;">
+        <div class="sync-block">
+          <div class="sync-block-head">
+            <span class="auto-section-title">同步规则</span>
+          </div>
+          <label class="auto-check-label">
             <input type="checkbox" id="syncEnabled">
             <span>启用自动同步（下载完成后自动上传新文件）</span>
           </label>
-          <div class="sync-grid">
-            <div>
-              <label class="dl-form-label">网盘目录 <span>(相对应用根)</span></label>
-              <input type="text" id="syncRemoteDir" placeholder="bilibili">
-              <div class="sync-line" style="color:#8b949e;font-size:11px;">实际位置：/apps/bypy/<b id="syncRemoteHint">bilibili</b></div>
-            </div>
-            <div>
-              <label class="dl-form-label">同名文件</label>
-              <select id="syncOnDup">
-                <option value="overwrite">覆盖（推荐）</option>
-                <option value="skip">跳过（保留云端旧版本）</option>
-              </select>
-            </div>
-            <div>
-              <label class="dl-form-label">等待稳定 <span>(秒)</span></label>
-              <input type="number" id="syncSettle" min="10" placeholder="300">
-            </div>
-            <div>
-              <label class="dl-form-label">扫描间隔 <span>(秒)</span></label>
-              <input type="number" id="syncInterval" min="15" placeholder="60">
-            </div>
+          <label class="dl-form-label">网盘目录 <span>(相对应用根，实际 /apps/bypy/<b id="syncRemoteHint">bilibili</b>)</span></label>
+          <input type="text" id="syncRemoteDir" placeholder="bilibili">
+          <div class="sync-inline">
+            <label>同名文件</label>
+            <select id="syncOnDup">
+              <option value="overwrite">覆盖（推荐）</option>
+              <option value="skip">跳过（保留云端旧版本）</option>
+            </select>
           </div>
+          <div class="sync-inline">
+            <label>等待稳定</label>
+            <input type="number" id="syncSettle" class="auto-adv-input" min="10" placeholder="300">
+            <label>秒</label>
+            <label style="margin-left:12px;">扫描间隔</label>
+            <input type="number" id="syncInterval" class="auto-adv-input" min="15" placeholder="60">
+            <label>秒</label>
+          </div>
+          <div class="auto-adv-foot">同名文件：云端已存在时覆盖还是跳过。<br>等待稳定：文件最后修改后至少等这么久才上传，避免传半成品。<br>扫描间隔：自动检查新文件的周期。</div>
         </div>
 
-        <div class="sync-section">
-          <div class="sync-section-title"><span class="idx">3</span>上传后清理服务器文件</div>
-          <label class="sync-choice">
+        <div class="sync-block">
+          <div class="sync-block-head">
+            <span class="auto-section-title">上传后清理服务器文件</span>
+          </div>
+          <label class="auto-check-label">
             <input type="checkbox" id="syncDeleteLocal">
-            <span>上传成功后删除本地文件，并清空留下的空文件夹
-              <small>只删下载子目录；downloads 根目录和有其他文件的目录不动。默认关闭。</small>
-            </span>
+            <span>上传成功后删除本地文件，并清空留下的空文件夹</span>
           </label>
+          <div class="auto-adv-foot" style="margin-top:0;">只删下载子目录；downloads 根目录和有其他文件的目录不动。默认关闭。</div>
         </div>
 
-        <div class="sync-section-title" style="margin-top:12px;">最近记录</div>
-        <div class="sync-recent" id="syncRecent"></div>
+        <div class="auto-log-head" style="margin-top:12px;">
+          <span class="auto-section-title">最近同步</span>
+        </div>
+        <div class="auto-log sync-recent" id="syncRecent"></div>
       </div>
-      <div class="modal-actions">
-        <button class="sync-link-btn" onclick="syncResetFailed()" title="重试所有失败的记录">重置失败</button>
+      <div class="modal-actions" style="margin-top:10px;">
+        <button class="btn-text" style="margin-right:auto;" onclick="syncResetFailed()" title="重试所有失败的记录">重置失败</button>
         <button class="btn-secondary" onclick="syncScanNow()">立即扫描</button>
         <button class="btn-primary" onclick="saveSyncConfig()">保存设置</button>
       </div>
@@ -2243,6 +2270,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261204-3"></script>
+  <script src="/static/app.js?v=20261204-4"></script>
 </body>
 </html>
