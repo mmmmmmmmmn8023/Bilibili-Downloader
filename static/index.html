@@ -2050,25 +2050,30 @@
           <input type="text" id="folderTemplateInput" placeholder="默认：视频">
           <div id="folderHelp" class="help-detail" style="display:none">
             <strong>可用变量：</strong><br>
-            <code>uid</code> UID &nbsp; <code>UpName</code> UP主 &nbsp; <code>bvid</code> BV号(图文为空)<br>
-            <code>dynType</code> 类型 &nbsp; <code>dynamicId</code> 动态ID<br>
-            <code>pubdate</code> 日期 &nbsp; <code>pubtime</code> 时间 &nbsp; <code>qn</code> 画质(图文为空)<br><br>
+            <code>uid</code> UP主UID &nbsp; <code>UpName</code> UP主昵称 &nbsp; <code>bvid</code> BV号(图文为空)<br>
+            <code>dynType</code> 类型(普通视频/动态视频/投稿视频/图文/文字)<br>
+            <code>dynamicId</code> 动态ID<br>
+            <code>pubdate</code> 发布日期(2026-12-04) &nbsp; <code>pubtime</code> 发布时间(10-30-00)<br>
+            <code>qn</code> 画质代码(如80=1080P，图文为空)<br><br>
             <strong>语法：</strong><br>
-            <code>变量名</code> 直接替换 &nbsp; <code>(:变量 默认值)</code> 空时用默认 &nbsp; <code>/</code> 子文件夹<br><br>
+            <code>变量名</code> 直接替换 &nbsp; <code>(:变量 默认值)</code> 空值用默认，默认值可含 <code>/</code> 建子文件夹 &nbsp; <code>/</code> 或 <code>\</code> 子文件夹分隔符<br><br>
             <strong>示例：</strong><br>
-            <code>dynType</code> → 按类型分目录(投稿视频/图文/…) &nbsp; <code>pubdate/UpName-bvid</code> → 日期/UP主-BV号
+            <code>dynType</code> → 按类型分目录 &nbsp; <code>pubdate/UpName-bvid</code> → 日期/UP主-BV号 &nbsp; <code>(:qn 其他)</code> → 画质为空时兜底<br>
+            <strong>提示：</strong>标题里的 emoji 和 <code>:*?"&lt;&gt;|</code> 等非法字符会自动替换，无需手动清理
           </div>
           <label class="dl-form-label">文件命名 <span class="help-btn" onclick="toggleHelp('fileHelp')" title="查看变量说明">?</span></label>
           <input type="text" id="fileTemplateInput" placeholder="默认：avTitle">
           <div id="fileHelp" class="help-detail" style="display:none">
             <strong>可用变量：</strong><br>
-            <code>avTitle</code> 标题 &nbsp; <code>UpName</code> UP主 &nbsp; <code>uid</code> UID<br>
+            <code>avTitle</code> 标题 &nbsp; <code>UpName</code> UP主昵称 &nbsp; <code>uid</code> UP主UID<br>
             <code>bvid</code> BV号(图文为空) &nbsp; <code>dynType</code> 类型 &nbsp; <code>dynamicId</code> 动态ID<br>
-            <code>pubdate</code> 日期 &nbsp; <code>pubtime</code> 时间 &nbsp; <code>qn</code> 画质(图文为空)<br><br>
+            <code>pubdate</code> 发布日期(2026-12-04) &nbsp; <code>pubtime</code> 发布时间(10-30-00)<br>
+            <code>qn</code> 画质代码(如80=1080P，图文为空)<br><br>
             <strong>语法：</strong><br>
-            <code>变量名</code> 直接替换 &nbsp; <code>(:变量 默认值)</code> 空时用默认 &nbsp; ⚠️ 不可用 <code>/</code> 分文件夹<br><br>
+            <code>变量名</code> 直接替换 &nbsp; <code>(:变量 默认值)</code> 空值用默认 &nbsp; ⚠️ 文件名不可用 <code>/</code> 或 <code>\</code> 分文件夹<br><br>
             <strong>示例：</strong><br>
-            <code>avTitle-UpName</code> → 标题-UP主 &nbsp; <code>bvid-pubdate</code> → BV号-日期 &nbsp; <code>dynamicId</code> → 动态ID
+            <code>avTitle-UpName</code> → 标题-UP主 &nbsp; <code>bvid-pubdate</code> → BV号-日期 &nbsp; <code>dynamicId</code> → 动态ID<br>
+            <strong>提示：</strong>非法字符与 emoji 会自动替换；拼错的变量名会原样留在文件名里
           </div>
         </div>
 
@@ -2333,6 +2338,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261204-7"></script>
+  <script src="/static/app.js?v=20261204-8"></script>
 </body>
 </html>
