@@ -807,7 +807,7 @@ function renderDownloadTypeCheckboxes(selectedTypes) {
   const group = document.getElementById("typeCheckGroup");
   if (!group) return;
   const cats = getDownloadTypeCategories();
-  const sel = new Set(selectedTypes || []); // 未传则默认不勾选
+  const sel = new Set((selectedTypes && selectedTypes.length) ? selectedTypes : getDownloadTypeCategories()); // 未传/空 → 默认全选
   group.innerHTML = cats.map((c) =>
     `<label class="type-check-item"><input type="checkbox" value="${c}" ${sel.has(c) ? "checked" : ""}> ${c}</label>`
   ).join("");
@@ -1151,8 +1151,8 @@ async function loadVideoPage(page) {
 // ==================== 下载 ====================
 
 function checkDownloadType(label, isCharge, silent) {
-  // 下载类型过滤：首次未设置则全部拦截，需在下载设置中勾选后生效
-  const types = (localStorage.getItem("bili_dl_types") || "").split(",").filter(Boolean);
+  // 下载类型过滤：权威来自服务端配置（dlPrefs），localStorage 只作离线兜底
+  const types = _dlTypes();
   if (isCharge && !types.includes("充电专属")) {
     if (!silent) alert("充电专属已被禁止下载（可在下载设置里修改）");
     return false;
@@ -2101,10 +2101,37 @@ document.addEventListener("click", function (e) {
 
 // ==================== 下载画质（清晰度）选择 ====================
 const QN_OPTIONS = [127, 120, 116, 112, 80, 64, 32, 16];
-// 读取已保存的画质偏好（默认 1080P）
+// 下载偏好唯一权威：服务端 /api/config。dlPrefs 由 syncDownloadPrefs() 初始化，
+// localStorage 仅作离线兜底，避免「换浏览器/清缓存后全禁下载」。
+let dlPrefs = null;
+function _dlTypes() {
+  if (dlPrefs && Array.isArray(dlPrefs.types)) return dlPrefs.types;
+  let raw = null;
+  try { raw = localStorage.getItem("bili_dl_types"); } catch (e) {}
+  if (raw == null) return getDownloadTypeCategories(); // 首次无配置 → 全部允许
+  return raw.split(",").filter(Boolean);
+}
 function getVideoQn() {
+  if (dlPrefs && dlPrefs.qn) return dlPrefs.qn;
   const v = parseInt(localStorage.getItem("bili_qn") || "80", 10);
   return QN_OPTIONS.includes(v) ? v : 80;
+}
+async function syncDownloadPrefs(cfg) {
+  if (!cfg) {
+    try {
+      const resp = await fetch("/api/config");
+      if (resp.ok) cfg = await resp.json();
+    } catch (e) {}
+  }
+  if (!cfg) return;
+  const types = Array.isArray(cfg.download_types) ? cfg.download_types : getDownloadTypeCategories();
+  const qnNum = Number(cfg.qn);
+  const qn = QN_OPTIONS.includes(qnNum) ? qnNum : 80;
+  dlPrefs = { types, qn };
+  try {
+    localStorage.setItem("bili_dl_types", types.join(","));
+    localStorage.setItem("bili_qn", String(qn));
+  } catch (e) {}
 }
 
 function toggleHelp(id) {
@@ -2145,7 +2172,7 @@ function openDlModal() {
     const mp = document.getElementById("maxPagesInput");
     if (mp) mp.value = cfg.max_pages && String(cfg.max_pages) !== "0" ? cfg.max_pages : "0";
     // 下载类型复选框由 DYN_CATEGORIES 动态渲染（与 TAB 栏同步）；选中状态取自服务端配置，未配置则全选
-    const dlTypes = cfg.download_types || [];
+    const dlTypes = Array.isArray(cfg.download_types) ? cfg.download_types : getDownloadTypeCategories();
     renderDownloadTypeCheckboxes(dlTypes);
   }).catch(() => {});
   document.getElementById("dlModal").classList.add("show");
@@ -2155,7 +2182,6 @@ function closeDlModal() {
 }
 async function saveDlSettings() {
   const qnSel = document.getElementById("qnSelectModal");
-  if (qnSel) localStorage.setItem("bili_qn", qnSel.value);
   const inp = document.getElementById("downloadDirInput");
   const ft = document.getElementById("folderTemplateInput");
   const fl = document.getElementById("fileTemplateInput");
@@ -2177,12 +2203,15 @@ async function saveDlSettings() {
   const sl = document.getElementById("speedLimitInput");
   if (sl) payload.speed_limit = Math.max(0, parseInt(sl.value, 10) || 0);
   // 画质 qn 写入全局 config，使"下载设置"成为唯一权威来源（手动/自动下载都读 config.qn）
-  if (qnSel) payload.qn = getVideoQn();
+  const qnNum = qnSel ? parseInt(qnSel.value, 10) : 80;
+  payload.qn = QN_OPTIONS.includes(qnNum) ? qnNum : 80;
+  let savedTypes = null;
   if (ac) {
     const types = [];
     ac.querySelectorAll("input[type=checkbox]:checked").forEach(cb => types.push(cb.value));
+    if (types.length === 0 && !confirm("一个下载类型都没勾选，保存后手动和自动下载都会被禁止。确定要全部禁用吗？")) return;
     payload.download_types = types;
-      localStorage.setItem("bili_dl_types", types.join(","));
+    savedTypes = types;
   }
   try {
     const resp = await fetch("/api/config", {
@@ -2192,6 +2221,12 @@ async function saveDlSettings() {
     });
     const d = await resp.json();
     if (!d.ok) { alert("保存失败"); return; }
+    // 服务端保存成功后再更新本地权威；失败时本地从未改动，自然无需回滚
+    dlPrefs = { types: savedTypes || getDownloadTypeCategories(), qn: payload.qn };
+    try {
+      localStorage.setItem("bili_qn", String(payload.qn));
+      if (savedTypes) localStorage.setItem("bili_dl_types", savedTypes.join(","));
+    } catch (e) {}
     closeDlModal();
   } catch (e) {
     alert("保存失败: " + e.message);
@@ -3448,7 +3483,7 @@ async function boot() {
   try {
     const resp = await fetch("/api/me");
     const d = await resp.json();
-    if (!d.needs_token) { initApp(); return; }
+    if (!d.needs_token) { await syncDownloadPrefs(); initApp(); return; }
   } catch (e) {
     // 非回环且未输入口令时 /api/me 返回 401；进入口令流程
   }
@@ -3466,6 +3501,7 @@ async function submitToken() {
     const resp = await fetch("/api/config");
     if (resp.ok) {
       document.getElementById("loginOverlay").classList.remove("show");
+      await syncDownloadPrefs();
       initApp();
       return;
     }

@@ -224,6 +224,8 @@ _file_lock = threading.RLock()  # 可重入锁，允许 add_to_history 在读-�
 
 # 默认画质：1080P
 _DEFAULT_QN = 80
+# 默认下载类型：与前端 app.js 的 DYN_CATEGORIES 保持一致（含充电专属/未知）
+DEFAULT_DOWNLOAD_TYPES = ("投稿视频", "动态视频", "充电专属", "图文", "文字", "转发", "联合投稿", "未知")
 
 # ========================================================
 # 下载调度（并发队列）
@@ -860,7 +862,7 @@ def _auto_download_up(api, uid, uname, seen=None):
     _user = DEFAULT_USER
     try:
         cfg = load_config()
-        types = cfg.get("download_types") if "download_types" in cfg else ["投稿视频", "动态视频", "图文", "文字", "转发", "联合投稿"]
+        types = cfg.get("download_types") if "download_types" in cfg else list(DEFAULT_DOWNLOAD_TYPES)
         cookie = cfg.get("sessdata", "")
         # 风控冷却：连续失败达到阈值则该 UP 冷却 N 分钟，本次跳过（避免被风控时全量狂打）
         cooldown_min = int(cfg.get("auto_cooldown_minutes", 30) or 0)
@@ -1871,6 +1873,9 @@ class Handler(BaseHTTPRequestHandler):
             file_tpl = cfg.get("file_template") or None
             max_dur = int(cfg.get("max_duration", 0) or 0)
             num_threads = max(1, min(8, int(cfg.get("download_threads", 3) or 3)))
+            # 分P上限与画质一样以服务端配置为准：手动下载的 params 不带 max_pages，
+            # 若只看 params 会让用户在设置里填的上限对手动下载完全无效。
+            max_pages = max(0, int(cfg.get("max_pages", 0) or 0))
             # 缓存中转：默认开启（固定行为，不暴露配置）；cache_root 用系统临时目录
             use_cache = True
             cache_root = None
@@ -1911,7 +1916,7 @@ class Handler(BaseHTTPRequestHandler):
                                        folder_template=folder_tpl, file_template=file_tpl,
                                        max_duration=max_dur, num_threads=num_threads,
                                        target_page=page, use_stage=use_cache, cache_root=cache_root,
-                                       max_pages=params.get("max_pages", 0) or 0)
+                                       max_pages=max_pages)
                 else:
                     # 统一结构：账号/B站昵称/UP主名；多用户、同名 UP 主都不互相覆盖
                     base_dir = os.path.join(_acct_dir, sanitize_filename(params.get("username", "未知UP主")))
@@ -1922,7 +1927,7 @@ class Handler(BaseHTTPRequestHandler):
                                        max_duration=max_dur, num_threads=num_threads,
                                        target_page=page, extra_vars=extra,
                                        use_stage=use_cache, cache_root=cache_root,
-                                       max_pages=params.get("max_pages", 0) or 0)
+                                       max_pages=max_pages)
                 # 历史：整视频记 bvid；单集记 bvid#P{n}（互不影响，单集不会阻止整视频再下）
                 hist_id = f"{bvid}#P{page}" if page else bvid
                 db.add_to_history(data_dyid="0", bvid=hist_id, title=params.get("title", ""),
@@ -1942,7 +1947,7 @@ class Handler(BaseHTTPRequestHandler):
                                        extra_vars={"dynType": dyn_folder_type_from_dynamic(dynamic), "dynamicId": str(dynamic.get("id", ""))},
                                        target_page=page,
                                        use_stage=use_cache, cache_root=cache_root,
-                                       max_pages=params.get("max_pages", 0) or 0)
+                                       max_pages=max_pages)
                     # 动态历史：整视频按 dynamic id；单集按 id#P{n}
                     dyn_hist_id = f"{dynamic.get('id')}#P{page}" if page else dynamic.get("id")
                     vid_hist_id = f"{dynamic['bvid']}#P{page}" if page else dynamic["bvid"]
@@ -2203,7 +2208,7 @@ class Handler(BaseHTTPRequestHandler):
         _cfg = load_config()
         uids_data = _sanitize_auto_uids(data.get("uids") or _cfg.get("auto_uids") or [])
         cookie = _cfg.get("sessdata", "")
-        types = _cfg.get("download_types") if "download_types" in _cfg else ["投稿视频", "动态视频", "图文", "文字", "转发", "联合投稿"]
+        types = _cfg.get("download_types") if "download_types" in _cfg else list(DEFAULT_DOWNLOAD_TYPES)
         api = BilibiliAPI(cookie, proxy=_cfg.get("proxy", "")) if cookie else BilibiliAPI(proxy=_cfg.get("proxy", ""))
         result = {}
         for u in uids_data:
