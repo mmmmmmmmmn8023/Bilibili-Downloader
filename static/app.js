@@ -494,8 +494,9 @@ async function toggleMonitorCurrentUp() {
     autoUpList.splice(idx, 1);
     showToast("已取消监控");
   } else {
-    const name = (currentData && currentData.user && currentData.user.name) || ("UID:" + uid);
-    autoUpList.push({ uid, name, enabled: true });
+    const usr = (currentData && currentData.user) || {};
+    const name = usr.name || ("UID:" + uid);
+    autoUpList.push({ uid, name, face: usr.face || "", enabled: true });
     showToast("已加入自动化下载监控");
   }
   await persistAutoUids();
@@ -2438,6 +2439,7 @@ async function loadAutoData() {
   }
   renderAutoList();
   syncMonitorBtn();
+  refillAutoFaces();
 }
 async function addAutoUpManually() {
   const inp = document.getElementById("autoUidInput");
@@ -2451,12 +2453,14 @@ async function addAutoUpManually() {
   inp.value = "";
   inp.placeholder = "正在获取UP主名...";
   let name = "";
+  let face = "";
   try {
     const resp = await fetch(`/api/search?query=${encodeURIComponent(uid)}`);
     const d = await resp.json();
     name = (d.user && d.user.name) || "";
+    face = (d.user && d.user.face) || "";
   } catch (e) { /* 忽略 */ }
-  autoUpList.push({ uid, name: name || "UID:" + uid, enabled: true });
+  autoUpList.push({ uid, name: name || "UID:" + uid, face: face || "", enabled: true });
   inp.placeholder = "输入UID或主页链接手动添加";
   // 即时持久化
   await persistAutoUids();
@@ -2554,6 +2558,36 @@ function exportAutoLog() {
   a.click();
   document.body.removeChild(a);
 }
+// 监控UP主头像兜底：老数据没有 face 字段时用免登录的 /api/up_card 补，
+// 与常用UP主列表同一接口；每轮最多 6 个，失败冷却 24 小时。
+let _autoFaceRetryAt = {};
+async function refillAutoFaces() {
+  const now = Date.now();
+  const missing = autoUpList.filter((u) => {
+    if (u.face) return false;
+    return now >= (_autoFaceRetryAt[u.uid] || 0);
+  }).slice(0, 6);
+  if (!missing.length) return;
+  let changed = false;
+  for (const u of missing) {
+    try {
+      const resp = await fetch("/api/up_card?mid=" + encodeURIComponent(u.uid));
+      if (!resp.ok) { _autoFaceRetryAt[u.uid] = Date.now() + 24 * 3600 * 1000; continue; }
+      const d = await resp.json();
+      if (d.ok && d.face && /^https?:\/\//i.test(d.face)) {
+        u.face = d.face;
+        if (!u.name && d.name) u.name = d.name;
+        changed = true;
+      } else {
+        _autoFaceRetryAt[u.uid] = Date.now() + 24 * 3600 * 1000;
+      }
+    } catch (e) {
+      _autoFaceRetryAt[u.uid] = Date.now() + 24 * 3600 * 1000;
+    }
+  }
+  if (changed) { renderAutoList(); persistAutoUids(); }
+}
+
 function renderAutoList() {
   const el = document.getElementById("autoUpList");
   const bar = document.getElementById("autoStatusBar");
@@ -2571,10 +2605,15 @@ function renderAutoList() {
     if (st.has_new && enabled) newTotal += st.count;
     const badge = st.has_new && enabled ? `<span class="fav-up-badge new">${st.count}</span>` : "";
     const checkIcon = enabled
-      ? `<span style="width:15px;height:15px;border-radius:50%;background:#fb7299;flex-shrink:0;"></span>`
-      : `<span style="width:15px;height:15px;border-radius:50%;border:1.5px solid #30363d;flex-shrink:0;"></span>`;
+      ? `<span style="width:12px;height:12px;border-radius:50%;background:#fb7299;flex-shrink:0;"></span>`
+      : `<span style="width:12px;height:12px;border-radius:50%;border:1.5px solid #30363d;flex-shrink:0;"></span>`;
+    const init = escapeHtml((u.name || "?").slice(0, 1));
+    const avatar = u.face
+      ? `<img class="au-avatar" src="${escapeAttr(u.face)}" onerror="var p=this.nextElementSibling;if(p){this.style.display='none';p.style.display='flex';}else{this.style.visibility='hidden';}"><span class="au-avatar" style="display:none;align-items:center;justify-content:center;background:#fb7299;color:#fff;font-size:11px;">${init}</span>`
+      : `<span class="au-avatar" style="display:flex;align-items:center;justify-content:center;background:#fb7299;color:#fff;font-size:11px;">${init}</span>`;
     return `<div class="auto-up-item${enabled ? " checked" : ""}" onclick="toggleAutoUp('${escapeAttr(uid)}')" title="${escapeAttr('UID:' + uid)}">
       ${checkIcon}
+      ${avatar}
       <span>${escapeHtml(u.name || "UID:" + u.uid)}</span>
       ${badge}
       <button class="au-remove" onclick="event.stopPropagation(); removeAutoUp('${escapeAttr(uid)}')" title="移出列表">&times;</button>
