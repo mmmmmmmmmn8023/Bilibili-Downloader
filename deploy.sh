@@ -116,6 +116,17 @@ if ! docker compose -f docker-compose.prod.yml up -d --build; then
   exit 1
 fi
 
+# ---- 时区兜底 ----
+# 只改 compose 的 environment 不一定触发容器重建（compose 判定 Running 时配置不生效）。
+# 这里按运行中容器的实际 env 判断，缺失才强制重建一次：幂等，不会每次部署都重启。
+if ! docker inspect -f '{{json .Config.Env}}' bilibili-downloader 2>/dev/null | grep -q 'TZ=Asia/Shanghai'; then
+  echo "==> 容器缺少 TZ=Asia/Shanghai，强制重建以应用北京时间"
+  docker compose -f docker-compose.prod.yml up -d --force-recreate --no-build
+else
+  echo "==> 容器时区配置已生效（TZ=Asia/Shanghai）"
+fi
+echo "==> 容器内当前时间：$(docker exec bilibili-downloader date '+%Y-%m-%d %H:%M:%S %Z%z' 2>/dev/null || echo '无法读取')"
+
 # ---- 部署后健康检查 ----
 echo ""
 echo "==> 等待 app 服务就绪（最多 $((HEALTH_RETRIES * HEALTH_INTERVAL)) 秒）..."
