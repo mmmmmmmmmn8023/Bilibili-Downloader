@@ -1031,7 +1031,21 @@ def _auto_submit(kind, params, retry_on_full=True):
             headers["X-Access-Token"] = ACCESS_TOKEN
         req = urllib.request.Request(url, data=data, headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=15) as resp:
-            return resp.status == 200
+            raw = resp.read().decode("utf-8", "replace")
+            try:
+                payload = json.loads(raw) if raw else {}
+            except Exception:
+                payload = {}
+            if payload.get("error"):
+                auto_log(f"自动提交被拒绝({kind}): {payload['error']}", "error")
+                return False
+            if payload.get("already_downloaded"):
+                # 已存在（多因历史归错 default）——不是失败，但不该记成「本次新增」
+                return False
+            if not payload.get("task_id"):
+                auto_log(f"自动提交未获得任务ID({kind}): {raw[:200]}", "error")
+                return False
+            return True
 
     try:
         return _do_post()
@@ -1403,6 +1417,19 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": "Not found"}, 404)
             return
         getattr(self, name)(payload)
+
+    def _download_owner(self, data):
+        """下载归属用户：内部自调用信任 data.user，浏览器请求只认会话。
+
+        后台自动检查跑在 Timer/线程里，没有请求上下文（current_user=None），
+        只能靠 params.user 把归属账号带过来。若这里仍回落到 default，
+        去重就会拿 default 的历史去拦当前账号的新任务——表现为日志打了
+        「已提交下载」、HTTP 200，但任务面板里根本没有任务（假成功）。
+        浏览器请求则一律用会话用户，绝不信任前端传来的 user，防止越权污染他人去重。
+        """
+        if _is_internal_call(self) and data.get("user"):
+            return data.get("user")
+        return self.current_user or DEFAULT_USER
 
     def _has_users(self):
         """库里是否已有账号（带小缓存，避免每个请求都查一次 users 表）。"""
@@ -1948,15 +1975,15 @@ class Handler(BaseHTTPRequestHandler):
         cookie = data.get("cookie", "")
         page = data.get("page")  # 可选：只下载指定分P（1-based 整数）
         # 前端未传 cookie 时，从服务端配置兜底取 SESSDATA，保证下载用登录态
+        _user = self._download_owner(data)
         if not cookie:
-            cookie = load_config(self.current_user or DEFAULT_USER).get("sessdata", "")
+            cookie = load_config(_user).get("sessdata", "")
 
         if not bvid:
             self._json({"error": "缺少BV号"})
             return
 
-        # 去重：整视频按 bvid；单集按 bvid#P{n}（互不影响）。按当前登录用户隔离。
-        _user = self.current_user or DEFAULT_USER
+        # 去重：整视频按 bvid；单集按 bvid#P{n}（互不影响）。按归属用户隔离。
         if page:
             if db.is_downloaded(bvid=f"{bvid}#P{page}", user=_user):
                 self._json({"task_id": "", "already_downloaded": True})
@@ -2024,8 +2051,9 @@ class Handler(BaseHTTPRequestHandler):
         username = data.get("username", "未知UP主")
         cookie = data.get("cookie", "")
         # 前端未传 cookie 时，从服务端配置兜底取 SESSDATA
+        _user = self._download_owner(data)
         if not cookie:
-            cookie = load_config(self.current_user or DEFAULT_USER).get("sessdata", "")
+            cookie = load_config(_user).get("sessdata", "")
         dynamic_id = dynamic.get("id", "unknown")
         page = data.get("page")  # 可选：只下载指定分P
 
@@ -2033,8 +2061,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": "缺少动态数据"})
             return
 
-        # 已下载去重：整视频按 dynamic id / bvid；单集按 id#P{n}（互不影响）。按当前登录用户隔离。
-        _user = self.current_user or DEFAULT_USER
+        # 已下载去重：整视频按 dynamic id / bvid；单集按 id#P{n}（互不影响）。按归属用户隔离。
         dyn_hist_id = f"{dynamic_id}#P{page}" if page else dynamic_id
         if db.is_downloaded(data_dyid=dyn_hist_id, user=_user):
             self._json({"task_id": "", "already_downloaded": True})
