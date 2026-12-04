@@ -21,6 +21,9 @@ services:
     image: bilibili-downloader:latest
     container_name: bilibili-downloader
     environment:
+      # 容器内时区设为北京时间：日志时间戳、页面自动化日志、命名模板 pubdate/pubtime
+      # 均走 Python time.localtime()，容器默认 UTC 会差 8 小时。
+      - TZ=Asia/Shanghai
       # 端口只有这一处权威来源：server.py 的 _resolve_port() 只读 BILI_DL_PORT，不读 PORT。
       # 若改这里，必须同步改 Dockerfile 的 EXPOSE、本文件 healthcheck 与 Caddyfile.template
       # 的 reverse_proxy，否则健康检查与反代会失配。
