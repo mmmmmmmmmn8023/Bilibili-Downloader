@@ -2256,11 +2256,13 @@ function openSyncModal() {
 function closeSyncModal() {
   const el = document.getElementById("syncModal");
   if (el) el.classList.remove("show");
+  if (window._syncPoll) { clearInterval(window._syncPoll); window._syncPoll = null; }
   stopSyncLogPolling();
 }
 
 // ---- 网盘同步实时日志轮询（与自动化下载同一套机制；仅弹窗打开时高频）----
 let syncLogLastId = 0;
+let syncLogSession = "";   // 服务重启后 id 变化 -> 重置游标，避免日志断层
 let syncLogTimer = null;
 let syncLogGeneration = 0;
 let syncRunning = false;
@@ -2294,6 +2296,14 @@ async function pollSyncLog() {
     const r = await fetch("/api/sync/log?after=" + syncLogLastId);
     if (!r.ok) return;
     const d = await r.json();
+    if (d.session_id) {
+      if (syncLogSession && d.session_id !== syncLogSession) {
+        syncLogLastId = 0;                       // 服务重启，旧 after 已失效
+        const box = document.getElementById("syncLog");
+        if (box) box.innerHTML = "";
+      }
+      syncLogSession = d.session_id;
+    }
     if (typeof d.last_id === "number") syncLogLastId = d.last_id;
     syncRunning = !!d.running;
     updateSyncRunIndicator();
@@ -2326,9 +2336,17 @@ function clearSyncLog() {
   const el = document.getElementById("syncLog");
   if (el) el.innerHTML = "";
 }
-function exportSyncLog() {
-  const el = document.getElementById("syncLog");
-  const text = el ? (el.innerText || el.textContent) : "";
+async function exportSyncLog() {
+  let text = "";
+  try {
+    const r = await fetch("/api/sync/log/export");
+    const d = await r.json();
+    if (d.ok && typeof d.text === "string") text = d.text;
+  } catch (e) { /* 接口不可用时回退到当前可见 DOM */ }
+  if (!text) {
+    const el0 = document.getElementById("syncLog");
+    text = el0 ? (el0.innerText || el0.textContent) : "";
+  }
   const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -2460,7 +2478,8 @@ async function syncScanNow() {
       body: "{}",
     });
     const d = await resp.json();
-    showToast(d.ok ? "已触发扫描，稍后刷新查看结果" : (d.error || "扫描失败"));
+    showToast(d.ok ? "已触发一次性扫描（不受自动同步开关限制），稍后刷新查看结果"
+                  : (d.error || "扫描失败"));
     if (d.ok) setTimeout(loadSyncStatus, 4000);
   } catch (e) {
     showToast("扫描失败: " + e.message);

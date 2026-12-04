@@ -29,6 +29,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 
 import db  # 复用 write_json_file（兼容 Docker 单文件 bind mount）
 
@@ -113,6 +114,8 @@ class CloudSync:
         self._logs = []              # [(id, ts, level, text)] 最近 50 条
         self._log_seq = 0            # 日志自增 id，供前端增量轮询
         self._fresh = {}             # path|dir -> 标记时间（下载完成后跳过 settle 等待）
+        self._session_id = uuid.uuid4().hex[:8]  # 进程实例 ID，前端据此识别重启并重置日志游标
+        self._force_scan = False     # 「立即扫描」一次性强制标志：即使 enabled=false 也扫一轮
 
     # ---------------------------- 配置 ----------------------------
     def _load(self):
@@ -247,13 +250,35 @@ class CloudSync:
         }
 
     def log_after(self, after=0):
-        """供前端实时轮询：返回 after 之后的新日志（含自增 id 与运行状态）"""
+        """供前端实时轮询：返回 after 之后的新日志（含自增 id 与运行状态）。
+
+        after 大于当前最大 id 时全量返回：服务重启后 _log_seq 从 0 重来，
+        前端旧游标会一直空转，这里直接兜底，配合 session_id 让前端重置游标。
+        """
         with self._lock:
-            logs = [{"id": i, "ts": int(t), "level": lv, "text": tx}
-                    for i, t, lv, tx in self._logs if i > after]
             last_id = self._logs[-1][0] if self._logs else 0
+            if after > last_id:
+                rows = list(self._logs)
+            else:
+                rows = [r for r in self._logs if r[0] > after]
+            logs = [{"id": i, "ts": int(t), "level": lv, "text": tx}
+                    for i, t, lv, tx in rows]
         return {"ok": True, "logs": logs, "last_id": last_id,
+                "session_id": self._session_id,
                 "running": bool(self.is_running())}
+
+    def export_logs(self):
+        """导出内存环形缓冲中的全部日志（不是当前 DOM 的 300 行）。"""
+        with self._lock:
+            rows = list(self._logs)
+        lines = ["# bilibili-downloader 网盘同步日志",
+                 "# session=%s  导出时间=%s" % (
+                     self._session_id, time.strftime("%Y-%m-%d %H:%M:%S")), ""]
+        for i, t, lv, tx in rows:
+            lines.append("[%s] [%-5s] %s" % (
+                time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)),
+                str(lv).upper(), tx))
+        return "\n".join(lines) + "\n"
 
     def is_running(self):
         return self._thread is not None and self._thread.is_alive()
@@ -306,16 +331,23 @@ class CloudSync:
         """重置所有失败记录（attempts 清零），让它们立刻重新进入同步队列。"""
         n = self._db.sync_reset_failed()
         self._log("info", f"已重置 {n} 条失败同步记录")
+        with self._lock:
+            self._force_scan = True   # 即使自动同步关闭，也让「下一轮立即重试」名副其实
         self.kick()
         return {"ok": True, "reset": int(n or 0)}
 
     def scan_now(self):
+        """「立即扫描」：强制跑一轮，不受 enabled 总开关影响（一次性）。"""
         if not self.installed():
             return {"ok": False, "error": "服务器未安装 bypy，先执行 pip install bypy"}
         if not self.authorized():
             return {"ok": False, "error": "尚未授权百度网盘，请先在弹窗里完成授权"}
+        with self._lock:
+            self._force_scan = True
+        self._log("info", "手动触发扫描（本轮不受自动同步开关限制）")
         self.kick()
-        return {"ok": True, "started": True}
+        return {"ok": True, "started": True,
+                "hint": "已触发一次性扫描；自动同步开关未开启时只会跑这一轮"}
 
     def _loop(self):
         while not self._stop.is_set():
@@ -330,9 +362,12 @@ class CloudSync:
                 if self._busy:
                     continue
             self._wake.clear()
+            with self._lock:
+                force = self._force_scan
+                self._force_scan = False
             try:
-                if self._load().get("enabled"):
-                    self._scan_and_upload()
+                if self._load().get("enabled") or force:
+                    self._scan_and_upload(force=force)
             except Exception as e:      # 线程不能死
                 self._log("error", f"扫描异常：{e}")
 
@@ -354,7 +389,7 @@ class CloudSync:
         backoff = min(_FAIL_RETRY_BASE * (2 ** min(attempts - 1, 8)), _FAIL_RETRY_MAX)
         return (now - float(state.get("ts") or 0)) < backoff
 
-    def _scan_and_upload(self):
+    def _scan_and_upload(self, force=False):
         with self._lock:
             if self._busy:
                 return
@@ -363,7 +398,7 @@ class CloudSync:
                 "failed": 0, "skipped": 0, "error": ""}
         try:
             cfg = self._load()
-            if not cfg.get("enabled"):
+            if not cfg.get("enabled") and not force:
                 return
             if not self.installed():
                 stat["error"] = "未安装 bypy"

@@ -1100,6 +1100,7 @@ GET_ROUTES = {
     "/api/qr/status": "_api_qr_status",
     "/api/sync/status": "_api_sync_status",
     "/api/sync/log": "_api_sync_log",
+    "/api/sync/log/export": "_api_sync_log_export",
     "/api/sync/auth_url": "_api_sync_auth_url",
 }
 
@@ -2327,6 +2328,15 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             after = 0
         self._json(SYNC.log_after(after))
+
+    def _api_sync_log_export(self, _payload=None):
+        """导出同步日志全文（内存环形缓冲，不是页面当前可见的 300 行）。"""
+        if not self._require_sync_admin():
+            return
+        if SYNC is None:
+            self._json({"ok": False, "error": "云同步未初始化"}, 503)
+            return
+        self._json({"ok": True, "text": SYNC.export_logs()})
 
     def _api_sync_config(self, data):
         if SYNC is None:
