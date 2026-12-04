@@ -2193,13 +2193,17 @@ async function saveDlSettings() {
   if (inp) payload.download_dir = inp.value.trim();
   if (ft) payload.folder_template = ft.value.trim();
   if (fl) payload.file_template = fl.value.trim();
-  if (md) payload.max_duration = parseInt(md.value, 10) || 0;
+  if (md) payload.max_duration = Math.max(0, parseInt(md.value, 10) || 0);
   if (tc) payload.download_threads = Math.max(1, Math.min(8, parseInt(tc.value, 10) || 3));
   if (mc) payload.max_concurrent = Math.max(1, Math.min(8, parseInt(mc.value, 10) || 2));
   const mp = document.getElementById("maxPagesInput");
   if (mp) payload.max_pages = Math.max(0, parseInt(mp.value, 10) || 0);
   const px = document.getElementById("proxyInput");
-  if (px) payload.proxy = px.value.trim();
+  if (px) {
+    const pv = px.value.trim();
+    if (pv && !/^https?:\/\//i.test(pv)) { showToast("HTTP 代理需以 http:// 或 https:// 开头"); return; }
+    payload.proxy = pv;
+  }
   const sl = document.getElementById("speedLimitInput");
   if (sl) payload.speed_limit = Math.max(0, parseInt(sl.value, 10) || 0);
   // 画质 qn 写入全局 config，使"下载设置"成为唯一权威来源（手动/自动下载都读 config.qn）
@@ -2829,9 +2833,16 @@ async function manualAutoCheck() {
   const btn = document.getElementById("autoCheckBtn");
   if (btn) { btn.textContent = "检查中..."; btn.disabled = true; }
   try {
-    await fetch("/api/auto/check", { method: "POST" });
+    const resp = await fetch("/api/auto/check", { method: "POST" });
+    const d = await resp.json().catch(() => ({}));
+    if (!resp.ok || d.ok === false) {
+      showToast(d.error || ("检查失败（HTTP " + resp.status + "）"));
+      if (btn) { btn.textContent = "立即检查"; btn.disabled = false; }
+      return;
+    }
     if (btn) { btn.textContent = "已触发"; setTimeout(() => { if (btn) { btn.textContent = "立即检查"; btn.disabled = false; } }, 2000); }
   } catch (e) {
+    showToast("检查失败：" + e.message);
     if (btn) { btn.textContent = "立即检查"; btn.disabled = false; }
   }
 }
@@ -2896,7 +2907,13 @@ async function saveCookie() {
     }
     // 勾选但不填 cookie：不动 SESSDATA
   } else {
-    // 不记住则清除本地 + 服务端 SESSDATA
+    // 不记住会同时清掉服务端 SESSDATA（自动下载随之失效），需二次确认
+    const hadServer = typeof serverHasCookie !== "undefined" && serverHasCookie;
+    const hadLocal = !!localStorage.getItem("bilibili_sessdata");
+    if ((hadServer || hadLocal) && !confirm("取消勾选『记住 SESSDATA』会同时清除服务端保存的 B站 Cookie，自动下载将无法使用。确定继续吗？")) {
+      closeCookieModal();
+      return;
+    }
     localStorage.removeItem("bilibili_sessdata");
     payload.sessdata = "";
   }

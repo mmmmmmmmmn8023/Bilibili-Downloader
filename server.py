@@ -624,6 +624,15 @@ def _auto_notify(cfg, label, total_new):
         return
     now = time.strftime("%Y-%m-%d %H:%M:%S")
     urls = [u.strip() for u in raw.split(",") if u.strip()]
+    # 只允许 http/https：防止 file:// 或内网协议被写入配置后变成 SSRF 通道
+    safe = []
+    for u in urls:
+        parts = urllib.parse.urlsplit(u)
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            auto_log("通知 URL 已跳过（仅支持 http/https）: %s" % _mask_url(u), "error")
+            continue
+        safe.append(u)
+    urls = safe
     payload = {"event": "auto_check_done", "label": label, "total_new": total_new, "time": now}
     for u in urls:
         try:
@@ -1871,7 +1880,8 @@ class Handler(BaseHTTPRequestHandler):
             qn = int(cfg.get("qn") or _DEFAULT_QN)
             folder_tpl = cfg.get("folder_template") or None
             file_tpl = cfg.get("file_template") or None
-            max_dur = int(cfg.get("max_duration", 0) or 0)
+            # 前端已钳制；后端再兜一层，避免构造请求传入负数让全部视频被判超时长
+            max_dur = max(0, int(cfg.get("max_duration", 0) or 0))
             num_threads = max(1, min(8, int(cfg.get("download_threads", 3) or 3)))
             # 分P上限与画质一样以服务端配置为准：手动下载的 params 不带 max_pages，
             # 若只看 params 会让用户在设置里填的上限对手动下载完全无效。
@@ -2193,7 +2203,13 @@ class Handler(BaseHTTPRequestHandler):
         global _last_auto_check_ts
         now = time.time()
         if now - _last_auto_check_ts < 5:
-            self._json({"ok": False, "error": "检查过于频繁，请 5 秒后再试"}, 429)
+            wait = max(1, int(5 - (now - _last_auto_check_ts) + 0.5))
+            self.send_response(429)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Retry-After", str(wait))
+            self.end_headers()
+            self.wfile.write(json.dumps({"ok": False, "error": "检查过于频繁，请 %d 秒后再试" % wait,
+                                         "retry_after": wait}, ensure_ascii=False).encode("utf-8"))
             return
         _last_auto_check_ts = now
         threading.Thread(target=lambda: _do_auto_check(label="手动检查"), daemon=True).start()
