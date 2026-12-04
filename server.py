@@ -12,6 +12,7 @@ server.py - HTTP 服务器（程序入口）
 import os
 import json
 import hmac
+import hashlib
 import secrets
 import uuid
 import time
@@ -67,7 +68,7 @@ _BILI_ROUTES = frozenset({
 
 # 免访问令牌的接口：健康探针与 /api/me（前端据此决定是否弹口令框）。
 # 浏览器在其余 /api/ 请求上注入 X-Access-Token 头通过令牌门；不再下发令牌 cookie。
-_TOKEN_EXEMPT = frozenset({"/api/health", "/api/me"})
+_TOKEN_EXEMPT = frozenset({"/api/health", "/api/me", "/api/login"})
 
 # /api/config 的写入白名单：前端「设置」页真正会改的键。
 #
@@ -174,6 +175,26 @@ def _resolve_port(cfg=None):
 # 在 /api/ 请求上注入 X-Access-Token 头，服务端不再下发令牌 cookie。
 ACCESS_TOKEN = None
 _COOKIE_TOKEN = "bili_token"
+
+# 单用户登录：账号/密码固定写在 config.json（前端不能改），默认 admin/admin。
+DEFAULT_LOGIN_USER = "admin"
+DEFAULT_LOGIN_PASSWORD = "admin"
+
+
+def _login_credentials(cfg=None):
+    try:
+        cfg = dict(cfg if cfg is not None else load_config())
+    except Exception:
+        cfg = {}
+    return (str(cfg.get("login_user") or DEFAULT_LOGIN_USER),
+            str(cfg.get("login_password") or DEFAULT_LOGIN_PASSWORD))
+
+
+def _derive_login_token(user, password):
+    """由账号+密码派生固定登录令牌（重启后仍有效，无需会话表）。"""
+    salt = "bili-dl-single-user-v1"
+    return hmac.new(salt.encode("utf-8"), ("%s:%s" % (user, password)).encode("utf-8"),
+                    hashlib.sha256).hexdigest()
 
 
 def _get_access_token(cfg=None):
@@ -1105,6 +1126,8 @@ GET_ROUTES = {
 }
 
 POST_ROUTES = {
+    "/api/login": "_api_login",
+    "/api/logout": "_api_logout",
     "/api/download/video": "_api_download_video",
     "/api/download/dynamic": "_api_download_dynamic",
     "/api/config": "_api_save_config",
@@ -1214,7 +1237,7 @@ class Handler(BaseHTTPRequestHandler):
         if path in _TOKEN_EXEMPT:
             return True
         if ACCESS_TOKEN is not None and not self._has_valid_token():
-            self._json({"error": "unauthorized", "hint": "需要访问令牌（见 config.json 的 access_token）"}, 401)
+            self._json({"error": "unauthorized", "hint": "请先登录（账号密码见 config.json）"}, 401)
             return False
         if path in _BILI_ROUTES and not self._bili_login_ready():
             self._json({
@@ -2300,8 +2323,23 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True})
 
     def _api_me(self, _payload=None):
-        """前端据此决定是否弹 access_token 口令框。"""
-        self._json({"ok": True, "needs_token": ACCESS_TOKEN is not None})
+        """前端据此决定是否弹登录框（账号+密码）。"""
+        self._json({"ok": True, "needs_login": ACCESS_TOKEN is not None})
+
+    def _api_login(self, data):
+        """单用户登录：校验 config.json 中的固定账号/密码，成功返回令牌。"""
+        data = data or {}
+        u = str(data.get("username") or "")
+        p = str(data.get("password") or "")
+        eu, ep = _login_credentials()
+        if u == eu and p == ep:
+            self._json({"ok": True, "token": _derive_login_token(u, p)})
+        else:
+            self._json({"error": "账号或密码错误"}, 401)
+
+    def _api_logout(self, _data=None):
+        """登出由前端清除本地令牌即可；这里只回一个确认。"""
+        self._json({"ok": True})
 
     # ---- 云端同步（百度网盘）----
     def _require_sync_admin(self):
@@ -2648,13 +2686,16 @@ def main():
     # 以真实绑定端口回填（port=0 或绑定异常时也能拿到正确值，供内部自调用使用）
     PORT = server.server_address[1]
     if not _is_loopback_host(host):
-        ACCESS_TOKEN = _get_access_token(cfg) or None
-        if ACCESS_TOKEN:
-            print(f"[安全] 正在监听非回环地址 {host}:{PORT}，已启用鉴权。")
-            print("       浏览器：打开站点后输入 access_token 口令，前端会在 /api/ 请求上注入 X-Access-Token 头。")
-            print("       脚本/CLI：请求头带 X-Access-Token 或查询串 ?token=，令牌见 config.json。")
-        else:
-            print("[警告] 非回环监听但生成访问令牌失败，接口可能拒绝服务。")
+        _lu, _lp = _login_credentials(cfg)
+        # 首次非回环启动把凭据写进 config.json，用户可直接查看/修改（前端无写入权限）
+        if not cfg.get("login_user") or not cfg.get("login_password"):
+            cfg["login_user"] = _lu
+            cfg["login_password"] = _lp
+            save_config(cfg)
+        ACCESS_TOKEN = _derive_login_token(_lu, _lp)
+        print(f"[安全] 正在监听非回环地址 {host}:{PORT}，已启用账号密码登录。")
+        print(f"       浏览器：打开站点后用账号/密码登录（账号 {_lu}；密码见 config.json 的 login_password，默认 admin）。")
+        print("       脚本/CLI：请求头带 X-Access-Token 或查询串 ?token=，令牌为账号:密码的派生值。")
     print("=" * 50)
     print("  B站下载器 已启动！")
     print(f"  浏览器打开: http://localhost:{PORT}  (端口来源: {port_src})")

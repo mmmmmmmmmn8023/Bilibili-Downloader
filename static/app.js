@@ -3511,43 +3511,44 @@ function selfVideoCard(v, favName = "") {
   </div>`;
 }
 
-// ==================== 访问口令门（非回环部署）====================
-// 单用户版：无账号体系。服务器部署在 config.json 配了 access_token 时，
-// 浏览器需输入一次口令，之后由 fetch 包装器在每次 /api/ 请求上注入 X-Access-Token。
+// ==================== 登录门（非回环部署，单用户固定账号）====================
+// 账号/密码在 config.json（默认 admin/admin）。登录成功后把令牌存 localStorage，
+// fetch 包装器在每次 /api/ 请求上注入 X-Access-Token。
 async function boot() {
   document.getElementById("loginOverlay").classList.remove("show");
   try {
     const resp = await fetch("/api/me");
     const d = await resp.json();
-    if (!d.needs_token) { await syncDownloadPrefs(); initApp(); return; }
+    if (!d.needs_login) { await syncDownloadPrefs(); initApp(); return; }
   } catch (e) {
-    // 非回环且未输入口令时 /api/me 返回 401；进入口令流程
+    // /api/me 免鉴权，正常不会到这里；保守起见继续弹登录框
   }
   document.getElementById("loginOverlay").classList.add("show");
 }
 
-async function submitToken() {
-  const input = document.getElementById("authPass");
+async function submitLogin() {
+  const u = document.getElementById("authUser");
+  const p = document.getElementById("authPass");
   const err = document.getElementById("authErr");
-  const tok = (input.value || "").trim();
-  if (!tok) { err.textContent = "请输入访问口令"; return; }
+  const username = (u.value || "").trim();
+  const password = p.value || "";
+  if (!username || !password) { err.textContent = "请输入账号和密码"; return; }
   err.textContent = "";
-  try { localStorage.setItem("bili_token_input", tok); } catch (e) {}
   try {
-    const resp = await fetch("/api/config");
-    if (resp.ok) {
+    const resp = await fetch("/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: username, password: password })
+    });
+    const d = await resp.json().catch(() => ({}));
+    if (resp.ok && d.ok && d.token) {
+      try { localStorage.setItem("bili_token_input", d.token); } catch (e) {}
       document.getElementById("loginOverlay").classList.remove("show");
       await syncDownloadPrefs();
       initApp();
       return;
     }
-    const d = await resp.json().catch(() => ({}));
-    if (resp.status === 401) {
-      err.textContent = d.hint || "口令错误，请重试";
-      try { localStorage.removeItem("bili_token_input"); } catch (e) {}
-      return;
-    }
-    err.textContent = "校验失败（HTTP " + resp.status + "）";
+    err.textContent = d.error || "账号或密码错误";
   } catch (e) {
     err.textContent = "网络错误，请重试";
   }

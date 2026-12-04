@@ -2311,16 +2311,17 @@
     </div>
   </footer>
 
-  <!-- 访问口令门（仅非回环部署且配置了 access_token 时弹出） -->
+  <!-- 登录门（仅非回环部署时需要；账号密码在 config.json，默认 admin/admin） -->
   <div class="modal-overlay" id="loginOverlay">
     <div class="modal login-card">
-      <h3>访问口令</h3>
-      <input id="authPass" class="login-input" type="password" placeholder="访问口令（config.json 中的 access_token）" onkeydown="if(event.key==='Enter')submitToken()">
-      <button class="btn-primary login-submit" onclick="submitToken()">进入</button>
+      <h3>登录</h3>
+      <input id="authUser" class="login-input" type="text" placeholder="账号" autocomplete="username" onkeydown="if(event.key==='Enter')submitLogin()">
+      <input id="authPass" class="login-input" type="password" placeholder="密码" autocomplete="current-password" onkeydown="if(event.key==='Enter')submitLogin()">
+      <button class="btn-primary login-submit" onclick="submitLogin()">登录</button>
       <div id="authErr" class="login-error"></div>
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261204-15"></script>
+  <script src="/static/app.js?v=20261204-16"></script>
 </body>
 </html>
