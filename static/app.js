@@ -2197,7 +2197,6 @@ async function loadSyncStatus() {
     if (g("syncSettle")) g("syncSettle").value = cfg.settle_seconds || 300;
     if (g("syncInterval")) g("syncInterval").value = cfg.interval_seconds || 60;
     if (g("syncDeleteLocal")) g("syncDeleteLocal").checked = !!cfg.delete_local;
-    if (g("syncDeleteRemote")) g("syncDeleteRemote").checked = !!cfg.delete_remote;
     if (g("syncOnDup")) g("syncOnDup").value = cfg.on_dup || "overwrite";
     if (g("syncRemoteHint")) g("syncRemoteHint").textContent = cfg.remote_dir || "bilibili";
 
@@ -2209,12 +2208,12 @@ async function loadSyncStatus() {
       box.appendChild(_syncLine(s.authorized ? "百度网盘：已授权" : "百度网盘：未授权，需完成下方授权",
         s.authorized ? "sync-ok" : "sync-bad"));
       const c = s.counts || {};
-      box.appendChild(_syncLine(`已同步 ${c.done || 0} · 失败 ${c.failed || 0} · 待传 ${c.pending || 0} · 网盘已清理 ${c.deleted || 0} · 共 ${c.total || 0}`));
+      box.appendChild(_syncLine(`已同步 ${c.done || 0} · 失败 ${c.failed || 0} · 待传 ${c.pending || 0} · 共 ${c.total || 0}`));
       const roots = (s.roots || []).join(" ; ");
       box.appendChild(_syncLine("扫描目录：" + (roots || "（无）")));
       const last = s.last_scan || {};
       if (last.ts) {
-        let line = `上次扫描 ${new Date(last.ts * 1000).toLocaleString()}：发现 ${last.found || 0}，上传 ${last.uploaded || 0}，失败 ${last.failed || 0}，网盘删除 ${last.deleted || 0}`;
+        let line = `上次扫描 ${new Date(last.ts * 1000).toLocaleString()}：发现 ${last.found || 0}，上传 ${last.uploaded || 0}，失败 ${last.failed || 0}`;
         if (last.error) line += "，" + last.error;
         box.appendChild(_syncLine(line, last.error ? "sync-bad" : ""));
       }
@@ -2267,7 +2266,6 @@ async function saveSyncConfig() {
     settle_seconds: g("syncSettle") ? (parseInt(g("syncSettle").value, 10) || 300) : 300,
     interval_seconds: g("syncInterval") ? (parseInt(g("syncInterval").value, 10) || 60) : 60,
     delete_local: !!(g("syncDeleteLocal") && g("syncDeleteLocal").checked),
-    delete_remote: !!(g("syncDeleteRemote") && g("syncDeleteRemote").checked),
     on_dup: g("syncOnDup") ? g("syncOnDup").value : "overwrite",
   };
   try {
