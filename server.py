@@ -48,28 +48,9 @@ DEFAULT_PORT = 8000
 # 实际监听端口：main() 里按 env BILI_DL_PORT → config["port"] → 8000 解析后覆盖。
 # 以前这里是硬编码 8000，而自动下载又通过 http://127.0.0.1:8000 自调用复用队列，
 # 改端口就静默全挂；现在两处都走 _server_base_url()，只有这一个来源。
-# 未登录也允许访问的接口：只放「不需要任何数据、只为让前端判断要不要弹登录框」的那几个。
-# 其余全部要求登录——尤其是 /api/config、/api/history、/api/status 这类会碰到用户数据或
-# 写操作数据的接口（haoch1.me 实测：匿名 POST /api/history/clear 能清空默认用户历史）。
-_ANON_ALLOWED = frozenset({
-    "/api/health",  # Docker 健康探针：无用户数据、只读存活状态
-    "/api/me",
-    "/api/login",
-    "/api/register",
-    "/api/logout",
-    # 扫码登录是认证入口本身，必须在登录前可访问（否则新部署拿不到二维码）。
-    "/api/qr/generate",
-    "/api/qr/poll",
-    "/api/qr/status",
-})
+# 免令牌接口：健康探针与身份探测（前端据此决定是否弹口令框）。
+_ANON_ALLOWED = frozenset({"/api/health", "/api/me"})
 
-# 需要 B站 SESSDATA 才能工作的接口（搜索/看动态/看个人数据/提交下载等）。
-# 用户明确要求：不填 SESSDATA 或不扫码登录，就不能用这些功能。
-# 注意只包含「真的会打 B站接口」的路径；本地任务管理、历史、配置、扫码闭环
-# 都不在此列——否则用户连设置 Cookie 的地方都进不来。
-# 只拦「确实没填」这一种情况（后端判空）；「填了但已失效」由前端 verifyCookie
-# 确认后拦截（仅 reason=expired 才拦，风控 blocked / 网络 error 放行+警告），
-# 这样后端不必每个请求都打 B站 nav 接口，避免把临时风控刷成硬封。
 _BILI_ROUTES = frozenset({
     "/api/search",
     "/api/videos",
@@ -84,38 +65,9 @@ _BILI_ROUTES = frozenset({
     "/api/auto/status",
 })
 
-# _has_users() 的缓存：users 表极小，但每个请求都查一次没必要。
-_HAS_USERS_CACHE = None
-_HAS_USERS_AT = 0.0
-_HAS_USERS_TTL = 5.0
-
-# 允许在没有访问令牌的情况下访问的接口（比 _ANON_ALLOWED 更窄，只有登录闭环本身）。
-# 为什么要单独一个集合：令牌门禁（ACCESS_TOKEN）和登录门禁是两道独立的门。
-# 服务器形态下 ACCESS_TOKEN 一定非空，如果登录接口也要令牌，那「令牌从哪来」就成了
-# 死循环——以前是靠「打开首页无条件下发 cookie」来解开这个循环的，
-# 而那等于把令牌发给任何一个匿名访客。
-# 现在改成：登录闭环这 4 个接口免令牌，令牌只作为脚本/CLI 的独立入口，
-# 浏览器侧则完全走账号密码，两条路互不依赖。
-_TOKEN_EXEMPT = frozenset({
-    "/api/health",  # 同上：令牌门禁也不能挡健康探针
-    "/api/me",
-    "/api/login",
-    "/api/register",
-    "/api/logout",
-    # 同 _ANON_ALLOWED：浏览器扫码登录不能依赖令牌（首页已不再下发令牌 cookie）。
-    "/api/qr/generate",
-    "/api/qr/poll",
-    "/api/qr/status",
-})
-
-# 库里已有账号时，是否允许陌生人自助注册。
-# 服务器形态下应该关掉——否则谁都能注册一个账号进来（哪怕只能看到自己的数据，
-# 也白白开了账号体系的口子）。默认关闭；需要开就在 config.json 里设
-# "allow_register": true，或启动前设环境变量 BILI_DL_ALLOW_REGISTER=1。
-_ALLOW_REGISTER_DEFAULT = False
-_ALLOW_REGISTER_CACHE = None
-_ALLOW_REGISTER_AT = 0.0
-_ALLOW_REGISTER_TTL = 5.0
+# 免访问令牌的接口：健康探针与 /api/me（前端据此决定是否弹口令框）。
+# 浏览器在其余 /api/ 请求上注入 X-Access-Token 头通过令牌门；不再下发令牌 cookie。
+_TOKEN_EXEMPT = frozenset({"/api/health", "/api/me"})
 
 # /api/config 的写入白名单：前端「设置」页真正会改的键。
 #
@@ -144,56 +96,11 @@ _CONFIG_WRITABLE_KEYS = frozenset({
     "notify_urls",
 })
 
-# 进程内自调用密钥：自动下载通过内部 HTTP 提交任务，但它既没有会话 cookie，
-# 也不该为了内网调用去伪造登录。用一次性随机串认「自己人」。
-# 只在内存里存在，不落盘、不进日志，重启即换。
-_INTERNAL_TOKEN = secrets.token_urlsafe(24)
-_INTERNAL_HEADER = "X-Internal-Token"
-
 PORT = DEFAULT_PORT
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # 云端同步（百度网盘）：main() 里创建并启动；测试或未启动状态下为 None
 SYNC = None
-
-
-def _is_internal_call(handler):
-    """是否本进程发起的内部调用（自动下载提交任务用）。\n\n    用一次性随机串比对，且只在内存中，外部请求不可能猜到；\n    也不依赖会话，避免自动下载在内网自调用时被登录门禁挡住。\n    """
-    tok = handler.headers.get(_INTERNAL_HEADER) or ""
-    return bool(tok) and hmac.compare_digest(tok, _INTERNAL_TOKEN)
-
-
-def _reset_has_users_cache():
-    """账号表发生变化（注册）后立刻让门禁缓存失效。"""
-    global _HAS_USERS_CACHE, _HAS_USERS_AT
-    _HAS_USERS_CACHE = None
-    _HAS_USERS_AT = 0.0
-
-
-def _register_allowed():
-    """库里已有账号时，是否还允许自助注册。
-
-    解析顺序：环境变量 BILI_DL_ALLOW_REGISTER（1/true/yes 视为真）> config.json 的
-    allow_register > 默认 False。缓存几秒，避免每个注册请求都读一次配置文件。
-    """
-    global _ALLOW_REGISTER_CACHE, _ALLOW_REGISTER_AT
-    now = time.time()
-    if (_ALLOW_REGISTER_CACHE is not None
-            and now - _ALLOW_REGISTER_AT < _ALLOW_REGISTER_TTL):
-        return _ALLOW_REGISTER_CACHE
-    env = (os.environ.get("BILI_DL_ALLOW_REGISTER") or "").strip().lower()
-    if env in ("1", "true", "yes", "on"):
-        val = True
-    elif env in ("0", "false", "no", "off"):
-        val = False
-    else:
-        try:
-            val = bool(load_config().get("allow_register", _ALLOW_REGISTER_DEFAULT))
-        except Exception:
-            val = _ALLOW_REGISTER_DEFAULT
-    _ALLOW_REGISTER_CACHE = val
-    _ALLOW_REGISTER_AT = now
-    return val
 
 
 def _log_internal_error(method, path, exc):
@@ -223,16 +130,12 @@ LOGS_DIR = os.path.join(BASE_DIR, "logs")
 
 
 def _sync_download_roots():
-    """收集所有可能用到的下载目录：默认目录 + 各用户自定义 download_dir。
-
-    网盘同步是全局的，扫描要覆盖全部用户，否则别人的下载不会被备份。
-    """
+    """单用户版：默认下载目录 + 配置里自定义的 download_dir。"""
     roots = [DOWNLOAD_DIR]
     try:
-        for _name, cfg in (db.all_user_configs() or {}).items():
-            d = str((cfg or {}).get("download_dir") or "").strip()
-            if d:
-                roots.append(d)
+        d = str(load_config().get("download_dir") or "").strip()
+        if d:
+            roots.append(d)
     except Exception:
         pass
     return roots
@@ -267,8 +170,8 @@ def _resolve_port(cfg=None):
 
 
 # 非回环监听时的访问令牌。None = 不需要鉴权（默认 127.0.0.1）。
-# 由 main() 在 host 非回环时生成/读取 config["access_token"]，并注入 index.html，
-# 同时以 SameSite=Strict 的 cookie 下发，浏览器后续请求自动携带。
+# 由 main() 在 host 非回环时生成/读取 config["access_token"]；浏览器侧由前端
+# 在 /api/ 请求上注入 X-Access-Token 头，服务端不再下发令牌 cookie。
 ACCESS_TOKEN = None
 _COOKIE_TOKEN = "bili_token"
 
@@ -343,13 +246,12 @@ TASK_AUTO_CLEANUP_THRESHOLD = 150   # 任务总数超过此值时触发自动清
 #   expires_at 用于前端倒计时与后端过期判定（B站 默认 180 秒）
 # ========================================================
 _qr_lock = threading.Lock()
-_qr_states = {}   # 按用户隔离：{user: state}，避免 A 扫码结果写到 B 的配置
+_qr_state = {"qrcode_key": None, "image": None, "expires_at": 0,
+             "last_status": None, "last_message": ""}
 
-def _get_qr_state(user=None):
-    with _qr_lock:
-        return _qr_states.setdefault(user or DEFAULT_USER,
-                                     {"qrcode_key": None, "image": None, "expires_at": 0,
-                                      "last_status": None, "last_message": ""})
+def _get_qr_state():
+    """单用户版：全局唯一的二维码状态。"""
+    return _qr_state
 QR_TTL = 180  # 秒，B站 二维码有效期
 
 
@@ -414,122 +316,23 @@ def _autoclean_tasks():
         max_total=TASK_AUTO_CLEANUP_THRESHOLD, keep=TASK_KEEP_DONE)
 
 
-# ========================================================
-# 多用户会话（内存态，TTL，重启失效；与 _qr_state 风格一致，零依赖）
-# ========================================================
-
-SESSION_TTL = 7 * 24 * 3600
-_session_lock = threading.Lock()  # 保留以兼容旧引用；会话主体已持久化到 db.sessions
-_sessions = {}  # 仅作兼容占位，真实会话以 SQLite 的 sessions 表为准
-
-
-def _new_session(username):
-    sid = secrets.token_hex(16)
-    db.create_session(sid, username, time.time() + SESSION_TTL)
-    return sid
-
-
-def _get_session_user(sid):
-    if not sid:
-        return None
-    try:
-        return db.get_session(sid)
-    except Exception:
-        return None
-
-
-def _del_sessions_for_user(username):
-    """使指定用户的全部会话立即失效（改密/改角色/删号后调用）。"""
-    if not username:
-        return 0
-    try:
-        return db.delete_sessions_for_user(username)
-    except Exception:
-        return 0
-
-
-def _del_session(sid):
-    if sid:
-        try:
-            db.delete_session(sid)
-        except Exception:
-            pass
-
-
-def _candidate_sids(handler):
-    """按优先级返回请求携带的全部会话 ID（高优先级在前）。
-
-    优先 __Host-sid（HTTPS 下的主 cookie），其次 sid（纯 HTTP 直连的降级写法）。
-    早期版本不区分协议、在 http 下也下发 sid=；用户站点切到 HTTPS 后，浏览器会
-    同时保留旧 sid 与新的 __Host-sid，且同一个 Cookie 头里较老的那个可能排在前面。
-    过去只看第一个匹配项，一旦先撞上那条已失效的旧 sid，就会一直判成未登录 ——
-    表现为「登录接口返回 ok、刷新页面又要重登」。所以这里返回候选列表，由
-    _resolve_session 依次校验，能解析出用户的那条才算数。
-    """
-    c = handler.headers.get("Cookie", "")
-    host_sids, plain_sids = [], []
-    for p in c.split(";"):
-        p = p.strip()
-        if p.startswith("__Host-sid="):
-            host_sids.append(p[len("__Host-sid="):])
-        elif p.startswith("sid="):
-            plain_sids.append(p[4:])
-    return [s for s in (host_sids + plain_sids) if s]
-
-
-def _current_sid(handler):
-    sids = _candidate_sids(handler)
-    return sids[0] if sids else None
-
-
-def _resolve_session(handler):
-    """返回 (sid, username)：取第一个能解析出有效会话的 Cookie，都没有则 (None, None)。"""
-    for sid in _candidate_sids(handler):
-        user = _get_session_user(sid)
-        if user:
-            return sid, user
-    return None, None
-
-
-def _del_session_all(handler):
-    """登出时把所有候选会话都删掉，避免其它同名 cookie 残留继续有效。"""
-    for sid in _candidate_sids(handler):
-        _del_session(sid)
-
-
 DEFAULT_USER = "default"
 
 
-_req_user_local = threading.local()  # 自动携带"当前请求用户"，供 load_config/save_config 无参时取用
+def load_config():
+    """读取配置（单用户版：固定 default 配置）。"""
+    return db.load_user_config(DEFAULT_USER)
 
 
-def _req_user(handler):
-    """当前请求归属用户：已登录取会话用户，否则回落 default（游客兜底）。"""
-    return getattr(handler, "current_user", None) or DEFAULT_USER
-
-
-def load_config(user=None):
-    """读取配置。user 为空 → 沿用当前请求用户（TLS），否则该用户独立配置。"""
-    if user is None:
-        user = getattr(_req_user_local, "user", None) or DEFAULT_USER
-    return db.load_user_config(user or DEFAULT_USER)
-
-
-def get_download_base(user=None):
-    """下载根目录：优先用配置里的 download_dir，否则用默认 DOWNLOAD_DIR。
-
-    user 必须显式传入的场景：executor 线程（_run_download）里没有 handler，
-    _req_user_local 取不到当前用户，会退回 default 的下载目录 —— 多用户部署下
-    别人的文件会落到 default 用户目录里。
-    """
-    d = (load_config(user).get("download_dir") or "").strip()
+def get_download_base():
+    """下载根目录：优先用配置里的 download_dir，否则用默认 DOWNLOAD_DIR。"""
+    d = (load_config().get("download_dir") or "").strip()
     return d or DOWNLOAD_DIR
 
 
-def save_config(config, user=None):
-    if user is None:
-        user = getattr(_req_user_local, "user", None) or DEFAULT_USER
-    db.save_user_config(user or DEFAULT_USER, config)
+def save_config(config):
+    """保存配置（单用户版：固定写 default 配置）。"""
+    db.save_user_config(DEFAULT_USER, config)
 
 
 # ========================================================
@@ -756,18 +559,15 @@ def _fallback_videos_from_dynamics(uid, api, page, per_page=12):
 _auto_busy = False  # 检查是否进行中（用于前端"运行中"指示器）
 
 # 自动化下载实时日志缓冲（前端轮询拉取）
-_auto_log = []            # 最近日志，元素 {"id","ts","msg","level","user"}
+_auto_log = []            # 最近日志，元素 {"id","ts","msg","level"}
 _auto_log_seq = 0
 _auto_log_lock = threading.Lock()
-_auto_log_user = threading.local()  # 后台任务把所属用户写入这里，auto_log 自动带上
 # 串行化所有"检查"操作（手动检查 / 立即检查 / 定期检查），避免并发线程同时下载同一UP
 # 导致重复下载、历史误判和 part 文件/视频流竞争（[Errno 2] / "视频流文件不存在"）。
 _auto_check_lock = threading.Lock()
 
-# 后台定时调度器：每个启用自动监控的用户各一条 Timer（user -> Timer）。
-# 后台 Timer 线程没有请求上下文，若只按 default 建一条，登录账号（非 default）
-# 打开开关后实际跑的却是 default 的空监控列表 —— 因此改为按账号各一条。
-_auto_schedule_timers = {}      # user -> threading.Timer（或 True 占位）
+# 后台定时调度器：单用户版只有一条 Timer。
+_auto_schedule_timer = None     # threading.Timer（或 True 占位）
 _auto_schedule_lock = threading.Lock()
 
 DEFAULT_AUTO_INTERVAL = 1800    # 默认 30 分钟
@@ -848,15 +648,11 @@ def _auto_notify(cfg, label, total_new):
             auto_log(f"通知发送失败({_mask_url(u)}): {e}", "error")
 
 
-def _do_auto_check(label="定时检查", user=None):
+def _do_auto_check(label="定时检查"):
     """执行一次完整的自动化检查（所有启用 UP 主）。
     供手动触发和定时调度共用，内部加锁保证串行。
     label: 日志前缀（"手动检查"/"定时检查"）。
-    user: 归属用户。后台线程没有 handler，_req_user_local 取不到当前用户，
-          不显式传就会读 default 的配置、把下载记到 default 名下。
     """
-    _user = user or DEFAULT_USER
-    _auto_log_user.user = _user
     global _auto_busy
     _auto_busy = True
     if not _auto_check_lock.acquire(timeout=300):
@@ -864,7 +660,7 @@ def _do_auto_check(label="定时检查", user=None):
         _auto_busy = False
         return
     try:
-        cfg = load_config(_user)
+        cfg = load_config()
         uids = _sanitize_auto_uids(cfg.get("auto_uids") or [])
         if not uids:
             auto_log("监控列表为空或全部无效，跳过检查")
@@ -886,7 +682,7 @@ def _do_auto_check(label="定时检查", user=None):
                 uname = u.get("name", uid)
             if uid:
                 auto_log(f"{label} {uname}({uid})")
-                total_new += _auto_download_up(api, uid, uname, seen, user=_user)
+                total_new += _auto_download_up(api, uid, uname, seen)
         auto_log(f"{label}完成，本次新增 {total_new} 条")
     except Exception as e:
         auto_log(f"{label}异常: {e}", "error")
@@ -901,86 +697,75 @@ def _do_auto_check(label="定时检查", user=None):
         pass
 
 
-def _schedule_next_check(user=None):
-    """安排下一次定时检查（由前一次检查完成时调用，形成闭环）。
-    user 必须显式落到具体账号：后台 Timer 线程没有请求上下文，
-    load_config() 不传 user 会回落到 default，导致登录账号的监控永远不跑。
-    """
-    _u = user or DEFAULT_USER
+def _schedule_next_check():
+    """安排下一次定时检查（由前一次检查完成时调用，形成闭环）。单用户版只有一条链。"""
+    global _auto_schedule_timer
     try:
-        cfg = load_config(_u)
+        cfg = load_config()
         if not cfg.get("auto_schedule_enabled", False):
             auto_log("定时检查已关闭，停止调度")
             with _auto_schedule_lock:
-                t = _auto_schedule_timers.pop(_u, None)
+                t = _auto_schedule_timer
+                _auto_schedule_timer = None
                 if t and t is not True:
                     t.cancel()
             return
         interval = _safe_auto_interval(cfg)
         with _auto_schedule_lock:
-            old = _auto_schedule_timers.get(_u)
+            old = _auto_schedule_timer
             if old and old is not True:
                 old.cancel()  # 换掉旧 Timer，避免重入时出现两条链
-            t = threading.Timer(interval, lambda: _run_scheduled_check(_u))
+            t = threading.Timer(interval, _run_scheduled_check)
             t.daemon = True
-            _auto_schedule_timers[_u] = t
+            _auto_schedule_timer = t
             t.start()
-        auto_log(f"下一次定时检查: {interval // 60} 分钟后（账号 {_u}）")
+        auto_log(f"下一次定时检查: {interval // 60} 分钟后")
     except Exception as e:
         with _auto_schedule_lock:
-            old = _auto_schedule_timers.pop(_u, None)
-            if old and old is not True:
-                old.cancel()
-        auto_log(f"安排定时检查失败（账号 {_u}）：{e}", "error")
+            t = _auto_schedule_timer
+            _auto_schedule_timer = None
+            if t and t is not True:
+                t.cancel()
+        auto_log(f"安排定时检查失败：{e}", "error")
         # 不 raise：调度链即便出错也要能自愈，见 _run_scheduled_check 的 finally 保底
 
 
-def _run_scheduled_check(user=None):
+def _run_scheduled_check():
     """定时器回调：执行检查，无论成功失败都安排下一次（异常不终结调度链）。"""
-    _u = user or DEFAULT_USER
     try:
-        _do_auto_check(label="定时检查", user=_u)
+        _do_auto_check(label="定时检查")
     except Exception as e:
-        auto_log(f"定时检查异常（账号 {_u}）：{e}", "error")
+        auto_log(f"定时检查异常：{e}", "error")
     finally:
         # 关键：即便本次检查抛异常，也要重新排下一次，否则整条链永久静默停摆
         try:
-            _schedule_next_check(user=_u)
+            _schedule_next_check()
         except Exception as e:
-            auto_log(f"重建定时检查失败（账号 {_u}）：{e}", "error")
+            auto_log(f"重建定时检查失败：{e}", "error")
 
 
 def start_auto_scheduler():
-    """启动定时检查调度器（由 main() 调用）。
-    遍历所有用户配置，为每个打开 auto_schedule_enabled 的账号各起一条 Timer；
-    已启动的账号幂等跳过。这样登录账号不叫 default 时也能正常自动下载。
-    """
-    users = [DEFAULT_USER]
-    try:
-        users.extend(u["username"] for u in db.list_users())
-    except Exception:
-        pass
-    for _u in dict.fromkeys(users):
-        cfg = load_config(_u)
-        if not cfg.get("auto_schedule_enabled", False):
-            continue
-        with _auto_schedule_lock:
-            if _u in _auto_schedule_timers:
-                continue
-            _auto_schedule_timers[_u] = True  # 占位，防重入
-        # 首次不立即检查，等一个间隔后再开始（避免启动时立即消耗请求额度）
-        _schedule_next_check(user=_u)
-
-
-def stop_auto_scheduler(user=None):
-    """停止定时检查调度器。user=None 停全部；传用户名只停该账号那条。"""
-    global _auto_schedule_timers
+    """启动定时检查调度器（由 main() 调用），幂等。单用户版只检查 default 配置一次。"""
+    global _auto_schedule_timer
+    cfg = load_config()
+    if not cfg.get("auto_schedule_enabled", False):
+        return
     with _auto_schedule_lock:
-        targets = list(_auto_schedule_timers.keys()) if user is None else [user]
-        for _u in targets:
-            t = _auto_schedule_timers.pop(_u, None)
-            if t and t is not True:
-                t.cancel()
+        if _auto_schedule_timer:
+            return
+        _auto_schedule_timer = True  # 占位，防重入
+    # 首次不立即检查，等一个间隔后再开始（避免启动时立即消耗请求额度）
+    _schedule_next_check()
+
+
+def stop_auto_scheduler():
+    """停止定时检查调度器。"""
+    global _auto_schedule_timer
+    with _auto_schedule_lock:
+        t = _auto_schedule_timer
+        _auto_schedule_timer = None
+        if t and t is not True:
+            t.cancel()
 
 
 def auto_log(msg, level="info"):
@@ -993,7 +778,6 @@ def auto_log(msg, level="info"):
             "ts": time.strftime("%H:%M:%S"),
             "msg": msg,
             "level": level,
-            "user": getattr(_auto_log_user, "user", DEFAULT_USER),
         })
         # 仅保留最近 1000 条，避免内存无限增长
         if len(_auto_log) > 1000:
@@ -1025,8 +809,8 @@ def _auto_submit(kind, params, retry_on_full=True):
 
     def _do_post():
         # 自带 X-Access-Token：非回环监听时 _guard 只认令牌，
-        # 而自调用没有会话 cookie，不带令牌会被 401 挡住（自动下载静默全挂）。
-        headers = {"Content-Type": "application/json", _INTERNAL_HEADER: _INTERNAL_TOKEN}
+        # 自调用没有浏览器注入的头，不带令牌会被 401 挡住（自动下载静默全挂）。
+        headers = {"Content-Type": "application/json"}
         if ACCESS_TOKEN:
             headers["X-Access-Token"] = ACCESS_TOKEN
         req = urllib.request.Request(url, data=data, headers=headers, method="POST")
@@ -1066,19 +850,16 @@ def _auto_submit(kind, params, retry_on_full=True):
         return False
 
 
-def _auto_download_up(api, uid, uname, seen=None, user=None):
+def _auto_download_up(api, uid, uname, seen=None):
     """自动下载UP主的最新内容（遵循下载类型设置）。
     逐批检查，遇到全部已下载的批就停止，不继续向后翻。
     seen: 本次检查的去重集合（跨UP主共享）。
-    user: 归属用户。自动检查跑在后台线程里，没有 handler，
-          _req_user_local 取不到当前用户，必须显式传下来，
-          否则去重查询和提交的下载都会落到 default 用户名下。
     """
     if seen is None:
         seen = set()
-    _user = user or DEFAULT_USER
+    _user = DEFAULT_USER
     try:
-        cfg = load_config(_user)
+        cfg = load_config()
         types = cfg.get("download_types") if "download_types" in cfg else ["投稿视频", "动态视频", "图文", "文字", "转发", "联合投稿"]
         cookie = cfg.get("sessdata", "")
         # 风控冷却：连续失败达到阈值则该 UP 冷却 N 分钟，本次跳过（避免被风控时全量狂打）
@@ -1199,7 +980,7 @@ def _auto_download_up(api, uid, uname, seen=None, user=None):
                         "title": (d.get("title") or d.get("text") or "")[:30],
                         "username": uname, "uid": uid, "cookie": cookie,
                         "task_type": "dynamic", "max_pages": max_pages,
-                        "user": _user,
+                        "user": DEFAULT_USER,
                     }
                     if _auto_submit("dynamic", params):
                         auto_log(f"{label} 已提交下载: {bvid} {d.get('title','')}")
@@ -1218,7 +999,7 @@ def _auto_download_up(api, uid, uname, seen=None, user=None):
                         "username": uname, "uid": uid,
                         "dynType": dyn_folder_type_from_dynamic(d),
                         "cookie": cookie, "task_type": "video", "max_pages": max_pages,
-                        "user": _user,
+                        "user": DEFAULT_USER,
                     }
                     if _auto_submit("video", params):
                         auto_log(f"{label} 已提交下载: {bvid} {d.get('title','')}")
@@ -1236,7 +1017,7 @@ def _auto_download_up(api, uid, uname, seen=None, user=None):
                         "title": (d.get("title") or d.get("text") or "")[:30],
                         "username": uname, "uid": uid, "cookie": cookie,
                         "task_type": "dynamic", "max_pages": max_pages,
-                        "user": _user,
+                        "user": DEFAULT_USER,
                     }
                     if _auto_submit("dynamic", params):
                         auto_log(f"{label} 已提交下载: {did}")
@@ -1290,7 +1071,6 @@ def _auto_download_up(api, uid, uname, seen=None, user=None):
 GET_ROUTES = {
     "/api/health": "_api_health",
     "/api/me": "_api_me",
-    "/api/admin/users": "_api_admin_list_users",
     "/api/search": "_api_search",
     "/api/videos": "_api_videos",
     "/api/dynamics": "_api_dynamics",
@@ -1315,13 +1095,6 @@ GET_ROUTES = {
 POST_ROUTES = {
     "/api/download/video": "_api_download_video",
     "/api/download/dynamic": "_api_download_dynamic",
-    "/api/register": "_api_register",
-    "/api/login": "_api_login",
-    "/api/logout": "_api_logout",
-    "/api/admin/users/create": "_api_admin_create_user",
-    "/api/admin/reset_password": "_api_admin_reset_password",
-    "/api/admin/set_role": "_api_admin_set_role",
-    "/api/admin/delete_user": "_api_admin_delete_user",
     "/api/config": "_api_save_config",
     "/api/check_cookie": "_api_check_cookie",
     "/api/history/clear": "_api_clear_history",
@@ -1357,8 +1130,6 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         params = parse_qs(parsed.query)
-        _sid, self.current_user = _resolve_session(self)
-        _req_user_local.user = self.current_user
 
         try:
             if not self._guard(path):
@@ -1377,8 +1148,6 @@ class Handler(BaseHTTPRequestHandler):
         """处理 POST 请求（设置cookie、发起下载）"""
         parsed = urlparse(self.path)
         path = parsed.path
-        _sid, self.current_user = _resolve_session(self)
-        _req_user_local.user = self.current_user
         try:
             if not self._guard(path):
                 return
@@ -1420,75 +1189,21 @@ class Handler(BaseHTTPRequestHandler):
         getattr(self, name)(payload)
 
     def _download_owner(self, data):
-        """下载归属用户：内部自调用信任 data.user，浏览器请求只认会话。
-
-        后台自动检查跑在 Timer/线程里，没有请求上下文（current_user=None），
-        只能靠 params.user 把归属账号带过来。若这里仍回落到 default，
-        去重就会拿 default 的历史去拦当前账号的新任务——表现为日志打了
-        「已提交下载」、HTTP 200，但任务面板里根本没有任务（假成功）。
-        浏览器请求则一律用会话用户，绝不信任前端传来的 user，防止越权污染他人去重。
-        """
-        if _is_internal_call(self) and data.get("user"):
-            return data.get("user")
-        return self.current_user or DEFAULT_USER
-
-    def _has_users(self):
-        """库里是否已有账号（带小缓存，避免每个请求都查一次 users 表）。"""
-        global _HAS_USERS_CACHE, _HAS_USERS_AT
-        now = time.time()
-        if _HAS_USERS_CACHE is not None and now - _HAS_USERS_AT < _HAS_USERS_TTL:
-            return _HAS_USERS_CACHE
-        try:
-            val = bool(db.count_users())
-        except Exception:
-            val = False
-        _HAS_USERS_CACHE, _HAS_USERS_AT = val, now
-        return val
+        """单用户版：所有下载归属固定为 DEFAULT_USER。"""
+        return DEFAULT_USER
 
     def _guard(self, path):
-        """访问控制：仅当监听地址非回环时才要求 token（默认 127.0.0.1 无需鉴权）。
+        """访问控制：非 /api/ 直接放行；/api/ 先过令牌门，再过 B站 SESSDATA 门。
 
-        返回 False 表示已拒绝并已写出 401 响应。
+        返回 False 表示已拒绝并已写出错误响应。
         """
         if not path.startswith("/api/"):
             return True
-        # 第 0 道：本进程内部自调用（自动下载提交任务）直接放行。
-        if _is_internal_call(self):
+        if path in _TOKEN_EXEMPT:
             return True
-        # 第一道：登录门禁。
-        # 库里一旦有账号，就说明这是「服务器部署」形态，未登录的请求一律拒绝。
-        # 不这么做的后果是：匿名访客会回落到 DEFAULT_USER，从而用 default 身份
-        # 读到 /api/config、/api/history，并写入 /api/history/clear、/api/config 等——
-        # 等于没有鉴权（这正是 haoch1.me 上线后被实测出来的问题）。
-        # 单机版库里没有账号，_has_users() 为 False，保持「双击即可用」。
-        if self._has_users() and not self.current_user:
-            # 有效 access_token 也视作已授权（脚本/CLI 场景）；管理端点另有
-            # _require_admin/_require_sync_admin 校验真实登录身份，不受此影响。
-            if path not in _ANON_ALLOWED and not self._has_valid_token():
-                self._json({"error": "未登录", "hint": "请先登录"}, 401)
-                return False
-        # 第二道：令牌门禁（仅在非回环监听时启用，用于脚本/CLI 直连）。
-        #
-        # 关键：已经用账号密码登录过的浏览器不能再被令牌拦。否则服务器形态下
-        # 会出现「登录成功了但每个接口都 401」——因为会话 cookie 和 access_token
-        # 是两套互不相干的东西。这里让已登录会话直接通过。
-        #
-        # 登录闭环这 4 个接口也免令牌：否则「令牌从哪来」是死循环，以前只能靠
-        # 「打开首页无条件下发 cookie」来解锁，那等于把令牌发给任何匿名访客。
-        # 现在浏览器侧走账号密码、脚本侧走令牌，两条入口互不依赖。
-        if ACCESS_TOKEN is not None:
-            if self.current_user or path in _TOKEN_EXEMPT:
-                pass  # 已登录会话 / 登录闭环接口，跳过令牌检查
-            elif self._has_valid_token():
-                pass
-            else:
-                self._json({"error": "unauthorized", "hint": "需要访问令牌（见 config.json 的 access_token）"}, 401)
-                return False
-        # 第三道：B站登录门禁。
-        # 只检查「当前用户是否配置了 SESSDATA」，不做网络校验——网络校验放在前端
-        # verifyCookie()，且只在确认 expired 时才拦；风控/网络异常一律放行+警告。
-        # 这样既满足「没填就不能搜索/看动态」，又不会因为后端频繁打 nav 触发风控。
-        # 内部自调用（自动下载）在第 0 道已放行，不受影响。
+        if ACCESS_TOKEN is not None and not self._has_valid_token():
+            self._json({"error": "unauthorized", "hint": "需要访问令牌（见 config.json 的 access_token）"}, 401)
+            return False
         if path in _BILI_ROUTES and not self._bili_login_ready():
             self._json({
                 "error": "未设置 B站 SESSDATA，请先设置 Cookie 或扫码登录",
@@ -1501,7 +1216,7 @@ class Handler(BaseHTTPRequestHandler):
     def _bili_login_ready(self):
         """当前用户是否已配置 SESSDATA（仅判空，不发起网络请求）。"""
         try:
-            cfg = load_config(self.current_user or DEFAULT_USER)
+            cfg = load_config()
         except Exception:
             return False
         return bool((cfg.get("sessdata") or "").strip())
@@ -1545,7 +1260,7 @@ class Handler(BaseHTTPRequestHandler):
         # 2) 查询串 ?token=...
         if not tok:
             tok = (parse_qs(urlparse(self.path).query).get("token") or [""])[0]
-        # 3) cookie（浏览器访问首页时由服务端下发，自动携带）
+        # 3) cookie（兼容旧客户端；服务端不再下发令牌 cookie）
         if not tok:
             for part in (self.headers.get("Cookie") or "").split(";"):
                 k, _, v = part.strip().partition("=")
@@ -1589,11 +1304,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(content)))
         # 禁用静态文件缓存，避免浏览器沿用旧的 app.js/index.html（前端改动后必须强刷才生效）
         self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
-        # 这里以前会在 filename == "index.html" 时无条件下发 access_token cookie。
-        # 后果：任何一个匿名访客只要打开首页，就拿到了访问令牌——
-        # 令牌门禁对公网形同虚设（haoch1.me 实测过）。
-        # 令牌现在只服务于脚本/CLI（X-Access-Token 头或 ?token=），浏览器侧一律走登录会话，
-        # 所以首页不再需要下发任何 cookie。
+        # 首页不再下发令牌 cookie：浏览器拿到 access_token 后由前端在 /api/ 请求上
+        # 注入 X-Access-Token 头，令牌门禁对未带令牌的匿名访客仍然有效。
         self.end_headers()
         self.wfile.write(content)
 
@@ -1651,7 +1363,7 @@ class Handler(BaseHTTPRequestHandler):
         cookie = params.get("cookie", [""])[0]
         # 前端未传 cookie 时，从服务端配置兜底取 SESSDATA（与下载逻辑一致）
         if not cookie:
-            cookie = load_config(self.current_user or DEFAULT_USER).get("sessdata", "")
+            cookie = load_config().get("sessdata", "")
 
         api = BilibiliAPI(cookie) if cookie else BilibiliAPI()
         uid = api.parse_uid(query)
@@ -1763,7 +1475,7 @@ class Handler(BaseHTTPRequestHandler):
         user["last_post_url"] = last_post_url
 
         # 读取下载历史，标记已下载的项目（按当前登录用户隔离）
-        _user = self.current_user or DEFAULT_USER
+        _user = DEFAULT_USER
         _vids = [v.get("bvid", "") for v in videos if v.get("bvid")]
         _dids = [str(d.get("id", "")) for d in dynamics]
         _dbvids = [str(d.get("bvid", "")) for d in dynamics if d.get("bvid")]
@@ -1817,7 +1529,7 @@ class Handler(BaseHTTPRequestHandler):
 
         # 前端未传 cookie 时，从服务端配置兜底取 SESSDATA（与搜索/下载逻辑一致）
         if not cookie:
-            cookie = load_config(self.current_user or DEFAULT_USER).get("sessdata", "")
+            cookie = load_config().get("sessdata", "")
 
         api = BilibiliAPI(cookie) if cookie else BilibiliAPI()
         try:
@@ -1847,7 +1559,7 @@ class Handler(BaseHTTPRequestHandler):
                 _logger.info("视频深页受限但沿用 last_total uid=%s page=%s last_total=%s", uid, page, last_total)
 
             # 标记已下载（按当前登录用户隔离）
-            _user = self.current_user or DEFAULT_USER
+            _user = DEFAULT_USER
             hit_d, hit_b = db.is_downloaded_many(
                 dyids=[str(v.get("dyid", "")) for v in videos],
                 bvids=[v.get("bvid", "") for v in videos],
@@ -1885,7 +1597,7 @@ class Handler(BaseHTTPRequestHandler):
 
         # 前端未传 cookie 时，从服务端配置兜底取 SESSDATA
         if not cookie:
-            cookie = load_config(self.current_user or DEFAULT_USER).get("sessdata", "")
+            cookie = load_config().get("sessdata", "")
 
         api = BilibiliAPI(cookie) if cookie else BilibiliAPI()
         per_page = 12
@@ -1949,7 +1661,7 @@ class Handler(BaseHTTPRequestHandler):
 
         # 标记已下载（与服务端历史比对；前端还会用本地集合再合并）。
         # 用批量查询取代逐条 is_downloaded：一页 12 条 = 1 条 SQL 而非 12 次连接。
-        _user = self.current_user or DEFAULT_USER
+        _user = DEFAULT_USER
         _dids = [str(d.get("id", "")) for d in page_items]
         _bvids = [str(d.get("bvid", "")) for d in page_items if d.get("bvid")]
         hit_dids, hit_bvids = db.is_downloaded_many(_dids, _bvids, user=_user)
@@ -1978,7 +1690,7 @@ class Handler(BaseHTTPRequestHandler):
         # 前端未传 cookie 时，从服务端配置兜底取 SESSDATA，保证下载用登录态
         _user = self._download_owner(data)
         if not cookie:
-            cookie = load_config(_user).get("sessdata", "")
+            cookie = load_config().get("sessdata", "")
 
         if not bvid:
             self._json({"error": "缺少BV号"})
@@ -2008,7 +1720,7 @@ class Handler(BaseHTTPRequestHandler):
             "source": data.get("source") or "",          # watchlater / favorites（我的来源归档）
             "self_name": data.get("self_name") or "",     # B站昵称（下载目录顶层，服务端会用 SESSDATA 权威复核）
             "fav_name": data.get("fav_name") or "",       # 收藏夹名字（仅 favorites 来源，用于二级子目录）
-            "user": _user,                                # 下载归属用户（历史写入与去重都按它）
+            "user": DEFAULT_USER,                                # 下载归属用户（历史写入与去重都按它）
         }
         task_id = self._submit_download("video", params)
         self._json({"task_id": task_id})
@@ -2019,7 +1731,7 @@ class Handler(BaseHTTPRequestHandler):
         if not bvid:
             self._json({"error": "缺少BV号"}, 400)
             return
-        cookie = load_config(self.current_user or DEFAULT_USER).get("sessdata", "")
+        cookie = load_config().get("sessdata", "")
         api = BilibiliAPI(cookie) if cookie else BilibiliAPI()
         try:
             data = api.get_video_pages(bvid)
@@ -2037,7 +1749,7 @@ class Handler(BaseHTTPRequestHandler):
         if not bvids:
             self._json({"bvids": {}})
             return
-        cookie = load_config(self.current_user or DEFAULT_USER).get("sessdata", "")
+        cookie = load_config().get("sessdata", "")
         api = BilibiliAPI(cookie) if cookie else BilibiliAPI()
         try:
             data = api.get_video_pages_batch(bvids)
@@ -2054,7 +1766,7 @@ class Handler(BaseHTTPRequestHandler):
         # 前端未传 cookie 时，从服务端配置兜底取 SESSDATA
         _user = self._download_owner(data)
         if not cookie:
-            cookie = load_config(_user).get("sessdata", "")
+            cookie = load_config().get("sessdata", "")
         dynamic_id = dynamic.get("id", "unknown")
         page = data.get("page")  # 可选：只下载指定分P
 
@@ -2088,7 +1800,7 @@ class Handler(BaseHTTPRequestHandler):
             "uid": data.get("uid", ""), "qn": data.get("qn") or _DEFAULT_QN,
             "title": dynamic.get("title", dynamic.get("text", "")[:30]),
             "task_type": type_label, "page": page or None,
-            "user": _user,                                # 下载归属用户（历史写入与去重都按它）
+            "user": DEFAULT_USER,                                # 下载归属用户（历史写入与去重都按它）
         }
         task_id = self._submit_download("dynamic", params)
         self._json({"task_id": task_id})
@@ -2150,9 +1862,9 @@ class Handler(BaseHTTPRequestHandler):
                     update_task(task_id, "done", 100, "已完成（资源已下载，已跳过）")
                     return
             cookie = params.get("cookie", "")
-            # 线程池里没有 handler，_req_user_local 不会自动带上用户；
+            # 线程池里没有 handler，请求上下文 不会自动带上用户；
             # 显式指定 owner，否则会读到 default 用户的配置（下载目录/画质全错）。
-            cfg = load_config(_owner)
+            cfg = load_config()
             # 画质以全局 config.qn 为准（"下载设置"为唯一权威；自动下载也读同一字段，二者统一）
             qn = int(cfg.get("qn") or _DEFAULT_QN)
             folder_tpl = cfg.get("folder_template") or None
@@ -2165,7 +1877,7 @@ class Handler(BaseHTTPRequestHandler):
             api = BilibiliAPI(cookie, proxy=cfg.get("proxy", ""), speed_limit=cfg.get("speed_limit", 0)) if cookie else BilibiliAPI(proxy=cfg.get("proxy", ""), speed_limit=cfg.get("speed_limit", 0))
             # 统一归档结构：下载根/网页账号/B站昵称/来源...（稍后再看、收藏夹、直接搜UP主、动态一致）
             #   例：downloads/mmmmmmmmmn8023/好chi/稍后再看/视频/{标题}.mp4
-            _dl_root = os.path.normpath(get_download_base(_owner))
+            _dl_root = os.path.normpath(get_download_base())
             # 历史配置里 download_dir 可能已带一层网页账号名，剥掉避免重复叠加
             if os.path.basename(_dl_root) == str(_owner):
                 _dl_root = os.path.dirname(_dl_root)
@@ -2322,12 +2034,12 @@ class Handler(BaseHTTPRequestHandler):
         JSON）不会出现在响应里。前端本来也不用 params，重试在服务端用完整字典。
         """
         _autoclean_tasks()
-        self._json({"tasks": snapshot_tasks(user=self.current_user or DEFAULT_USER)})
+        self._json({"tasks": snapshot_tasks()})
 
     def _api_cancel_task(self, data):
         """取消一条进行中/排队的下载任务。"""
         task_id = data.get("task_id", "")
-        t = get_task(task_id, user=self.current_user or DEFAULT_USER)
+        t = get_task(task_id)
         if not t:
             self._json({"ok": False, "error": "任务不存在"})
             return
@@ -2352,7 +2064,7 @@ class Handler(BaseHTTPRequestHandler):
     def _api_retry_task(self, data):
         """重试一条失败/已取消的任务（用其保存的 params 重新入队）。"""
         task_id = data.get("task_id", "")
-        t = get_task(task_id, user=self.current_user or DEFAULT_USER)
+        t = get_task(task_id)
         if not t:
             self._json({"ok": False, "error": "任务不存在"})
             return
@@ -2360,7 +2072,7 @@ class Handler(BaseHTTPRequestHandler):
         dup_key = self._task_bvid(t) if params else ""
         # 去重：若已有同 bvid/动态 id 的进行中任务，跳过重复提交，避免列表出现重复任务
         if dup_key:
-            for tid, ot in snapshot_tasks(public=False, user=self.current_user or DEFAULT_USER).items():
+            for tid, ot in snapshot_tasks(public=False).items():
                 if tid == task_id:
                     continue
                 if ot.get("status") in TASK_ACTIVE_STATUS and self._task_bvid(ot) == dup_key:
@@ -2387,7 +2099,7 @@ class Handler(BaseHTTPRequestHandler):
         targets = ("done",) if scope != "all" else ("done", "error", "cancelled")
         removed = 0
         with tasks_lock:
-            _owner = self.current_user or DEFAULT_USER
+            _owner = DEFAULT_USER
             for tid in list(download_tasks.keys()):
                 _task_owner = (download_tasks[tid].get("params") or {}).get("user") or DEFAULT_USER
                 if _task_owner == _owner and download_tasks[tid].get("status") in targets:
@@ -2401,12 +2113,12 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "removed": removed, "active_kept": active})
 
     def _api_history(self, _payload=None):
-        self._json(db.load_history(self.current_user))
+        self._json(db.load_history(DEFAULT_USER))
 
     def _api_clear_history(self, data=None):
         data = data or {}
         uid = str(data.get("uid") or "").strip()
-        db.clear_history(uid, self.current_user)
+        db.clear_history(uid, DEFAULT_USER)
         self._json({"ok": True, "uid": uid or None})
 
     def _api_history_remove(self, data):
@@ -2415,13 +2127,10 @@ class Handler(BaseHTTPRequestHandler):
         if not dyid and not bvid:
             self._json({"error": "missing dyid/bvid"}, 400)
             return
-        db.remove_history(dyid, bvid, self.current_user)
+        db.remove_history(dyid, bvid, DEFAULT_USER)
         self._json({"ok": True})
 
     def _api_sync_reset_failed(self, _payload=None):
-        if not self.current_user or not db.is_admin(self.current_user):
-            self._json({"error": "需要管理员权限"}, 403)
-            return
         if SYNC is None:
             self._json({"error": "同步模块未启用"}, 404)
             return
@@ -2458,7 +2167,6 @@ class Handler(BaseHTTPRequestHandler):
             data = {k: v for k, v in data.items() if k in _allowed}
         # 不参与热更新、或只允许服务端/环境决定的键，单独拦掉
         data.pop("access_token", None)
-        data.pop("allow_register", None)
         config.update(data)
         save_config(config)
         # 若涉及 TLS 校验开关，立即同步到运行中的 API 客户端
@@ -2466,8 +2174,7 @@ class Handler(BaseHTTPRequestHandler):
             bilibili.VERIFY_SSL = not config.get("insecure_tls", False)
         # 如果保存的配置涉及定时检查，重建调度器
         if "auto_interval" in data or "auto_schedule_enabled" in data:
-            _u = getattr(_req_user_local, "user", None) or DEFAULT_USER
-            stop_auto_scheduler(user=_u)
+            stop_auto_scheduler()
             start_auto_scheduler()
         self._json({"ok": True, "has_sessdata": bool(config.get("sessdata")),
                     "dropped_keys": dropped})
@@ -2484,8 +2191,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "error": "检查过于频繁，请 5 秒后再试"}, 429)
             return
         _last_auto_check_ts = now
-        _user = self.current_user or DEFAULT_USER
-        threading.Thread(target=lambda: _do_auto_check(label="手动检查", user=_user), daemon=True).start()
+        threading.Thread(target=lambda: _do_auto_check(label="手动检查"), daemon=True).start()
         self._json({"ok": True})
 
     def _api_auto_status(self, data):
@@ -2494,8 +2200,7 @@ class Handler(BaseHTTPRequestHandler):
         复用动态缓冲(_ensure_dyn_buffer / _DYN_STATE，TTL 5 分钟)，与手动检查/动态页共享，
         前端每切到监控页不会狂打接口（同一 UP 5 分钟内只打一次真实请求）。
         """
-        _user = self.current_user or DEFAULT_USER
-        _cfg = load_config(_user)
+        _cfg = load_config()
         uids_data = _sanitize_auto_uids(data.get("uids") or _cfg.get("auto_uids") or [])
         cookie = _cfg.get("sessdata", "")
         types = _cfg.get("download_types") if "download_types" in _cfg else ["投稿视频", "动态视频", "图文", "文字", "转发", "联合投稿"]
@@ -2512,7 +2217,7 @@ class Handler(BaseHTTPRequestHandler):
                 hit_d, hit_b = db.is_downloaded_many(
                     [str(d.get("id", "")) for d in (items or [])],
                     [str(d.get("bvid", "")) for d in (items or []) if d.get("bvid")],
-                    user=_user,
+                    user=DEFAULT_USER,
                 )
                 new = []
                 for d in (items or []):
@@ -2538,19 +2243,14 @@ class Handler(BaseHTTPRequestHandler):
             after = int(params.get("after", ["0"])[0])
         except Exception:
             after = 0
-        _viewer = self.current_user or DEFAULT_USER
         with _auto_log_lock:
-            logs = [x for x in _auto_log
-                    if x["id"] > after and x.get("user", DEFAULT_USER) == _viewer]
+            logs = [x for x in _auto_log if x["id"] > after]
             last_id = _auto_log[-1]["id"] if _auto_log else 0
         running = _auto_busy
         self._json({"logs": logs, "last_id": last_id, "running": running})
 
     def _api_logs_download(self, _payload=None):
-        """下载日志文件（仅管理员；最多 8MB，避免大日志拖垮服务）"""
-        if not self.current_user or not db.is_admin(self.current_user):
-            self._json({"error": "需要管理员权限"}, 403)
-            return
+        """下载日志文件（最多 8MB，避免大日志拖垮服务）"""
         log_path = os.path.join(LOGS_DIR, "server.log")
         if not os.path.isfile(log_path):
             self._json({"error": "日志文件不存在"}, 404)
@@ -2571,141 +2271,20 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(content.encode("utf-8"))
 
     # ========================================================
-    # 多用户认证端点（自建账号 + 会话 Cookie）
+    # 系统状态 / 令牌门禁探测端点
     # ========================================================
-    def _session_cookie(self, sid, max_age=SESSION_TTL):
-        """会话 Cookie。
-
-        Secure 只在走 HTTPS 时才加：服务器部署是 Caddy 终止 TLS 后以 http 反代给
-        应用，应用侧看到的永远是明文 http，但它对外是 https。判断依据是
-        X-Forwarded-Proto（Caddy 会带），回落到本机是否非回环监听。
-
-        早期实现无条件写 Secure，导致「docker 里跑、不挂 Caddy 直接 http://ip:8000」
-        或「本地 python server.py 直连」时浏览器直接丢弃该 cookie —— 表现为登录接口
-        返回 ok、紧接着 /api/me 仍是未登录，且每次刷新都要重登。
-        """
-        proto = (self.headers.get("X-Forwarded-Proto") or "").lower()
-        secure = "https" if proto == "https" else ""
-        # HTTPS 下用 __Host- 前缀（要求 Secure + Path=/ + 无 Domain），
-        # 子域无法再覆盖本会话 cookie；纯 HTTP 直连仍用普通 sid，否则浏览器会拒收。
-        name = "__Host-sid" if secure else "sid"
-        parts = ["%s=%s" % (name, sid), "HttpOnly", "SameSite=Lax", "Path=/", "Max-Age=%d" % max_age]
-        if secure:
-            parts.insert(1, "Secure")
-        return "; ".join(parts)
-
-    def _stale_cookie_clear(self):
-        """清掉「另一套命名」下的历史会话 cookie。
-
-        同一个浏览器里可能同时残留旧版的 sid= 与本版下发的 __Host-sid=。
-        不清掉的话，旧值会一直跟着每个请求走（虽然 _resolve_session 已经能跳过
-        失效项），而且这个响应头与主 cookie 同名不同前缀，互不干扰。
-        """
-        proto = (self.headers.get("X-Forwarded-Proto") or "").lower()
-        name = "sid" if proto == "https" else "__Host-sid"
-        return "%s=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax" % name
-
-    def _api_register(self, data):
-        username = (data.get("username") or "").strip()
-        password = data.get("password") or ""
-        if not username or not password:
-            self._json({"error": "用户名和密码均不能为空"})
-            return
-        # 已初始化过（库里已有账号）就默认不再接受自助注册：
-        # 否则任何人打开站点都能注册进来，账号体系等于对公网开放。
-        # 首个账号（初始化管理员）仍然允许，这样服务器形态可以自助开局；
-        # 之后要加人请用管理员的 /api/admin/users/create，
-        # 或显式设 allow_register=true / BILI_DL_ALLOW_REGISTER=1 重新开放。
-        first_user = not self._has_users()
-        if not first_user and not _register_allowed():
-            self._json({"error": "已关闭注册，请联系管理员开通账号"}, 403)
-            return
-        # 单机版（回环监听、库里没账号）不需要账号体系：注册进来反而会让
-        # 后续所有请求都要求登录，把「双击即可用」弄坏。首次部署服务器（非回环）
-        # 才需要这个入口来建第一个管理员。
-        if first_user and ACCESS_TOKEN is None:
-            self._json({"error": "单机版无需注册，直接用默认身份即可"}, 400)
-            return
-        try:
-            # 首个账号自动成为管理员：否则服务器部署后没人能进「用户管理」，
-            # 只能靠 .env 里的 ADMIN_USER/ADMIN_PASSWORD 引导，或者手工改库。
-            db.create_user(username, password, role="admin" if first_user else "user")
-        except ValueError as e:
-            self._json({"error": str(e)})
-            return
-        sid = _new_session(username)
-        _reset_has_users_cache()
-        self._json({"ok": True, "user": username, "is_admin": db.is_admin(username)},
-                    extra_headers=[("Set-Cookie", self._session_cookie(sid)),
-                                   ("Set-Cookie", self._stale_cookie_clear())])
-
-    def _api_login(self, data):
-        username = (data.get("username") or "").strip()
-        password = data.get("password") or ""
-        rec = db.get_user(username)
-        if not rec or not db.verify_password(password, rec["salt"], rec["password_hash"]):
-            # 401 而不是 200：登录失败是「未通过鉴权」，不是「请求成功但内容为空」。
-            # 监控/脚本据此判断，才不会把错误密码当成登录成功。
-            self._json({"error": "用户名或密码错误"}, 401)
-            return
-        sid = _new_session(username)
-        self._json({"ok": True, "user": username, "is_admin": db.is_admin(username)},
-                    extra_headers=[("Set-Cookie", self._session_cookie(sid)),
-                                   ("Set-Cookie", self._stale_cookie_clear())])
-
-    def _api_logout(self, data):
-        _del_session_all(self)
-        self._json({"ok": True},
-                    extra_headers=[("Set-Cookie", self._session_cookie("", 0)),
-                                   ("Set-Cookie", self._stale_cookie_clear())])
-
     def _api_health(self, _payload=None):
         """容器健康探针：匿名可访问、不碰任何用户数据，只报存活。"""
         self._json({"ok": True})
 
     def _api_me(self, _payload=None):
-        """当前会话身份。
-
-        needs_login 是前端决定「是否弹登录框」的唯一依据，刻意区分两种未登录：
-          - 库里一个账号都没有（单机使用）→ needs_login=False，直接进主界面，
-            否则本地单机版一启动就被登录框挡住，完全不可用；
-          - 已有账号但当前没有有效会话（服务器部署）→ needs_login=True。
-        """
-        has_users = False
-        try:
-            has_users = bool(db.list_users())
-        except Exception:
-            has_users = False
-        # 注册开关也告诉前端：已初始化且未放开注册时，登录框里不该显示「注册」页签，
-        # 否则用户填完才收到 403，白填一遍。
-        # 判据是「是否以可以注册的方式开局」：
-        #   - 库里没账号 + 非回环监听（ACCESS_TOKEN 已启用）→ 服务器首次部署，要显示注册入口，
-        #     否则没人能建出第一个账号，站点彻底进不去；
-        #   - 库里没账号 + 回环监听 → 单机版，默认用户直接可用，注册入口纯属干扰，不显示；
-        #   - 库里已有账号 → 只有管理员放开注册才显示。
-        if not has_users:
-            can_register = ACCESS_TOKEN is not None
-        else:
-            can_register = bool(not self.current_user and _register_allowed())
-        self._json({"user": self.current_user or None,
-                    "default": self.current_user is None,
-                    "needs_login": bool(has_users and not self.current_user),
-                    "can_register": bool(can_register),
-                    "is_admin": bool(self.current_user and db.is_admin(self.current_user))})
+        """前端据此决定是否弹 access_token 口令框。"""
+        self._json({"ok": True, "needs_token": ACCESS_TOKEN is not None})
 
     # ---- 云端同步（百度网盘）----
     def _require_sync_admin(self):
-        """同步设置是全局的：有账号体系时要求管理员；纯单机（无任何账号）时放行。"""
-        if self.current_user and db.is_admin(self.current_user):
-            return True
-        try:
-            has_users = bool(db.list_users())
-        except Exception:
-            has_users = False
-        if not has_users:
-            return True
-        self._json({"error": "需要管理员权限"}, 403)
-        return False
+        """单用户版：同步接口对已通过令牌门的请求放行。"""
+        return True
 
     def _api_sync_status(self, params=None):
         if not self._require_sync_admin():
@@ -2762,74 +2341,6 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json(SYNC.authorize((data or {}).get("code") or ""))
 
-    # ---- 管理员后台 ----
-    def _require_admin(self):
-        """校验当前会话为管理员；非管理员时直接回写错误并返回 False。"""
-        if not self.current_user:
-            self._json({"error": "未登录"}, 401)
-            return False
-        if not db.is_admin(self.current_user):
-            self._json({"error": "需要管理员权限"}, 403)
-            return False
-        return True
-
-    def _api_admin_list_users(self, _payload=None):
-        if not self._require_admin():
-            return
-        self._json({"users": db.list_users()})
-
-    def _api_admin_create_user(self, data):
-        if not self._require_admin():
-            return
-        username = (data.get("username") or "").strip()
-        password = data.get("password") or ""
-        role = data.get("role") or "user"
-        try:
-            db.create_user(username, password, role)
-        except ValueError as e:
-            self._json({"error": str(e)})
-            return
-        self._json({"ok": True, "user": username})
-
-    def _api_admin_reset_password(self, data):
-        if not self._require_admin():
-            return
-        username = (data.get("username") or "").strip()
-        new_pw = data.get("new_password") or ""
-        try:
-            db.reset_user_password(username, new_pw)
-            _del_sessions_for_user(username)
-        except ValueError as e:
-            self._json({"error": str(e)})
-            return
-        self._json({"ok": True})
-
-    def _api_admin_set_role(self, data):
-        if not self._require_admin():
-            return
-        username = (data.get("username") or "").strip()
-        role = data.get("role") or "user"
-        try:
-            db.set_user_role(username, role)
-            _del_sessions_for_user(username)
-        except ValueError as e:
-            self._json({"error": str(e)})
-            return
-        self._json({"ok": True})
-
-    def _api_admin_delete_user(self, data):
-        if not self._require_admin():
-            return
-        username = (data.get("username") or "").strip()
-        delete_history = bool(data.get("delete_history"))
-        try:
-            db.delete_user(username, delete_history)
-            _del_sessions_for_user(username)
-        except ValueError as e:
-            self._json({"error": str(e)})
-            return
-        self._json({"ok": True})
-
     def _api_check_cookie(self, src):
         """验证 SESSDATA 是否有效，返回登录状态（供前端显示 + 下载前预检）"""
         # 兼容 GET(parse_qs, 值为列表) 和 POST(dict)
@@ -2839,7 +2350,7 @@ class Handler(BaseHTTPRequestHandler):
             cookie = src.get("cookie", [""])[0] if src.get("cookie") else ""
         # 若未显式传入，尝试从当前登录用户的配置读取
         if not cookie:
-            cookie = load_config(self.current_user).get("sessdata", "")
+            cookie = load_config().get("sessdata", "")
         if not cookie:
             self._json({"login": False, "code": -101, "msg": "未设置 SESSDATA"})
             return
@@ -2879,7 +2390,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_self(self, params):
         """返回当前登录用户的信息（头像/昵称/UID/等级），供前端『我的』栏展示。"""
-        cookie = params.get("cookie", [""])[0] or load_config(self.current_user or DEFAULT_USER).get("sessdata", "")
+        cookie = params.get("cookie", [""])[0] or load_config().get("sessdata", "")
         if not cookie:
             self._json({"login": False})
             return
@@ -2892,7 +2403,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_watchlater(self, params):
         """返回登录用户的『稍后再看』列表。"""
-        cookie = params.get("cookie", [""])[0] or load_config(self.current_user or DEFAULT_USER).get("sessdata", "")
+        cookie = params.get("cookie", [""])[0] or load_config().get("sessdata", "")
         if not cookie:
             self._json({"error": "未设置 SESSDATA，无法获取稍后再看", "code": -101})
             return
@@ -2905,7 +2416,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_favorites(self, params):
         """返回登录用户创建的收藏夹列表（每个收藏夹含首页资源）。"""
-        cookie = params.get("cookie", [""])[0] or load_config(self.current_user or DEFAULT_USER).get("sessdata", "")
+        cookie = params.get("cookie", [""])[0] or load_config().get("sessdata", "")
         if not cookie:
             self._json({"error": "未设置 SESSDATA，无法获取收藏夹", "code": -101})
             return
@@ -2937,8 +2448,7 @@ class Handler(BaseHTTPRequestHandler):
             buf = BytesIO()
             img.save(buf, format="PNG")
             b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-            _qr_user = self.current_user or DEFAULT_USER
-            st = _get_qr_state(_qr_user)
+            st = _get_qr_state()
             with _qr_lock:
                 st["qrcode_key"] = gen["qrcode_key"]
                 st["image"] = b64
@@ -2954,8 +2464,7 @@ class Handler(BaseHTTPRequestHandler):
         """轮询扫码状态。前端传入 qrcode_key（或直接用服务端缓存的）。
         成功时把完整 cookie 同步进配置（sessdata 取 SESSDATA 值），并回传登录信息。
         """
-        _qr_user = self.current_user or DEFAULT_USER
-        st = _get_qr_state(_qr_user)
+        st = _get_qr_state()
         key = (data or {}).get("qrcode_key") or st.get("qrcode_key")
         if not key:
             self._json({"ok": False, "error": "请先生成二维码"})
@@ -2980,8 +2489,7 @@ class Handler(BaseHTTPRequestHandler):
                 if part.startswith("SESSDATA="):
                     sess = part[len("SESSDATA="):]
                     break
-            _user = _qr_user
-            cfg = load_config(_user)
+            cfg = load_config()
             if not sess:
                 # 理论上不会走到这里（qr_poll 已校验 cookie 含 SESSDATA）
                 self._json({"ok": False, "error": "登录成功但未取到 SESSDATA，登录态无效"})
@@ -2989,7 +2497,7 @@ class Handler(BaseHTTPRequestHandler):
             # sessdata 字段只存 SESSDATA 的值本身（不含 "SESSDATA=" 前缀），
             # 其它接口自行拼 "SESSDATA=" + 值；不再兜底存整串，避免混入其它字段。
             cfg["sessdata"] = sess
-            save_config(cfg, _user)
+            save_config(cfg)
             bilibili.VERIFY_SSL = not cfg.get("insecure_tls", False)
             # 用新 cookie 取登录信息，回传前端
             info = BilibiliAPI(cookie).get_self_info() if cookie else {"login": False}
@@ -3005,7 +2513,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_qr_status(self, _payload=None):
         """查询当前二维码的剩余有效期与最近状态（供前端刷新倒计时/过期判定）。"""
-        st = _get_qr_state(self.current_user or DEFAULT_USER)
+        st = _get_qr_state()
         with _qr_lock:
             expires = st.get("expires_at", 0)
             remain = max(0, int(expires - time.time()))
@@ -3089,13 +2597,6 @@ def main():
     os.makedirs(DOWNLOAD_DIR, exist_ok=True)
     # 初始化下载历史数据库（SQLite），首次运行自动建表 + 迁移
     db.init_db()
-    # 启动引导：若 .env 配置了 ADMIN_USER / ADMIN_PASSWORD，确保该管理员账号存在
-    # 且密码/角色以 .env 为准（忘记密码时改 .env 重启即可重置）
-    _admin_user = os.environ.get("ADMIN_USER", "").strip()
-    _admin_pass = os.environ.get("ADMIN_PASSWORD", "").strip()
-    if _admin_user and _admin_pass:
-        db.ensure_admin_user(_admin_user, _admin_pass)
-        print(f"  管理员账号已就绪: {_admin_user}")
     cfg = load_config()
     # 根据配置初始化 TLS 校验开关（默认 insecure_tls=true → 不校验，兼容代理/抓包）
     bilibili.VERIFY_SSL = not cfg.get("insecure_tls", False)
@@ -3119,9 +2620,8 @@ def main():
         ACCESS_TOKEN = _get_access_token(cfg) or None
         if ACCESS_TOKEN:
             print(f"[安全] 正在监听非回环地址 {host}:{PORT}，已启用鉴权。")
-            print("       浏览器：打开站点注册账号（首个账号自动成为管理员），之后用账号密码登录。")
+            print("       浏览器：打开站点后输入 access_token 口令，前端会在 /api/ 请求上注入 X-Access-Token 头。")
             print("       脚本/CLI：请求头带 X-Access-Token 或查询串 ?token=，令牌见 config.json。")
-            print("       自助注册默认只在初始化时开放；需要放开请把 allow_register 设为 true。")
         else:
             print("[警告] 非回环监听但生成访问令牌失败，接口可能拒绝服务。")
     print("=" * 50)

@@ -373,20 +373,16 @@ TASK_PUBLIC_FIELDS = (
 TASK_ACTIVE_STATUS = ("queued", "downloading", "merging", "cancelling", "retrying")
 
 
-def get_task(task_id, user=None):
-    """取一条任务的浅拷贝。user 非空时只返回属于该用户的任务。"""
+def get_task(task_id):
+    """取一条任务的浅拷贝。"""
     with tasks_lock:
         t = download_tasks.get(task_id)
         if not t:
             return None
-        if user is not None:
-            owner = (t.get("params") or {}).get("user") or "default"
-            if owner != user:
-                return None
         return dict(t)
 
 
-def snapshot_tasks(public=True, user=None):
+def snapshot_tasks(public=True):
     """返回全部任务快照。
 
     public=True（默认）：只保留 TASK_PUBLIC_FIELDS，剔除 params（含 cookie）等敏感数据，
@@ -394,9 +390,6 @@ def snapshot_tasks(public=True, user=None):
     """
     with tasks_lock:
         items = [(tid, dict(t)) for tid, t in download_tasks.items()]
-    if user is not None:
-        items = [(tid, t) for tid, t in items
-                 if ((t.get("params") or {}).get("user") or "default") == user]
     if not public:
         return {tid: t for tid, t in items}
     out = {}

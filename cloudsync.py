@@ -4,7 +4,7 @@ cloudsync.py - 下载目录 → 百度网盘 自动同步
 背景：本项目部署在服务器上，下载完成的资源希望自动备份到百度网盘。
 
 实现方式（刻意做得「笨」但可靠）：
-  1. 后台线程定时【扫描】所有用户的下载目录，找出新文件，而不是在下载代码里
+  1. 后台线程定时【扫描】下载目录，找出新文件，而不是在下载代码里
      逐个埋钩子 —— 这样历史文件、手动放进目录的文件、同步失败重试都能覆盖到。
   2. 用 bypy（百度网盘的第三方命令行客户端）上传，子进程调用，失败不影响主服务。
   3. 每个文件的同步状态落 SQLite（sync_files 表）：已完成的不会重复上传，
@@ -515,22 +515,21 @@ class CloudSync:
             if cfg.get("delete_local"):
                 # 本次上传成功即可删本地（含首次上传，不再要求之前上传过）。
                 # 只删位于明确下载子目录内的文件，保护共享根目录与 download_dir 顶层。
-                _user_roots = []
+                _roots = []
                 try:
-                    for _name, _cfg in (self._db.all_user_configs() or {}).items():
-                        _d = str((_cfg or {}).get("download_dir") or "").strip()
-                        if _d and os.path.isdir(_d):
-                            _user_roots.append(os.path.abspath(_d))
+                    _d = str((self._config or {}).get("download_dir") or "").strip()
+                    if _d and os.path.isdir(_d):
+                        _roots.append(os.path.abspath(_d))
                 except Exception:
                     pass
-                # 本次扫描的 root 也作为基准，覆盖共享 DOWNLOAD_DIR 作为 root 的情况
+                # 本次扫描的 root 也作为基准，覆盖 DOWNLOAD_DIR 作为 root 的情况
                 try:
-                    _user_roots.append(os.path.abspath(root))
+                    _roots.append(os.path.abspath(root))
                 except Exception:
                     pass
                 _under_user_dir = False
                 _base = None
-                for _b in _user_roots:
+                for _b in _roots:
                     try:
                         _rel = os.path.relpath(path, _b)
                     except ValueError:

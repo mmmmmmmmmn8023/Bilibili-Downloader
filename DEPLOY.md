@@ -29,7 +29,7 @@
 [Caddy 容器]  对外 80/443（80 仅用于证书验证），仅做 HTTPS 反代
   │  反向代理 http://app:8000
   ▼
-[app 容器]    仅内部暴露 8000（不映射公网），自建账号体系负责登录
+[app 容器]    仅内部暴露 8000（不映射公网），access_token 口令负责鉴权
   │
   ▼
 持久化卷：downloads / config.json / data（含 bili_history.db） / logs / bypy
@@ -75,7 +75,7 @@ git checkout develop/feature
 
 # 3. 准备配置（.env 含敏感信息，已被 .gitignore 排除，不会进仓库）
 cp .env.example .env
-vim .env      # 填 DOMAIN / ADMIN_EMAIL；可选填 ADMIN_USER / ADMIN_PASSWORD 直接指定管理员
+vim .env      # 填 DOMAIN / ADMIN_EMAIL
 ```
 
 `.env` 字段说明：
@@ -84,7 +84,6 @@ vim .env      # 填 DOMAIN / ADMIN_EMAIL；可选填 ADMIN_USER / ADMIN_PASSWORD
 | --- | --- | --- |
 | `DOMAIN` | ✅ | 对外域名，需已解析到本机；Caddy 用它自动申请证书 |
 | `ADMIN_EMAIL` | ✅ | Let's Encrypt 证书过期通知邮箱 |
-| `ADMIN_USER` / `ADMIN_PASSWORD` | 否 | 服务启动时确保该账号存在且为管理员；**忘记密码时改这里重启即可重置**。留空则不自动创建 |
 
 ```bash
 # 4. 一键部署
@@ -92,8 +91,8 @@ chmod +x deploy.sh
 ./deploy.sh
 
 # 5. 浏览器打开 https://你的域名
-#    首次用第 3 步的 ADMIN_USER/ADMIN_PASSWORD 登录；
-#    没设管理员就先自行注册账号。登录后到「设置 → Cookie 设置」填 B 站 SESSDATA。
+#    在 config.json 里设好 access_token，首次访问首页时输入该口令；
+#    之后到「设置 → Cookie 设置」填 B 站 SESSDATA。
 ```
 
 `deploy.sh` 自动完成：检查 Docker/Compose → 读 `.env` → 从 `Caddyfile.template` 渲染 `Caddyfile` → 确保挂载文件形态正确（防止 Docker 把文件建成目录）→ `docker compose up -d --build` → 通过 **`GET /api/health`** 轮询健康检查（最多 60 秒，失败则打印日志并以非零码退出，不会"假成功"）。
@@ -154,7 +153,7 @@ docker compose -f docker-compose.prod.yml up -d --build
 docker compose -f docker-compose.prod.yml exec caddy caddy list-certificates
 
 # 账号管理：网页内注册/登录；数据存于 data/bili_history.db 的 users 表。
-# 忘记管理员密码：改 .env 里的 ADMIN_PASSWORD 后重新 ./deploy.sh。
+# 忘记访问口令：编辑宿主机 config.json 里的 access_token 后重启容器。
 
 # 手动授权网盘（网页不可用时）
 docker exec -it bilibili-downloader python -m bypy --config-dir /app/.bypy info
@@ -168,7 +167,7 @@ docker exec -it bilibili-downloader python -m bypy --config-dir /app/.bypy info
 
 - **SESSDATA 是账号凭证**：仅在自己的浏览器会话中填写；服务端存在 `config.json`（按用户名分键），`/api/config` 只回传脱敏值
 - **应用内账号密码务必强**：这是公网服务的访问凭证，建议 16 位以上随机串
-- **登录门禁**：库里有账号后，除 `/api/me`、`/api/login`、`/api/register`、`/api/logout`、`/api/health` 外的所有 `/api/` 接口都要求登录；匿名访问返回 401
+- **令牌门禁**：非回环部署时，除 `/api/me`、`/api/health` 外的所有 `/api/` 接口都要求 `X-Access-Token`；匿名访问返回 401。浏览器首次打开首页输入 config.json 里的 access_token 即可。
 - **端口收敛**：app 容器只 `expose 8000`（内部网络），公网只经 Caddy 的 80/443
 - **证书卷 `caddy_data` 不要删**
 - **不要手动改服务器上的 `/var/www/deploy-bilibili.sh`**：每次部署都会用仓库内 `deploy.sh` 覆盖它；要改就改仓库里的文件再推
@@ -202,7 +201,7 @@ docker exec -it bilibili-downloader python -m bypy --config-dir /app/.bypy info
 - 原因：`Caddyfile` 每次部署都从模板重新生成，直接改它会被静默覆盖
 
 **Q：可以用 Nginx 代替 Caddy 吗？**
-- 可以。任意反代监听 443 并反代到 `http://app:8000` 即可（鉴权由 app 自建账号体系负责，反代层无需额外配置）
+- 可以。任意反代监听 443 并反代到 `http://app:8000` 即可（鉴权由 access_token 负责，反代层无需额外配置）
 
 **Q：同步工作流报了冲突 issue？**
 - 说明 main 和 dev 改了同一文件的同一处。工作流已自动 `git merge --abort`，线上代码没动。手动解决后推 dev 即可，然后把 issue 关掉。

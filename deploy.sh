@@ -2,7 +2,7 @@
 #
 # Bilibili-Downloader 生产部署脚本（公网 + 域名）
 # 拓扑：Caddy(443 HTTPS 反代) → app(内部 8000)
-# 鉴权：应用内自建账号体系（/api/login），Caddy 不再做 Basic Auth
+# 鉴权：非回环部署时用 config.json 的 access_token 作为访问口令
 #
 set -euo pipefail
 
@@ -145,7 +145,7 @@ echo ""
 if [ "$ready" -eq 1 ]; then
   echo "✅ 部署完成，app 已就绪！"
   echo "   请在浏览器访问： https://${DOMAIN}"
-  echo "   使用自建账号登录（首次需注册）；登录后在「设置 → Cookie 设置」填入你的 B 站 SESSDATA 即可开始使用。"
+  echo "   在 config.json 设置 access_token 后，浏览器访问首页输入该口令；再到「设置 → Cookie 设置」填入你的 B 站 SESSDATA 即可开始使用。"
 else
   echo "❌ app 在规定时间内未通过健康检查，部署视为失败。"
   echo "     以下是 app 最近 50 行日志，便于直接定位："

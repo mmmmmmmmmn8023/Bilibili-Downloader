@@ -1230,11 +1230,9 @@
     }
     .modal .btn-primary:disabled { opacity: .6; cursor: default; }
 
-    /* ===== 登录弹窗专属布局（居中卡片 + 协调间距） ===== */
+    /* ===== 访问口令弹窗（居中卡片） ===== */
     .login-card { width: 380px; padding: 30px 30px 22px; text-align: center; }
     .login-card h3 { font-size: 19px; font-weight: 600; text-align: center; margin: 0 0 24px; }
-    .login-tabs { display: flex; gap: 8px; margin-bottom: 20px; }
-    .login-tabs .btn-secondary { flex: 1; }
     .login-card input { text-align: left; box-sizing: border-box; padding: 12px; margin-bottom: 14px; }
     .login-card .login-submit { width: 100%; padding: 12px; font-size: 15px; font-weight: 500; margin-top: 4px; }
     .login-error { color: #f85149; font-size: 13px; text-align: center; min-height: 18px; margin-top: 12px; }
@@ -1243,23 +1241,6 @@
       font-size: 12px; padding: 2px 4px;
     }
     .btn-text:hover { text-decoration: underline; }
-
-    /* ===== 管理员用户管理面板 ===== */
-    .admin-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
-    .admin-msg { font-size: 12px; color: #e06c9f; margin-left: 4px; }
-    .admin-list { display: flex; flex-direction: column; gap: 8px; }
-    .admin-row {
-      display: flex; align-items: center; gap: 10px; padding: 10px 12px;
-      background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.08);
-      border-radius: 8px; flex-wrap: wrap;
-    }
-    .admin-row .u-name { font-weight: 600; min-width: 120px; }
-    .admin-row .u-meta { font-size: 12px; color: #9aa4b2; }
-    .admin-row .spacer { flex: 1; }
-    .role-badge { font-size: 11px; padding: 2px 8px; border-radius: 10px; }
-    .role-badge.admin { background: #fb7299; color: #fff; }
-    .role-badge.user { background: #2b3340; color: #9aa4b2; }
-    .admin-row .btn-text.danger { color: #ff6b6b; }
 
     /* ===== 自动化下载弹窗布局优化 ===== */
     .auto-modal { width: 560px; max-height: 92vh; overflow: hidden; display: flex; flex-direction: column; }
@@ -1777,7 +1758,6 @@
       <span id="autoFloatDot"></span>
       <span id="autoFloatText">自动下载中</span>
     </div>
-    <button class="navbar-btn hidden" id="adminBtn" onclick="openAdminPanel()">管理</button>
     <div class="nav-settings" id="navSettings">
       <button class="nav-settings-btn" onclick="toggleNavSettings(event)" title="设置">⚙</button>
       <div class="nav-settings-menu hidden" id="navSettingsMenu">
@@ -1790,7 +1770,6 @@
       <div class="nav-settings-item" onclick="openDlModal(); toggleNavSettings()">下载设置</div>
       <div class="nav-settings-item" onclick="openSyncModal(); toggleNavSettings()">网盘同步</div>
       <div class="nav-settings-item" onclick="openAutoModal(); toggleNavSettings()">自动化下载</div>
-      <div class="nav-settings-item" onclick="logout(); toggleNavSettings()" id="logoutItem" style="display:none;">登出</div>
       </div>
     </div>
   </div>
@@ -2332,46 +2311,16 @@
     </div>
   </footer>
 
-  <!-- 管理员：用户管理面板 -->
-  <div class="modal-overlay hidden" id="adminModal">
-    <div class="permission-modal" style="width:min(760px,94vw);max-height:90vh;display:flex;flex-direction:column;">
-      <div class="permission-header">
-        <span>用户管理（管理员）</span>
-        <button class="modal-close" onclick="closeAdminPanel()">×</button>
-      </div>
-      <div class="permission-body" style="overflow:auto;">
-        <div class="admin-toolbar">
-          <input id="adminNewUser" class="input" placeholder="新用户名" style="width:160px" />
-          <input id="adminNewPass" class="input" placeholder="密码" style="width:140px" type="password" autocomplete="new-password" />
-          <select id="adminNewRole" class="input" style="width:110px">
-            <option value="user">普通用户</option>
-            <option value="admin">管理员</option>
-          </select>
-          <button class="btn-primary" onclick="adminCreateUser()">新建账号</button>
-          <span id="adminMsg" class="admin-msg"></span>
-        </div>
-        <div id="adminUserList" class="admin-list"></div>
-      </div>
-    </div>
-  </div>
-
-  <!-- 账号登录 / 注册 覆盖层（自建多用户体系入口） -->
-  <!-- 默认不显示：由 boot() 依据 /api/me 的 needs_login 决定是否弹出，
-       否则单机版（库里无任何账号）启动瞬间会闪一下登录框。 -->
+  <!-- 访问口令门（仅非回环部署且配置了 access_token 时弹出） -->
   <div class="modal-overlay" id="loginOverlay">
     <div class="modal login-card">
-      <h3>账号登录</h3>
-      <div class="login-tabs">
-        <button class="btn-secondary active" id="loginTabBtn" onclick="switchAuthTab('login')">登录</button>
-        <button class="btn-secondary" id="regTabBtn" onclick="switchAuthTab('reg')">注册</button>
-      </div>
-      <input id="authUser" class="login-input" placeholder="用户名" autocomplete="username">
-      <input id="authPass" class="login-input" type="password" placeholder="密码" autocomplete="current-password" onkeydown="if(event.key==='Enter')submitAuth()">
-      <button class="btn-primary login-submit" onclick="submitAuth()">登录</button>
+      <h3>访问口令</h3>
+      <input id="authPass" class="login-input" type="password" placeholder="访问口令（config.json 中的 access_token）" onkeydown="if(event.key==='Enter')submitToken()">
+      <button class="btn-primary login-submit" onclick="submitToken()">进入</button>
       <div id="authErr" class="login-error"></div>
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261204-13"></script>
+  <script src="/static/app.js?v=20261204-14"></script>
 </body>
 </html>

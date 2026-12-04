@@ -77,7 +77,21 @@ function _biliGatePrompt(msg) {
   try { openCookieModal(); } catch (e) {}
 }
 const _nativeFetch = window.fetch.bind(window);
+function _apiToken() {
+  try { return localStorage.getItem("bili_token_input") || ""; } catch (e) { return ""; }
+}
 window.fetch = async function (url, options) {
+  let path = "";
+  try { path = new URL(String(url), location.href).pathname; } catch (e) {}
+  if (path.indexOf("/api/") === 0) {
+    const tok = _apiToken();
+    if (tok) {
+      options = options || {};
+      const h = new Headers(options.headers || {});
+      if (!h.has("X-Access-Token")) h.set("X-Access-Token", tok);
+      options = Object.assign({}, options, { headers: h });
+    }
+  }
   const gated = _isBiliGateUrl(url);
   if (gated && window.__biliExpired === true) {
     _biliGatePrompt("⚠ SESSDATA 已失效，请重新设置或扫码登录");
@@ -3426,237 +3440,46 @@ function selfVideoCard(v, favName = "") {
   </div>`;
 }
 
-// ==================== 多用户账号（自建登录/注册/登出）====================
-// 注意：这两个变量必须在 boot() 之前声明——boot() 是 async 但第一个 await 之前
-// 的同步段仍要读它们，放在后面会踩 TDZ（Cannot access before initialization）。
-let currentUser = null;
-let isAdmin = false;
-
+// ==================== 访问口令门（非回环部署）====================
+// 单用户版：无账号体系。服务器部署在 config.json 配了 access_token 时，
+// 浏览器需输入一次口令，之后由 fetch 包装器在每次 /api/ 请求上注入 X-Access-Token。
 async function boot() {
-  // 先拉监控列表，让用户卡片按钮在搜索前就显示正确状态
-  (async () => {
-    try {
-      const r = await fetch("/api/config");
-      if (r.ok) {
-        const cfg = await r.json();
-        autoUpList = cfg.auto_uids || [];
-        renderAutoList();
-        syncMonitorBtn();
-      }
-    } catch (e) { /* 忽略：搜索后 renderUser 仍会同步 */ }
-  })();
-  // needsLogin 只在「服务器部署且库里有账号、但当前会话未登录」时为 true。
-  // 单机版（库里没有任何账号）不会弹登录框，直接进主界面——否则本地工具一启动就被挡住。
-  let needsLogin = false;
-  let canRegister = true;
+  document.getElementById("loginOverlay").classList.remove("show");
   try {
     const resp = await fetch("/api/me");
     const d = await resp.json();
-    currentUser = d.user || null;
-    isAdmin = !!(d && d.is_admin);
-    needsLogin = !!d.needs_login;
-    canRegister = d.can_register !== false;
+    if (!d.needs_token) { initApp(); return; }
   } catch (e) {
-    currentUser = null;
-    isAdmin = false;
-    needsLogin = false;
+    // 非回环且未输入口令时 /api/me 返回 401；进入口令流程
   }
-  updateUserHeader();
-  syncAuthTabs(canRegister);
-  const ov = document.getElementById("loginOverlay");
-  if (currentUser || !needsLogin) {
-    if (ov) ov.classList.remove("show");
-    initApp();
-  } else {
-    if (ov) ov.classList.add("show");
-  }
+  document.getElementById("loginOverlay").classList.add("show");
 }
 
-// 已初始化过（库里有账号）且没放开注册时，登录框里不该出现「注册」页签：
-// 否则用户填完用户名密码才收到 403，白填一遍。
-function syncAuthTabs(canRegister) {
-  const regBtn = document.getElementById("regTabBtn");
-  const loginBtn = document.getElementById("loginTabBtn");
-  const tabRow = regBtn && regBtn.parentElement;
-  if (!regBtn) return;
-  if (canRegister) {
-    regBtn.style.display = "";
-    if (loginBtn) loginBtn.style.display = "";
-    if (tabRow) tabRow.style.display = "";
-  } else {
-    // 不允许注册时，整行「登录/注册」切换标签都是废案：
-    // 只剩一个「登录」按钮，点了没有任何作用。直接隐藏整行。
-    if (tabRow) tabRow.style.display = "none";
-    if (loginBtn) loginBtn.classList.add("active");
-  }
-  if (!canRegister && regBtn.classList.contains("active")) {
-    switchAuthTab("login");
+async function submitToken() {
+  const input = document.getElementById("authPass");
+  const err = document.getElementById("authErr");
+  const tok = (input.value || "").trim();
+  if (!tok) { err.textContent = "请输入访问口令"; return; }
+  err.textContent = "";
+  try { localStorage.setItem("bili_token_input", tok); } catch (e) {}
+  try {
+    const resp = await fetch("/api/config");
+    if (resp.ok) {
+      document.getElementById("loginOverlay").classList.remove("show");
+      initApp();
+      return;
+    }
+    const d = await resp.json().catch(() => ({}));
+    if (resp.status === 401) {
+      err.textContent = d.hint || "口令错误，请重试";
+      try { localStorage.removeItem("bili_token_input"); } catch (e) {}
+      return;
+    }
+    err.textContent = "校验失败（HTTP " + resp.status + "）";
+  } catch (e) {
+    err.textContent = "网络错误，请重试";
   }
 }
 
 // ==================== 启动初始化 ====================
 boot();
-
-function switchAuthTab(tab) {
-  document.getElementById("loginTabBtn").classList.toggle("active", tab === "login");
-  document.getElementById("regTabBtn").classList.toggle("active", tab === "reg");
-  const err = document.getElementById("authErr");
-  if (err) err.textContent = "";
-}
-
-async function submitAuth() {
-  const user = (document.getElementById("authUser").value || "").trim();
-  const pass = document.getElementById("authPass").value || "";
-  const errEl = document.getElementById("authErr");
-  if (!user || !pass) { if (errEl) errEl.textContent = "用户名和密码均不能为空"; return; }
-  const isLogin = document.getElementById("loginTabBtn").classList.contains("active");
-  const endpoint = isLogin ? "/api/login" : "/api/register";
-  try {
-    const resp = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: user, password: pass }),
-    });
-    const d = await resp.json();
-    if (d.error) { if (errEl) errEl.textContent = d.error || "操作失败"; return; }
-    // 成功：重置跨用户数据后重新初始化主界面
-    currentUser = d.user;
-    isAdmin = !!(d && d.is_admin);
-    downloadedItems = new Set();
-    cookie = "";
-    try { localStorage.removeItem("bilibili_sessdata"); } catch (e) {}
-    const ov = document.getElementById("loginOverlay");
-    if (ov) ov.classList.remove("show");
-    updateUserHeader();
-    initApp();
-  } catch (e) {
-    if (errEl) errEl.textContent = "网络错误，请重试";
-  }
-}
-
-async function logout() {
-  try {
-    await fetch("/api/logout", { method: "POST", headers: { "Content-Type": "application/json" } });
-  } catch (e) {}
-  currentUser = null;
-  isAdmin = false;
-  downloadedItems = new Set();
-  cookie = "";
-  try { localStorage.removeItem("bilibili_sessdata"); } catch (e) {}
-  updateUserHeader();
-  // 重新走一遍 boot()：库里还有账号时它会弹登录框，单机版则直接回主界面。
-  await boot();
-}
-
-function updateUserHeader() {
-  const logoutItem = document.getElementById("logoutItem");
-  const adminBtn = document.getElementById("adminBtn");
-  if (logoutItem) logoutItem.style.display = currentUser ? "" : "none";
-  if (adminBtn) adminBtn.style.display = (currentUser && isAdmin) ? "" : "none";
-}
-
-// ==================== 管理员：用户管理面板 ====================
-function fmtTime(ts) {
-  if (!ts) return "-";
-  try { return new Date(ts * 1000).toLocaleString("zh-CN"); } catch (e) { return "-"; }
-}
-
-function openAdminPanel() {
-  if (!isAdmin) return;
-  document.getElementById("adminModal").classList.remove("hidden");
-  document.getElementById("adminModal").classList.add("show");
-  document.getElementById("adminMsg").textContent = "";
-  loadAdminUsers();
-}
-
-function closeAdminPanel() {
-  document.getElementById("adminModal").classList.remove("show");
-  document.getElementById("adminModal").classList.add("hidden");
-}
-
-async function adminPost(url, body) {
-  const resp = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body || {}),
-  });
-  return resp.json();
-}
-
-async function loadAdminUsers() {
-  try {
-    const resp = await fetch("/api/admin/users");
-    const d = await resp.json();
-    if (d.error) { document.getElementById("adminMsg").textContent = d.error; return; }
-    renderAdminUsers(d.users || []);
-  } catch (e) {
-    document.getElementById("adminMsg").textContent = "加载失败，请重试";
-  }
-}
-
-function renderAdminUsers(users) {
-  const box = document.getElementById("adminUserList");
-  box.innerHTML = "";
-  users.forEach((u) => {
-    const isSelf = u.username === currentUser;
-    const isAdm = u.role === "admin";
-    const row = document.createElement("div");
-    row.className = "admin-row";
-    row.innerHTML = `
-      <span class="u-name">${u.username}${isSelf ? "（当前）" : ""}</span>
-      <span class="role-badge ${isAdm ? "admin" : "user"}">${isAdm ? "管理员" : "普通用户"}</span>
-      <span class="u-meta">注册：${fmtTime(u.created_at)}</span>
-      <span class="u-meta">下载：${u.download_count} 条</span>
-      <span class="spacer"></span>
-      <button class="btn-text" data-act="role">${isAdm ? "取消管理员" : "设为管理员"}</button>
-      <button class="btn-text" data-act="reset">重置密码</button>
-      <button class="btn-text ${isSelf ? "" : "danger"}" data-act="del" ${isSelf ? "disabled style='opacity:.4;cursor:default'" : ""}>删除</button>
-    `;
-    row.querySelector('[data-act="role"]').onclick = () => adminSetRole(u.username, isAdm ? "user" : "admin");
-    row.querySelector('[data-act="reset"]').onclick = () => {
-      const np = prompt(`为「${u.username}」设置新密码：`);
-      if (np == null || np === "") return;
-      adminResetPassword(u.username, np);
-    };
-    const delBtn = row.querySelector('[data-act="del"]');
-    if (!isSelf) delBtn.onclick = () => adminDeleteUser(u.username, u.download_count);
-    box.appendChild(row);
-  });
-}
-
-async function adminCreateUser() {
-  const username = (document.getElementById("adminNewUser").value || "").trim();
-  const password = document.getElementById("adminNewPass").value || "";
-  const role = document.getElementById("adminNewRole").value || "user";
-  const msg = document.getElementById("adminMsg");
-  if (!username || !password) { msg.textContent = "用户名和密码均不能为空"; return; }
-  const d = await adminPost("/api/admin/users/create", { username, password, role });
-  if (d.error) { msg.textContent = d.error; return; }
-  msg.textContent = "已创建：" + username;
-  document.getElementById("adminNewUser").value = "";
-  document.getElementById("adminNewPass").value = "";
-  loadAdminUsers();
-}
-
-async function adminResetPassword(username, newPassword) {
-  const d = await adminPost("/api/admin/reset_password", { username, new_password: newPassword });
-  const msg = document.getElementById("adminMsg");
-  msg.textContent = d.error ? d.error : `已重置「${username}」的密码`;
-  if (!d.error) loadAdminUsers();
-}
-
-async function adminSetRole(username, role) {
-  const d = await adminPost("/api/admin/set_role", { username, role });
-  const msg = document.getElementById("adminMsg");
-  msg.textContent = d.error ? d.error : `已将「${username}」设为${role === "admin" ? "管理员" : "普通用户"}`;
-  if (!d.error) loadAdminUsers();
-}
-
-async function adminDeleteUser(username, downloadCount) {
-  if (!confirm(`确定删除用户「${username}」？该操作不可恢复。`)) return;
-  const delHist = confirm(`是否同时删除「${username}」的下载历史（${downloadCount || 0} 条）？\n确定=删除历史，取消=仅删除账号（保留历史记录）`);
-  const d = await adminPost("/api/admin/delete_user", { username, delete_history: delHist });
-  const msg = document.getElementById("adminMsg");
-  msg.textContent = d.error ? d.error : `已删除「${username}」`;
-  if (!d.error) loadAdminUsers();
-}
