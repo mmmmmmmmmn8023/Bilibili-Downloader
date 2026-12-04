@@ -151,7 +151,15 @@ class CloudSync:
         return self._load()
 
     def update_config(self, patch):
-        """更新同步配置（只认已知键，做基本类型收敛）。"""
+        """更新同步配置（只认已知键，做基本类型收敛）。
+
+        读-改-写全程持本实例 RLock（P1-13），避免与扫描线程的 _load 交错。
+        """
+        with self._lock:
+            return self._update_config_locked(patch)
+
+    def _update_config_locked(self, patch):
+        """假设调用方已持有 self._lock。"""
         cfg = self._load()
         for k, v in (patch or {}).items():
             if k not in DEFAULT_CONFIG or v is None:
@@ -318,13 +326,10 @@ class CloudSync:
             self._wake.set()
 
     def _is_fresh(self, path, now):
+        """fresh 只认精确文件（P1-14）：下载通知传来的是每个具体文件，
+        不再用目录前缀让整棵子树跳过 settle——否则刚开写的文件会被误判稳定。"""
         with self._lock:
-            ts = self._fresh.get(path)
-            if ts is None:
-                for key, t in self._fresh.items():
-                    if path.startswith(key.rstrip(os.sep) + os.sep):
-                        ts = t
-                        break
+            ts = self._fresh.get(os.path.abspath(path))
         return ts is not None and (now - ts) < _FRESH_TTL
 
     def reset_failed(self):
@@ -548,6 +553,16 @@ class CloudSync:
                                  remote_file, "", 0)  # 成功后清零失败计数
             self._log("info", f"已上传 {rel} → {APPS_ROOT}/{remote_file}")
             if cfg.get("delete_local"):
+                # 二次 stat（P1-14）：上传期间文件可能仍在写入/被替换，
+                # 只有大小与修改时间都和扫描时一致才删除，避免删掉后来改过的文件。
+                try:
+                    now_st = os.stat(path)
+                    if (now_st.st_size != st.st_size
+                            or abs(now_st.st_mtime - st.st_mtime) >= 1.0):
+                        self._log("warn", "跳过删除本地文件（上传期间文件变化）：%s" % rel)
+                        return True
+                except OSError:
+                    return True  # 文件已不在，无需再删
                 # 本次上传成功即可删本地（含首次上传，不再要求之前上传过）。
                 # 只删位于明确下载子目录内的文件，保护共享根目录与 download_dir 顶层。
                 _roots = []

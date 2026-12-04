@@ -115,12 +115,24 @@ def _log_internal_error(method, path, exc):
 def _kick_sync(paths=None):
     """通知同步线程有新文件（下载成功后调用，绝不抛异常影响下载）。
 
-    paths 传入本次新落盘的目录/文件：同步线程会对这些路径跳过 settle 静默期，
-    否则默认 300 秒内新文件永远不算「稳定」，下载完成通知等于白打。
+    只把「本次真正落盘的具体文件」标记为 fresh（P1-14）：传入目录时在此展开为
+    其中的文件，不再用目录前缀让整棵子树都跳过 settle——否则刚开写的文件会被
+    误判为已稳定，可能在未写完时就被上传并被 delete_local 删掉。
     """
     if SYNC is not None:
         try:
-            SYNC.kick(paths)
+            files = []
+            for p in (paths if isinstance(paths, list) else [paths]):
+                if not p:
+                    continue
+                p = str(p)
+                if os.path.isdir(p):
+                    for dp, _, fns in os.walk(p):
+                        for fn in fns:
+                            files.append(os.path.join(dp, fn))
+                elif os.path.isfile(p):
+                    files.append(p)
+            SYNC.kick(files)
         except Exception:
             pass
 
@@ -1914,6 +1926,7 @@ class Handler(BaseHTTPRequestHandler):
             use_cache = True
             cache_root = None
             api = BilibiliAPI(cookie, proxy=cfg.get("proxy", ""), speed_limit=cfg.get("speed_limit", 0)) if cookie else BilibiliAPI(proxy=cfg.get("proxy", ""), speed_limit=cfg.get("speed_limit", 0))
+            out_files = []  # 本次真正落盘的文件，下载完成后交给网盘同步做精确 fresh 标记
             # 统一归档结构：下载根/网页账号/B站昵称/来源...（稍后再看、收藏夹、直接搜UP主、动态一致）
             #   例：downloads/mmmmmmmmmn8023/好chi/稍后再看/视频/{标题}.mp4
             _dl_root = os.path.normpath(get_download_base())
@@ -1946,7 +1959,7 @@ class Handler(BaseHTTPRequestHandler):
                         fav_name = params.get("fav_name") or "收藏夹"
                         base_dir = os.path.join(_acct_dir, "收藏夹", sanitize_filename(fav_name))
                     os.makedirs(base_dir, exist_ok=True)
-                    api.download_video(bvid, base_dir, task_id, qn=qn,
+                    out_files = api.download_video(bvid, base_dir, task_id, qn=qn,
                                        folder_template=folder_tpl, file_template=file_tpl,
                                        max_duration=max_dur, num_threads=num_threads,
                                        target_page=page, use_stage=use_cache, cache_root=cache_root,
@@ -1956,7 +1969,7 @@ class Handler(BaseHTTPRequestHandler):
                     base_dir = os.path.join(_acct_dir, sanitize_filename(params.get("username", "未知UP主")))
                     os.makedirs(base_dir, exist_ok=True)
                     extra = {"dynType": params["dynType"]} if params.get("dynType") else None
-                    api.download_video(bvid, base_dir, task_id, qn=qn,
+                    out_files = api.download_video(bvid, base_dir, task_id, qn=qn,
                                        folder_template=folder_tpl, file_template=file_tpl,
                                        max_duration=max_dur, num_threads=num_threads,
                                        target_page=page, extra_vars=extra,
@@ -1975,7 +1988,7 @@ class Handler(BaseHTTPRequestHandler):
                 dtype = dynamic.get("type", "")
                 if dtype == "video" and dynamic.get("bvid"):
                     page = params.get("page")
-                    api.download_video(dynamic["bvid"], save_dir, task_id, qn=qn,
+                    out_files = api.download_video(dynamic["bvid"], save_dir, task_id, qn=qn,
                                        folder_template=folder_tpl, file_template=file_tpl,
                                        max_duration=max_dur, num_threads=num_threads,
                                        extra_vars={"dynType": dyn_folder_type_from_dynamic(dynamic), "dynamicId": str(dynamic.get("id", ""))},
@@ -1990,7 +2003,7 @@ class Handler(BaseHTTPRequestHandler):
                                     up_uid=params.get("uid", ""), up_name=params.get("username", ""),
                                     user=_owner)
                 else:
-                    api.download_dynamic(dynamic, save_dir, task_id, qn=qn,
+                    out_files = api.download_dynamic(dynamic, save_dir, task_id, qn=qn,
                                          folder_template=folder_tpl, file_template=file_tpl,
                                          uid=str(params.get("uid", "")), up_name=params.get("username", ""),
                                          use_stage=use_cache, cache_root=cache_root)
@@ -1999,7 +2012,7 @@ class Handler(BaseHTTPRequestHandler):
                                     up_uid=params.get("uid", ""), up_name=params.get("username", ""),
                                     user=_owner)
             # 下载成功：唤醒网盘同步（异步扫描上传，不阻塞下载线程）
-            _kick_sync([base_dir] if kind == "video" else [save_dir])
+            _kick_sync(out_files)
         except DownloadCancelled:
             update_task(task_id, "cancelled", 0, "已取消")
             clear_cancel(task_id)
@@ -2191,7 +2204,6 @@ class Handler(BaseHTTPRequestHandler):
         self._json(cfg_out)
 
     def _api_save_config(self, data):
-        config = load_config()
         data = dict(data or {})
         # 防止前端把脱敏值原样回传覆盖真实 SESSDATA；令牌只允许服务端生成
         if "*" in str(data.get("sessdata") or ""):
@@ -2206,8 +2218,11 @@ class Handler(BaseHTTPRequestHandler):
             data = {k: v for k, v in data.items() if k in _allowed}
         # 不参与热更新、或只允许服务端/环境决定的键，单独拦掉
         data.pop("access_token", None)
-        config.update(data)
-        save_config(config)
+        # 读-改-写放在 db 的同一把文件锁内（P1-4）：并发保存不再互相覆盖
+        def _apply(cfg):
+            cfg.update(data)
+            return cfg
+        _, config = db.update_config(_apply)
         # 若涉及 TLS 校验开关，立即同步到运行中的 API 客户端
         if "insecure_tls" in data:
             bilibili.VERIFY_SSL = not config.get("insecure_tls", False)

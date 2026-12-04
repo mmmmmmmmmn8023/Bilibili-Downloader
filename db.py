@@ -273,6 +273,23 @@ def save_user_config(user, cfg):
         data[DEFAULT_USER] = cfg
         _write_config_file(data)
 
+def update_config(updater_fn):
+    """单锁内完成配置读-改-写，避免并发保存互相覆盖（P1-4）。
+
+    updater_fn(cfg) -> dict | None：返回新配置；返回 None 表示放弃写入。
+    回调在 _config_lock 内执行，只做内存操作，不要在里面做网络/文件 IO。
+    返回 (changed, cfg)。
+    """
+    with _config_lock:
+        data = _normalize_config_store(_read_config_file())
+        cfg = dict(data.get(DEFAULT_USER) or {})
+        new = updater_fn(cfg)
+        if new is None:
+            return False, cfg
+        data[DEFAULT_USER] = new
+        _write_config_file(data)
+        return True, new
+
 
 def _migrate_user_config_to_file():
     """一次性迁移：把遗留的 user_config 表内容写进 config.json 后删除该表，
