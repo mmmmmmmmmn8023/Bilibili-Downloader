@@ -1312,6 +1312,10 @@
        网盘同步弹窗的「等待稳定 / 扫描间隔」也复用这个类，保证两处一致。 */
     .modal .auto-adv-input { width: 64px; padding: 2px 6px; margin-bottom: 0; background: #161b22; color: #e6edf3; border: 1px solid #30363d; border-radius: 4px; font-size: 12px; outline: none; }
     .modal .auto-adv-input:focus { border-color: #fb7299; }
+    /* 隐藏数字框自带的步进箭头（上/下小三角），键盘仍可输入数字 */
+    .modal .auto-adv-input::-webkit-outer-spin-button,
+    .modal .auto-adv-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+    .modal .auto-adv-input { -moz-appearance: textfield; appearance: textfield; }
     .auto-adv-notify { display: flex; flex: 1 1 280px; align-items: center; gap: 5px; white-space: nowrap; font-size: 11px; color: #c9d1d9; }
     .auto-adv-notify input { flex: 1; min-width: 180px; box-sizing: border-box; padding: 5px 8px; background: #0d1117; border: 1px solid #30363d; border-radius: 4px; color: #e6edf3; font-size: 12px; outline: none; margin-bottom: 0; }
     .auto-adv-save { margin-left: auto; }
@@ -2338,6 +2342,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261204-8"></script>
+  <script src="/static/app.js?v=20261204-9"></script>
 </body>
 </html>
