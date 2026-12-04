@@ -1138,18 +1138,6 @@
     }
     .help-detail strong { color: #9da7b3; font-weight: 600; }
     .help-detail code { background: #21262d; color: #c9d1d9; padding: 1px 5px; border-radius: 3px; font-size: 11px; }
-    /* 变量速查表：两列网格，变量名与说明各自成列，不再用 <br> 硬拼长串 */
-    .help-detail .help-grid {
-      display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; align-items: baseline;
-    }
-    .help-detail .help-grid code { justify-self: start; white-space: nowrap; }
-    .help-detail .help-grid span { color: #8b949e; font-size: 11px; line-height: 1.6; }
-    .help-detail .help-sec {
-      font-size: 11px; color: #c9d1d9; font-weight: 600;
-      margin: 8px 0 3px; padding-top: 6px; border-top: 1px solid #21262d;
-    }
-    .help-detail .help-sec:first-child { margin-top: 0; padding-top: 0; border-top: none; }
-    .help-detail .warn { color: #d29922; }
     /* 下载设置表单标签（原 10 处重复内联样式抽取） */
     .dl-form-label { font-size: 13px; color: #7d8590; margin-bottom: 4px; display: block; }
     .dl-form-label.mb6 { margin-bottom: 6px; }
@@ -2057,60 +2045,30 @@
           <label class="dl-form-label">下载保存位置</label>
           <input type="text" id="downloadDirInput" placeholder="默认：程序目录下 downloads">
           <div class="dl-label-row">
-            <label class="dl-form-label">文件夹结构 <span class="btn-text" onclick="toggleHelp('folderHelp')">变量说明</span></label>
+            <label class="dl-form-label">文件夹结构 <span class="help-btn" onclick="toggleHelp('folderHelp')" title="查看变量说明">?</span></label>
           </div>
           <input type="text" id="folderTemplateInput" placeholder="默认：视频">
           <div id="folderHelp" class="help-detail" style="display:none">
-            <div class="help-sec">可用变量</div>
-            <div class="help-grid">
-              <code>uid</code><span>UP 主 UID</span>
-              <code>UpName</code><span>UP 主昵称</span>
-              <code>bvid</code><span>BV 号（图文为空）</span>
-              <code>dynType</code><span>动态类型</span>
-              <code>dynamicId</code><span>动态 ID</span>
-              <code>pubdate</code><span>发布日期</span>
-              <code>pubtime</code><span>发布时间</span>
-              <code>qn</code><span>画质（图文为空）</span>
-            </div>
-            <div class="help-sec">语法</div>
-            <div class="help-grid">
-              <code>变量名</code><span>直接替换为实际值</span>
-              <code>(:变量 默认值)</code><span>变量为空时改用默认值</span>
-              <code>/</code><span>子文件夹分隔符</span>
-            </div>
-            <div class="help-sec">示例</div>
-            <div class="help-grid">
-              <code>dynType</code><span>按类型分文件夹</span>
-              <code>pubdate/UpName-bvid</code><span>日期 / UP主-BV号</span>
-            </div>
+            <strong>可用变量：</strong><br>
+            <code>uid</code> UID &nbsp; <code>UpName</code> UP主 &nbsp; <code>bvid</code> BV号(图文为空)<br>
+            <code>dynType</code> 类型 &nbsp; <code>dynamicId</code> 动态ID<br>
+            <code>pubdate</code> 日期 &nbsp; <code>pubtime</code> 时间 &nbsp; <code>qn</code> 画质(图文为空)<br><br>
+            <strong>语法：</strong><br>
+            <code>变量名</code> 直接替换 &nbsp; <code>(:变量 默认值)</code> 空时用默认 &nbsp; <code>/</code> 子文件夹<br><br>
+            <strong>示例：</strong><br>
+            <code>dynType</code> → 按类型分目录(投稿视频/图文/…) &nbsp; <code>pubdate/UpName-bvid</code> → 日期/UP主-BV号
           </div>
-          <label class="dl-form-label">文件命名 <span class="btn-text" onclick="toggleHelp('fileHelp')">变量说明</span></label>
+          <label class="dl-form-label">文件命名 <span class="help-btn" onclick="toggleHelp('fileHelp')" title="查看变量说明">?</span></label>
           <input type="text" id="fileTemplateInput" placeholder="默认：avTitle">
           <div id="fileHelp" class="help-detail" style="display:none">
-            <div class="help-sec">可用变量</div>
-            <div class="help-grid">
-              <code>avTitle</code><span>标题</span>
-              <code>UpName</code><span>UP 主昵称</span>
-              <code>uid</code><span>UP 主 UID</span>
-              <code>bvid</code><span>BV 号（图文为空）</span>
-              <code>dynType</code><span>动态类型</span>
-              <code>dynamicId</code><span>动态 ID</span>
-              <code>pubdate</code><span>发布日期</span>
-              <code>pubtime</code><span>发布时间</span>
-              <code>qn</code><span>画质（图文为空）</span>
-            </div>
-            <div class="help-sec">语法</div>
-            <div class="help-grid">
-              <code>变量名</code><span>直接替换为实际值</span>
-              <code>(:变量 默认值)</code><span>变量为空时改用默认值</span>
-              <code class="warn">/</code><span class="warn">文件名不可用 / 分文件夹</span>
-            </div>
-            <div class="help-sec">示例</div>
-            <div class="help-grid">
-              <code>avTitle-UpName</code><span>标题 - UP主</span>
-              <code>bvid-pubdate</code><span>BV号 - 日期</span>
-              <code>dynamicId</code><span>动态 ID</span>
-            </div>
+            <strong>可用变量：</strong><br>
+            <code>avTitle</code> 标题 &nbsp; <code>UpName</code> UP主 &nbsp; <code>uid</code> UID<br>
+            <code>bvid</code> BV号(图文为空) &nbsp; <code>dynType</code> 类型 &nbsp; <code>dynamicId</code> 动态ID<br>
+            <code>pubdate</code> 日期 &nbsp; <code>pubtime</code> 时间 &nbsp; <code>qn</code> 画质(图文为空)<br><br>
+            <strong>语法：</strong><br>
+            <code>变量名</code> 直接替换 &nbsp; <code>(:变量 默认值)</code> 空时用默认 &nbsp; ⚠️ 不可用 <code>/</code> 分文件夹<br><br>
+            <strong>示例：</strong><br>
+            <code>avTitle-UpName</code> → 标题-UP主 &nbsp; <code>bvid-pubdate</code> → BV号-日期 &nbsp; <code>dynamicId</code> → 动态ID
           </div>
         </div>
 
@@ -2375,6 +2333,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261204-6"></script>
+  <script src="/static/app.js?v=20261204-7"></script>
 </body>
 </html>
