@@ -1308,6 +1308,7 @@ GET_ROUTES = {
     "/api/logs/download": "_api_logs_download",
     "/api/qr/status": "_api_qr_status",
     "/api/sync/status": "_api_sync_status",
+    "/api/sync/log": "_api_sync_log",
     "/api/sync/auth_url": "_api_sync_auth_url",
 }
 
@@ -2713,6 +2714,19 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "enabled": False, "error": "云同步未初始化"}, 503)
             return
         self._json(SYNC.status())
+
+    def _api_sync_log(self, params):
+        """返回 after 之后的新同步日志，供前端实时轮询展示"""
+        if not self._require_sync_admin():
+            return
+        if SYNC is None:
+            self._json({"ok": False, "logs": [], "last_id": 0, "running": False}, 503)
+            return
+        try:
+            after = int(params.get("after", ["0"])[0])
+        except Exception:
+            after = 0
+        self._json(SYNC.log_after(after))
 
     def _api_sync_config(self, data):
         if SYNC is None:

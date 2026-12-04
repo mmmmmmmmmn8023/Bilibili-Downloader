@@ -2107,22 +2107,6 @@ function setAllDlTypes(checked) {
   ac.querySelectorAll("input[type=checkbox]").forEach(cb => { cb.checked = !!checked; });
 }
 
-// 把下载设置各字段恢复为出厂默认值（只改表单，不会自动保存）
-function resetDlSettings() {
-  const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
-  set("qnSelectModal", "80");
-  set("downloadDirInput", "");
-  set("folderTemplateInput", "");
-  set("fileTemplateInput", "");
-  set("maxDurationInput", "0");
-  set("threadCountInput", "3");
-  set("maxConcurrentInput", "2");
-  set("maxPagesInput", "0");
-  set("proxyInput", "");
-  set("speedLimitInput", "0");
-  renderDownloadTypeCheckboxes(DYN_CATEGORIES);
-}
-
 // ==================== 下载设置弹窗（画质 + 保存位置 + 命名方式）====================
 function openDlModal() {
   const qnSel = document.getElementById("qnSelectModal");
@@ -2207,6 +2191,7 @@ function openSyncModal() {
   const el = document.getElementById("syncModal");
   if (el) el.classList.add("show");
   loadSyncStatus(true);
+  kickSyncLogPoll();   // 实时日志：打开弹窗立即拉一次并进入高频轮询
   if (window._syncPoll) clearInterval(window._syncPoll);
   window._syncPoll = setInterval(() => {
     const m = document.getElementById("syncModal");
@@ -2218,6 +2203,88 @@ function openSyncModal() {
 function closeSyncModal() {
   const el = document.getElementById("syncModal");
   if (el) el.classList.remove("show");
+  stopSyncLogPolling();
+}
+
+// ---- 网盘同步实时日志轮询（与自动化下载同一套机制；仅弹窗打开时高频）----
+let syncLogLastId = 0;
+let syncLogTimer = null;
+let syncLogGeneration = 0;
+let syncRunning = false;
+const SYNC_FAST_MS = 2000;
+function isSyncModalOpen() {
+  const m = document.getElementById("syncModal");
+  return !!m && m.classList.contains("show");
+}
+function scheduleSyncLog(gen) {
+  if (gen === undefined) {
+    gen = ++syncLogGeneration;
+  } else if (gen !== syncLogGeneration) {
+    return;
+  }
+  pollSyncLog().finally(() => {
+    if (gen !== syncLogGeneration) return;
+    syncLogTimer = setTimeout(() => scheduleSyncLog(gen), isSyncModalOpen() ? SYNC_FAST_MS : IDLE_POLL_MS);
+  });
+}
+function kickSyncLogPoll() {
+  syncLogGeneration++;
+  if (syncLogTimer) { clearTimeout(syncLogTimer); syncLogTimer = null; }
+  scheduleSyncLog();
+}
+function stopSyncLogPolling() {
+  syncLogGeneration++;
+  if (syncLogTimer) { clearTimeout(syncLogTimer); syncLogTimer = null; }
+}
+async function pollSyncLog() {
+  try {
+    const r = await fetch("/api/sync/log?after=" + syncLogLastId);
+    if (!r.ok) return;
+    const d = await r.json();
+    if (typeof d.last_id === "number") syncLogLastId = d.last_id;
+    syncRunning = !!d.running;
+    updateSyncRunIndicator();
+    if (d.logs && d.logs.length) appendSyncLogs(d.logs);
+  } catch (e) { /* 轮询失败忽略 */ }
+}
+function appendSyncLogs(logs) {
+  const el = document.getElementById("syncLog");
+  if (!el) return;
+  const frag = document.createDocumentFragment();
+  for (const l of logs) {
+    const div = document.createElement("div");
+    div.style.color = l.level === "error" ? "#ff7b72" : l.level === "warn" ? "#d29922" : "#9da7b3";
+    let ts = "";
+    if (l.ts) { try { ts = new Date(l.ts * 1000).toLocaleTimeString("zh-CN", { hour12: false }); } catch (e) {} }
+    div.textContent = (ts ? "[" + ts + "] " : "") + l.text;
+    frag.appendChild(div);
+  }
+  el.appendChild(frag);
+  while (el.childNodes.length > 300) el.removeChild(el.firstChild);
+  el.scrollTop = el.scrollHeight;
+}
+function updateSyncRunIndicator() {
+  const pill = document.getElementById("syncRunPill");
+  const txt = document.getElementById("syncRunText");
+  if (pill) pill.classList.toggle("running", syncRunning);
+  if (txt) txt.textContent = syncRunning ? "同步中" : "空闲";
+}
+function clearSyncLog() {
+  const el = document.getElementById("syncLog");
+  if (el) el.innerHTML = "";
+}
+function exportSyncLog() {
+  const el = document.getElementById("syncLog");
+  const text = el ? (el.innerText || el.textContent) : "";
+  const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "sync-log-" + new Date().toISOString().replace(/[:.]/g, "-") + ".txt";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function _fmtSize(n) {

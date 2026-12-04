@@ -110,7 +110,8 @@ class CloudSync:
         self._made_dirs = set()      # 本轮已 mkdir 过的远端目录
         self._last = {"ts": 0, "found": 0, "uploaded": 0, "failed": 0, "skipped": 0,
                       "error": ""}
-        self._logs = []              # [(ts, level, text)] 最近 50 条
+        self._logs = []              # [(id, ts, level, text)] 最近 50 条
+        self._log_seq = 0            # 日志自增 id，供前端增量轮询
         self._fresh = {}             # path|dir -> 标记时间（下载完成后跳过 settle 等待）
 
     # ---------------------------- 配置 ----------------------------
@@ -196,7 +197,8 @@ class CloudSync:
     # ---------------------------- 状态 ----------------------------
     def _log(self, level, text):
         with self._lock:
-            self._logs.append((time.time(), level, str(text)[:500]))
+            self._log_seq += 1
+            self._logs.append((self._log_seq, time.time(), level, str(text)[:500]))
             if len(self._logs) > 50:
                 del self._logs[:-50]
 
@@ -241,8 +243,17 @@ class CloudSync:
             "counts": db_counts,
             "recent": recent,
             "last_scan": dict(self._last),
-            "logs": [{"ts": int(t), "level": lv, "text": tx} for t, lv, tx in self._logs[-20:]],
+            "logs": [{"id": i, "ts": int(t), "level": lv, "text": tx} for i, t, lv, tx in self._logs[-20:]],
         }
+
+    def log_after(self, after=0):
+        """供前端实时轮询：返回 after 之后的新日志（含自增 id 与运行状态）"""
+        with self._lock:
+            logs = [{"id": i, "ts": int(t), "level": lv, "text": tx}
+                    for i, t, lv, tx in self._logs if i > after]
+            last_id = self._logs[-1][0] if self._logs else 0
+        return {"ok": True, "logs": logs, "last_id": last_id,
+                "running": bool(self.is_running())}
 
     def is_running(self):
         return self._thread is not None and self._thread.is_alive()

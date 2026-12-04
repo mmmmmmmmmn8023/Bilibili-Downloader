@@ -2103,7 +2103,6 @@
 
       </div>
       <div class="modal-actions" style="margin-top:10px;">
-        <button class="btn-text" style="margin-right:auto;" onclick="resetDlSettings()" title="把各字段恢复为默认值（不会立即保存）">恢复默认</button>
         <button class="btn-secondary" onclick="closeDlModal()">取消</button>
         <button class="btn-primary" onclick="saveDlSettings()">保存设置</button>
       </div>
@@ -2212,6 +2211,17 @@
           <span class="auto-section-title">最近同步</span>
         </div>
         <div class="auto-log sync-recent" id="syncRecent"></div>
+
+        <div class="auto-log-block" style="margin-top:12px;">
+          <div class="auto-log-head">
+            <span class="auto-section-title">实时日志 <span class="auto-run-pill" id="syncRunPill"><i class="dot"></i><span id="syncRunText">空闲</span></span></span>
+            <span class="auto-log-actions">
+              <button class="btn-text" onclick="exportSyncLog()">导出</button>
+              <button class="btn-text" onclick="clearSyncLog()">清空</button>
+            </span>
+          </div>
+          <div id="syncLog" class="auto-log"></div>
+        </div>
       </div>
       <div class="modal-actions" style="margin-top:10px;">
         <button class="btn-text" style="margin-right:auto;" onclick="syncResetFailed()" title="重试所有失败的记录">重置失败</button>
@@ -2362,6 +2372,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261204-12"></script>
+  <script src="/static/app.js?v=20261204-13"></script>
 </body>
 </html>
