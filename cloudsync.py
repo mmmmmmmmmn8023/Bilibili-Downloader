@@ -419,11 +419,19 @@ class CloudSync:
                 self._last = stat
 
     @staticmethod
-    def _prune_empty_dirs(start, base):
-        """删文件后向上逐级清理变空的目录，但不删除 base（下载根目录）本身。"""
+    def _prune_empty_dirs(start, base, keep_last=False):
+        """删文件后向上逐级清理变空的目录，但不删除 base（下载根目录）本身。
+
+        keep_last=True 时保留 start 这一层（文件所在的“标题/分类”文件夹）不清，
+        只从它的父目录开始向上清理——避免删掉下载任务正在使用的目标目录。
+        """
         try:
             d = os.path.abspath(start)
             b = os.path.abspath(base) if base else None
+            if keep_last:
+                parent = os.path.dirname(d)
+                if parent and parent != d:
+                    d = parent
         except Exception:
             return
         while True:
@@ -527,7 +535,8 @@ class CloudSync:
                         os.remove(path)
                         self._log("info", f"已删除本地文件 {rel}")
                         # 清理变空的父目录（逐级向上，保留下载根目录本身）
-                        self._prune_empty_dirs(os.path.dirname(path), _base)
+                        # 保留“标题/分类”文件夹这一层不清，防止误删下载目标目录
+                        self._prune_empty_dirs(os.path.dirname(path), _base, keep_last=True)
                     except OSError as e:
                         self._log("warn", f"删除本地文件失败 {rel}：{e}")
             return True

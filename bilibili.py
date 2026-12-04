@@ -1904,6 +1904,8 @@ class BilibiliAPI:
                     raise Exception(f"P{page_no} 无法获取下载地址，可能需要登录B站")
                 if stage:
                     final_out = os.path.join(out_dir, os.path.basename(out))
+                    # 保存目录可能被网盘同步的“清理空目录”并发删掉，移入前重建
+                    os.makedirs(os.path.dirname(final_out), exist_ok=True)
                     shutil.move(out, final_out)
                     downloaded_files.append(final_out)
                 else:
