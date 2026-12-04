@@ -2003,63 +2003,89 @@
 
   <!-- 网盘同步弹窗（百度网盘，bypy 上传） -->
   <style>
-    .sync-line { font-size: 13px; color: #c9d1d9; line-height: 1.7; word-break: break-all; }
+    .sync-line { font-size: 12px; color: #c9d1d9; line-height: 1.6; word-break: break-all; }
     .sync-line.sync-ok { color: #3fb950; }
     .sync-line.sync-bad { color: #f85149; }
-    .sync-box { border: 1px solid #30363d; border-radius: 8px; padding: 10px 12px; margin: 6px 0 10px; background: #0d1117; }
-    .sync-section { border: 1px solid #30363d; border-radius: 8px; padding: 10px 12px; margin: 10px 0; background: #0d1117; }
-    .sync-section-title { font-size: 13px; font-weight: 600; color: #58a6ff; margin-bottom: 8px; }
-    .sync-choice { display: flex; align-items: flex-start; gap: 8px; margin: 8px 0; font-size: 13px; color: #c9d1d9; cursor: pointer; }
+    .sync-status { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 10px 12px; margin-bottom: 8px; border: 1px solid #30363d; border-radius: 8px; background: #0d1117; }
+    .sync-pill { padding: 3px 10px; border-radius: 20px; font-size: 12px; background: #21262d; color: #c9d1d9; }
+    .sync-pill.ok { background: #23863633; color: #3fb950; }
+    .sync-pill.bad { background: #da363333; color: #f85149; }
+    .sync-modal { width: 540px; }
+    .sync-section { border: 1px solid #30363d; border-radius: 8px; padding: 10px 12px; margin: 8px 0; background: #0d1117; }
+    .sync-section-title { font-size: 13px; font-weight: 600; color: #58a6ff; margin-bottom: 8px; display: flex; align-items: center; gap: 7px; }
+    .sync-section-title .idx { display: inline-flex; width: 18px; height: 18px; align-items: center; justify-content: center; border-radius: 50%; background: #1f6feb33; color: #58a6ff; font-size: 11px; flex: none; }
+    .sync-choice { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: #c9d1d9; cursor: pointer; }
     .sync-choice input { width: auto; margin: 2px 0 0; flex: none; }
-    .sync-choice small { display: block; color: #8b949e; margin-top: 2px; }
-    .sync-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #c9d1d9; margin: 8px 0; }
+    .sync-choice small { display: block; color: #8b949e; margin-top: 3px; font-size: 12px; }
+    .sync-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #c9d1d9; }
     .sync-row input[type=checkbox] { width: auto; margin: 0; }
-    .sync-recent { max-height: 170px; overflow: auto; border-top: 1px solid #21262d; margin-top: 10px; padding-top: 8px; }
+    .sync-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; }
+    .sync-grid .dl-form-label { margin-bottom: 3px; }
+    .sync-grid input, .sync-grid select { margin-bottom: 0; }
+    .sync-auth-form { display: flex; gap: 8px; align-items: center; }
+    .sync-auth-form input { flex: 1; margin-bottom: 0; }
+    .sync-auth.done .sync-auth-form { display: none; }
+    .sync-auth.done .sync-auth-done { display: flex; }
+    .sync-auth-done { display: none; align-items: center; gap: 10px; font-size: 13px; color: #3fb950; }
+    .sync-recent { max-height: 120px; overflow: auto; border-top: 1px solid #21262d; margin-top: 8px; padding-top: 8px; }
+    .sync-link-btn { background: none; border: none; color: #8b949e; cursor: pointer; font-size: 12px; padding: 4px; }
+    .sync-link-btn:hover { color: #58a6ff; }
   </style>
   <div class="modal-overlay" id="syncModal">
-    <div class="modal">
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+    <div class="modal sync-modal">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
         <h3 style="margin-bottom:0;">网盘同步</h3>
         <button class="history-close" onclick="closeSyncModal()" title="关闭">&times;</button>
       </div>
       <div class="dl-modal-body">
-        <div class="sync-box" id="syncStatusBox">正在读取状态…</div>
+        <div class="sync-status" id="syncStatusBox"><span class="sync-pill">正在读取状态…</span></div>
 
-        <div class="sync-section">
-          <div class="sync-section-title">① 连接百度网盘</div>
-          <div id="syncAuthState" class="sync-line">读取中…</div>
-          <div style="display:flex;gap:8px;margin-top:8px;">
-            <button class="btn-secondary" onclick="syncAuthStart()">1. 打开授权页</button>
-            <input type="text" id="syncAuthCode" placeholder="2. 粘贴授权码" style="flex:1;">
+        <div class="sync-section sync-auth" id="syncAuthSection">
+          <div class="sync-section-title"><span class="idx">1</span>连接百度网盘</div>
+          <div class="sync-auth-done" id="syncAuthDone"><span>✓ 已连接百度网盘</span><button class="sync-link-btn" onclick="syncAuthChange()">更换账号</button></div>
+          <div class="sync-auth-form">
+            <button class="btn-secondary" onclick="syncAuthStart()">打开授权页</button>
+            <input type="text" id="syncAuthCode" placeholder="粘贴授权码">
             <button class="btn-primary" onclick="syncAuthSubmit()">提交</button>
           </div>
-          <div class="sync-line" style="color:#8b949e;margin-top:6px;">在授权页登录百度账号后复制授权码；换机器或重装后才需要重新授权。</div>
+          <div class="sync-line" style="color:#8b949e;margin-top:8px;">点「打开授权页」登录百度账号，复制授权码粘贴后提交。仅换机器或重装后才需重新授权。</div>
         </div>
 
         <div class="sync-section">
-          <div class="sync-section-title">② 同步规则</div>
-          <label class="sync-row">
+          <div class="sync-section-title"><span class="idx">2</span>同步规则</div>
+          <label class="sync-row" style="margin-bottom:10px;">
             <input type="checkbox" id="syncEnabled">
             <span>启用自动同步（下载完成后自动上传新文件）</span>
           </label>
-          <label class="dl-form-label">网盘目录 <span>(相对应用根，实际 /apps/bypy/<b id="syncRemoteHint">bilibili</b>)</span></label>
-          <input type="text" id="syncRemoteDir" placeholder="bilibili">
-          <label class="dl-form-label">同名文件 <span>(建议覆盖，否则云端一直旧版本)</span></label>
-          <select id="syncOnDup">
-            <option value="overwrite">覆盖（推荐）</option>
-            <option value="skip">跳过（保留云端旧版本）</option>
-          </select>
-          <label class="dl-form-label">等待稳定 <span>(秒，下载完等一会儿再传，避免传半成品)</span></label>
-          <input type="number" id="syncSettle" min="10" placeholder="300">
-          <label class="dl-form-label">扫描间隔 <span>(秒)</span></label>
-          <input type="number" id="syncInterval" min="15" placeholder="60">
+          <div class="sync-grid">
+            <div>
+              <label class="dl-form-label">网盘目录 <span>(相对应用根)</span></label>
+              <input type="text" id="syncRemoteDir" placeholder="bilibili">
+              <div class="sync-line" style="color:#8b949e;font-size:11px;">实际位置：/apps/bypy/<b id="syncRemoteHint">bilibili</b></div>
+            </div>
+            <div>
+              <label class="dl-form-label">同名文件</label>
+              <select id="syncOnDup">
+                <option value="overwrite">覆盖（推荐）</option>
+                <option value="skip">跳过（保留云端旧版本）</option>
+              </select>
+            </div>
+            <div>
+              <label class="dl-form-label">等待稳定 <span>(秒)</span></label>
+              <input type="number" id="syncSettle" min="10" placeholder="300">
+            </div>
+            <div>
+              <label class="dl-form-label">扫描间隔 <span>(秒)</span></label>
+              <input type="number" id="syncInterval" min="15" placeholder="60">
+            </div>
+          </div>
         </div>
 
         <div class="sync-section">
-          <div class="sync-section-title">③ 上传后清理服务器文件</div>
+          <div class="sync-section-title"><span class="idx">3</span>上传后清理服务器文件</div>
           <label class="sync-choice">
             <input type="checkbox" id="syncDeleteLocal">
-            <span>上传成功后删除服务器上的文件，并清空留下的空文件夹
+            <span>上传成功后删除本地文件，并清空留下的空文件夹
               <small>只删下载子目录；downloads 根目录和有其他文件的目录不动。默认关闭。</small>
             </span>
           </label>
@@ -2069,7 +2095,7 @@
         <div class="sync-recent" id="syncRecent"></div>
       </div>
       <div class="modal-actions">
-        <button class="btn-secondary" style="color:#8b949e;" onclick="syncResetFailed()" title="重试所有失败的记录">重置失败</button>
+        <button class="sync-link-btn" onclick="syncResetFailed()" title="重试所有失败的记录">重置失败</button>
         <button class="btn-secondary" onclick="syncScanNow()">立即扫描</button>
         <button class="btn-primary" onclick="saveSyncConfig()">保存设置</button>
       </div>
@@ -2217,6 +2243,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261204-1"></script>
+  <script src="/static/app.js?v=20261204-2"></script>
 </body>
 </html>

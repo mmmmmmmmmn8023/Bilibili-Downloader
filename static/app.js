@@ -2202,40 +2202,29 @@ async function loadSyncStatus() {
 
     if (box) {
       box.textContent = "";
-      box.appendChild(_syncLine(s.bypy_installed ? "✅ bypy 已安装" : "❌ 未安装 bypy（服务器执行 pip install bypy）",
-        s.bypy_installed ? "sync-ok" : "sync-bad"));
-      box.appendChild(_syncLine(cfg.enabled ? "自动同步：已开启" : "自动同步：已关闭"));
-      box.appendChild(_syncLine(s.authorized ? "百度网盘：已授权" : "百度网盘：未授权，需完成下方授权",
-        s.authorized ? "sync-ok" : "sync-bad"));
+      const pill = (text, cls) => {
+        const sp = document.createElement("span");
+        sp.className = "sync-pill" + (cls ? " " + cls : "");
+        sp.textContent = text;
+        return sp;
+      };
+      box.appendChild(pill(s.bypy_installed ? "bypy 已就绪" : "bypy 未安装", s.bypy_installed ? "ok" : "bad"));
+      box.appendChild(pill(s.authorized ? "网盘已连接" : "网盘未连接", s.authorized ? "ok" : "bad"));
+      box.appendChild(pill(cfg.enabled ? "自动同步已开启" : "自动同步已关闭", cfg.enabled ? "ok" : ""));
       const c = s.counts || {};
-      box.appendChild(_syncLine(`已同步 ${c.done || 0} · 失败 ${c.failed || 0} · 待传 ${c.pending || 0} · 共 ${c.total || 0}`));
-      const roots = (s.roots || []).join(" ; ");
-      box.appendChild(_syncLine("扫描目录：" + (roots || "（无）")));
+      box.appendChild(pill(`已同步 ${c.done || 0} · 失败 ${c.failed || 0} · 待传 ${c.pending || 0}`));
       const last = s.last_scan || {};
       if (last.ts) {
-        let line = `上次扫描 ${new Date(last.ts * 1000).toLocaleString()}：发现 ${last.found || 0}，上传 ${last.uploaded || 0}，失败 ${last.failed || 0}`;
-        if (last.error) line += "，" + last.error;
-        box.appendChild(_syncLine(line, last.error ? "sync-bad" : ""));
-      }
-      const logs = s.logs || [];
-      if (logs.length) {
-        box.appendChild(_syncLine("最近日志："));
-        logs.slice(-8).forEach(l => {
-          const cls = l.level === "error" ? "sync-bad" : (l.level === "warn" ? "" : "sync-ok");
-          box.appendChild(_syncLine("  " + new Date(l.ts * 1000).toLocaleTimeString() + " " + l.text, cls));
-        });
+        box.appendChild(pill(`上次扫描 ${new Date(last.ts * 1000).toLocaleString()}：+${last.uploaded || 0}`, last.error ? "bad" : ""));
       }
     }
-    if (authState) {
-      authState.textContent = s.authorized
-        ? "已授权（凭据目录：" + s.config_dir + "）"
-        : "未授权：点「打开授权页」→ 登录百度账号 → 复制授权码粘贴到右侧";
-    }
+    const authSec = document.getElementById("syncAuthSection");
+    if (authSec) authSec.classList.toggle("done", !!s.authorized);
     if (recent) {
       recent.textContent = "";
       const list = s.recent || [];
       if (!list.length) recent.appendChild(_syncLine("暂无同步记录"));
-      list.forEach(it => {
+      list.slice(0, 5).forEach(it => {
         const mark = it.status === "done" ? "✅ " : (it.status === "failed" ? "❌ " : "⏳ ");
         const err = it.error ? " · " + it.error : "";
         recent.appendChild(_syncLine(mark + it.name + " · " + _fmtSize(it.size) + err,
@@ -2331,6 +2320,13 @@ async function syncAuthSubmit() {
   } catch (e) {
     showToast("授权失败: " + e.message);
   }
+}
+
+function syncAuthChange() {
+  const sec = document.getElementById("syncAuthSection");
+  if (sec) sec.classList.remove("done");
+  const code = document.getElementById("syncAuthCode");
+  if (code) code.focus();
 }
 
 // ==================== Cookie 管理 ====================
