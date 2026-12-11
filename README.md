@@ -13,7 +13,9 @@ B站 视频 / 动态下载工具。搜索 UP主即可批量下载投稿视频与
 server.py             HTTP 服务 / 路由 / 历史与配置 API / 下载调度
 bilibili.py           B站 API 调用与下载、合并逻辑
 db.py                 SQLite 存储层（下载历史、配置、任务队列、同步状态）
-cloudsync.py          百度网盘同步（bypy）
+cloudsync.py          百度网盘同步调度（扫描 / 状态 / 重试）
+blblbdy.py            百度网盘客户端（分片上传 / 文件管理，替代 bypy）
+liverecord.py         直播录制（开播检测、ffmpeg 录制、分段落盘）
 static/index.html     前端页面
 static/app.js         前端逻辑
 requirements.lock.txt 全部依赖锁版本，装依赖只用这个
@@ -38,7 +40,7 @@ python3 -m venv /www/server/pyporject_evn/bili-downloader
 /www/server/pyporject_evn/bili-downloader/bin/pip install -r requirements.lock.txt
 ```
 
-依赖闭包共 14 个包（4 个直接依赖 `curl_cffi` / `qrcode` / `Pillow` / `bypy` + 10 个传递依赖），
+依赖闭包共 10 个包（4 个直接依赖 `curl_cffi` / `qrcode` / `Pillow` / `requests` + 6 个传递依赖），
 已 `pip-audit` 审计无已知漏洞。
 
 系统还需要两点：
@@ -211,8 +213,12 @@ for k, v in con.execute('SELECT key, value FROM app_config ORDER BY key'):
 ```
 folder_template = UpName/:dynType 其他
 file_template   = (:pubdate 未知日期)-avTitle
-→ downloads/账号/B站昵称/老番茄/其他/2026-12-11-【标题】.mp4
+→ downloads/B站昵称/老番茄/其他/2026-12-11-【标题】.mp4
 ```
+
+> 单用户版不再在路径里插入「网页账号」这一层：所有下载都归属固定的 `default`
+> 用户，那一层永远只有一个值、不区分任何东西，只是让路径和网盘同步路径凭空多一级。
+> 多用户部署（`_owner` 不是 `default`）时仍会保留该层，避免不同账号互相覆盖。
 
 默认值：视频为 `视频/avTitle`，图文/文字动态为 `动态/avTitle`。
 变量值里的 `\ / : * ? " < > | # % &`、控制字符、emoji 都会被清理
@@ -233,7 +239,14 @@ file_template   = (:pubdate 未知日期)-avTitle
 
 ## 网盘同步
 
-下载完成后自动同步到百度网盘，用 `bypy` 以子进程方式上传，失败不影响主服务。
+下载完成后自动同步到百度网盘，由本项目自带的 `blblbdy`（见 `blblbdy.py`）上传，
+失败不影响主服务。
+
+> **传输层不是 bypy。** bypy 的分片上传调用的是已废弃的 `/rest/2.0/pcs/file` 端点且缺
+> `uploadid`，百度一律返回 `31064 file is not authorized`，被它误报成
+> `Slice MD5 mismatch`，结果大于 20MB 的视频永远传不上去。`blblbdy` 按百度现行
+> xpan 协议重写（precreate → superfile2 → create），实测 4–6MB/s，任意大小都能传。
+
 同步状态落 `sync_files` 表，重启不丢；失败的按 5min→10min→20min…（上限 24h）指数退避重试，
 不会永久封杀。
 
@@ -241,7 +254,7 @@ file_template   = (:pubdate 未知日期)-avTitle
 
 1. 设置 → 百度网盘同步 → 「打开授权页」，在浏览器里登录百度账号。
 2. 复制页面给出的授权码，粘贴回弹窗提交。
-3. token 落在 `<bypy_config_dir>/bypy.json`，之后所有命令免授权。
+3. token 落在程序目录下 `.blblbdy_token.json`（权限 600），之后自动免授权。
 
 要换账号请点「更换账号」——它会**真正删除**旧凭据（`POST /api/sync/reset_auth`），
 再走一遍授权流程。
@@ -249,7 +262,7 @@ file_template   = (:pubdate 未知日期)-avTitle
 | 同步设置 | 默认值 | 说明 |
 | --- | --- | --- |
 | `enabled` | `false` | 总开关，默认关闭避免刚部署就刷网盘 |
-| `remote_dir` | `bilibili` | 相对 `/apps/bypy` 的目标目录（只存相对路径，见下） |
+| `remote_dir` | `bilibili` | 相对应用根目录的目标目录（只存相对路径，见下） |
 | `interval_seconds` | `60` | 扫描间隔，最小 `15` |
 | `settle_seconds` | `300` | 文件最后修改后至少等这么久才上传，避免传半成品 |
 | `upload_timeout` | `600` | 单文件上传超时（秒，上限 `600`） |
@@ -257,11 +270,14 @@ file_template   = (:pubdate 未知日期)-avTitle
 | `delete_local` | `false` | 上传成功后删除本地文件 |
 | `local_retention_days` | `7` | 配合上一项：按「上传完成时间」保留 N 天才删，`0`=传完立即删 |
 | `exclude_suffixes` | `.m4s .part .tmp …` | 不参与同步的扩展名 |
-| `bypy_config_dir` | 空 | 空 = 程序目录下 `.bypy` |
+| `app_dir_name` | `bypy` | 应用目录名：远端路径为 `/apps/<app_dir_name>`（默认沿用历史数据） |
 
-> **`remote_dir` 只能写相对路径。** bypy 只能操作 `/apps/bypy` 这一个应用目录：
-> 命令行写 `bilibili` 实际就是 `/apps/bypy/bilibili`；写 `/apps/bypy/bilibili`
-> 会变成 `/apps/bypy/apps/bypy/bilibili`。程序保存时会自动剥掉误填的前缀。
+> **`remote_dir` 只能写相对路径。** 百度网盘的应用只能操作 `/apps/<app_dir_name>` 这一个
+> 应用目录：填 `bilibili` 实际就是 `/apps/bypy/bilibili`；若填 `/apps/bypy/bilibili`
+> 程序会自动剥掉前缀，避免拼成 `/apps/bypy/apps/bypy/bilibili`。
+
+授权使用你自己的百度应用（AppKey / SecretKey），配置在程序目录下 `.baidu_app.json`
+（权限 600，不入库）；也可用环境变量 `BILI_DL_BAIDU_KEY` / `BILI_DL_BAIDU_SECRET` 覆盖。
 
 删除本地只作用于下载**子目录**内的文件，根目录顶层文件不动；上传期间被你改过的文件会
 跳过不删（二次 stat 比对 size/mtime）。
@@ -273,7 +289,8 @@ file_template   = (:pubdate 未知日期)-avTitle
 - 稍后再看 / 收藏夹下载
 - 自定义命名模板（文件夹 / 文件名）
 - 自动化定时监控下载，结束后可推送 webhook / Server酱通知
-- 下载历史（服务端分页，可去重、可按 UP 过滤）
+- 下载历史（服务端分页，可去重、可按 UP 过滤，支持按标题 / UP名 / UID / BV号搜索）
+- 直播录制：监控 UP 开播自动用 ffmpeg 录制，支持手动开始/停止，分段落盘后可自动同步网盘
 - 任务队列持久化：进程重启后未完成任务自动重新排队
 - 下载失败按错误类型自动重试（仅可恢复错误），速度 / 进度实时展示
 - 扫码登录：B站 App 扫二维码一键登录，免手动复制 Cookie
@@ -307,7 +324,7 @@ POST 另有同源校验（`Origin` / `Referer` / `Sec-Fetch-Site`），防 CSRF�
 | `/api/videos` | 视频分页列表 |
 | `/api/dynamics` | 动态分页 + 类型筛选 |
 | `/api/status` | 所有下载任务状态（前端轮询，不含敏感 params） |
-| `/api/history` | 下载历史。带 `page`/`page_size` 返回分页对象，不带则维持旧的裸数组 |
+| `/api/history` | 下载历史。带 `page`/`page_size` 返回分页对象，不带则维持旧的裸数组；`keyword` 可按标题 / UP名 / UID / BV号模糊搜索 |
 | `/api/history/keys` | 只返回 `{data-dyid, bvid}` 两列，供首屏标记「已下载」 |
 | `/api/config` | 当前配置（脱敏，不返回明文 SESSDATA 与登录凭据） |
 | `/api/check_cookie` | 校验登录态 |
@@ -317,6 +334,7 @@ POST 另有同源校验（`Origin` / `Referer` / `Sec-Fetch-Site`），防 CSRF�
 | `/api/favorites` | 收藏夹列表（含各自资源） |
 | `/api/video_pages` | 单个视频的分 P 列表 |
 | `/api/video_page_counts` | 批量分 P 计数（决定是否显示「分P」按钮） |
+| `/api/video_infos` | 按 `bvids=a,b,c` 批量取视频信息（标题/时长/分P数） |
 | `/api/auto/log` | 自动化监控实时日志（增量轮询） |
 | `/api/logs/download` | 下载后端日志文件（最多 8MB） |
 | `/api/qr/status` | 二维码剩余有效期与最近状态 |
@@ -324,6 +342,8 @@ POST 另有同源校验（`Origin` / `Referer` / `Sec-Fetch-Site`），防 CSRF�
 | `/api/sync/log` | 网盘同步实时日志（增量轮询） |
 | `/api/sync/log/export` | 导出网盘同步日志全文 |
 | `/api/sync/auth_url` | 生成百度网盘授权链接 |
+| `/api/live/status` | 直播录制状态（会话列表、分段、统计） |
+| `/api/live/log` | 直播录制实时日志（增量轮询） |
 
 **POST**
 
@@ -350,6 +370,9 @@ POST 另有同源校验（`Origin` / `Referer` / `Sec-Fetch-Site`），防 CSRF�
 | `/api/sync/auth_code` | 提交百度网盘授权码 |
 | `/api/sync/reset_failed` | 重置失败记录，让它们立即重新进入队列 |
 | `/api/sync/reset_auth` | 取消网盘授权（删除本地凭据） |
+| `/api/live/start` | 对指定直播间开始录制 |
+| `/api/live/stop` | 停止录制（先发 `q` 让 ffmpeg 正常收尾） |
+| `/api/live/config` | 保存直播录制设置 |
 
 ## 自动化监控
 
@@ -363,6 +386,31 @@ POST 另有同源校验（`Origin` / `Referer` / `Sec-Fetch-Site`），防 CSRF�
   只会把出口 IP 的风控分刷上去，还什么都查不到。
 - 按批次往前翻，遇到「整批都比截止日期老」或「整批都已下载」即停，不做无谓空扫。
 - 连续失败达 3 次的 UP 会进入冷却（`auto_cooldown_minutes`），避免被风控时全量狂打。
+
+## 直播录制
+
+监控列表里的 UP 开播后自动用 `ffmpeg` 录制，也可以手动对某个直播间开始/停止。
+录制文件落在 `live_record_dir`（默认 `<下载根>/live/<UP昵称>/`），
+录完的文件与普通下载一样参与网盘同步。
+
+前置条件：
+
+- 服务器装有 `ffmpeg`（`which ffmpeg` 能查到即可）
+- 已设置有效的 `SESSDATA`（未登录拿不到直播流地址）
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `live_record_enabled` | `false` | 自动录制总开关（开启后监控 UP 开播即录） |
+| `live_qn` | `10000` | 画质：`10000` 原画 / `400` 蓝光 / `250` 超清 / `150` 高清 |
+| `live_segment_minutes` | `30` | 分段时长（分钟），`0` = 不分段 |
+| `live_reconnect_delay` | `30` | 断流后重试间隔（秒） |
+| `live_max_retry` | `10` | 连续重试上限，超过即结束该场会话 |
+
+相关接口：`GET /api/live/status`、`GET /api/live/log`、`POST /api/live/start`、
+`POST /api/live/stop`、`POST /api/live/config`。
+
+> 停止录制会先向 `ffmpeg` 的 stdin 发 `q` 让它正常收尾再退出。直接 kill 会让
+> flv 缺少收尾信息，产出的文件 `duration=0`、播放器打不开。
 
 ## 常见问题
 

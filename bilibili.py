@@ -10,6 +10,7 @@ bilibili.py - B站 API 封装 + 下载逻辑
 
 import os
 import re
+import json
 import time
 import uuid
 import hashlib
@@ -532,11 +533,6 @@ def clear_cancel(task_id):
         _cancel_tasks.discard(task_id)
 
 
-def clear_all_cancels():
-    """清空全部取消标记（与 download_tasks.clear() 同步清理）"""
-    _cancel_tasks.clear()
-
-
 def render_template(template, variables):
     """渲染下载命名模板。支持：
     - 裸变量名：avTitle, UpName, bvid, qn, pubdate, pubtime, dynamicId, dynType
@@ -787,6 +783,54 @@ class BilibiliAPI:
             )
         return resp.json()
 
+    def get_live_status(self, uid):
+        """查询某 UP 主当前是否在直播（以 mid 为准，而非房间号）。
+
+        B站 的 UP 主与直播间是「一对多按需开房」关系：没开过播的人可能压根没房间。
+        用 room/v1/Room/getRoomInfoOld?mid=xxx 这个按 UID 查的接口，它会顺带返回
+        roomid，省掉「先查房间号再查状态」的两次往返。
+
+        返回三态：
+          {"live": True,  "roomid":..., "title":..., "cover":..., "online":..., "url":...}  正在直播
+          {"live": False, "roomid":...}                                                    有房间但未开播
+          None                                                                             无房间 / 查询失败
+        区分 None 与 live=False 很重要：前者应「不显示直播卡」，后者可以显示
+        「未开播」——否则没直播间的 UP 会一直挂一张灰色卡片。
+        """
+        mid = str(uid or "").strip()
+        if not mid.isdigit():
+            return None
+        try:
+            d = self._api_get(
+                "https://api.live.bilibili.com/room/v1/Room/getRoomInfoOld",
+                params={"mid": mid},
+                extra_headers={"Referer": "https://live.bilibili.com/"},
+            )
+        except Exception:
+            return None
+        if not isinstance(d, dict) or d.get("code") != 0:
+            return None
+        data = d.get("data") or {}
+        roomid = data.get("roomid") or 0
+        # roomid 为 0 表示该 UID 没有直播间
+        if not roomid:
+            return None
+        live = (data.get("liveStatus") == 1)
+        cover = str(data.get("cover") or "")
+        # 直播封面同样可能是协议相对 URL
+        if cover.startswith("//"):
+            cover = "https:" + cover
+        elif cover.startswith("http://"):
+            cover = "https://" + cover[len("http://"):]
+        return {
+            "live": live,
+            "roomid": roomid,
+            "title": str(data.get("title") or "").strip(),
+            "cover": cover,
+            "online": data.get("online") or 0,
+            "url": str(data.get("url") or f"https://live.bilibili.com/{roomid}"),
+        }
+
     def get_up_card(self, uid):
         """按 UID 取 UP 主卡片（头像/昵称），走 B站 web-interface/card 接口。
 
@@ -825,16 +869,80 @@ class BilibiliAPI:
         query = str(query).strip()
         if query.isdigit():
             return query
-        # 从各种 URL 格式中提取 UID
+        # 从各种格式中提取 UID。必须 re.I：
+        # 用户常写成「UID:50329118」「UID=123」，而原来这条正则区分大小写，
+        # 大写 UID 匹配不上 → parse_uid 返回 None → 上层把它当成昵称去搜索，
+        # 表现为「明明填了 UID，却跳到了名字搜索」。
         for pattern in [
             r"space\.bilibili\.com/(\d+)",
             r"bilibili\.com/space/(\d+)",
-            r"uid[=:](\d+)",
+            r"uid\s*[=:：#]\s*(\d+)",   # 兼容 uid:123 / UID=123 / uid：123 / uid#123
         ]:
-            m = re.search(pattern, query)
+            m = re.search(pattern, query, re.I)
             if m:
                 return m.group(1)
         return None
+
+    def search_users(self, keyword, limit=10):
+        """按 UP 主昵称搜索用户，返回候选列表（用于「按名称搜索」）。
+
+        B站 的 web-interface/search/type 搜索接口（search_type=bili_user）：
+          需要 search_key 参数，结果在 data.result 里（旧版字段名），
+          新版部分响应放在 data.result 或 data.items，两种都兼容。
+        返回 [{uid, name, face, sign, fans, videos}]，失败返回空列表
+        （让上层决定是提示"没搜到"还是"接口受限"，不在这里抛异常）。
+        """
+        kw = str(keyword or "").strip()
+        if not kw:
+            return []
+        try:
+            params = self._sign_wbi({
+                "search_type": "bili_user",
+                "keyword": kw,
+                "page": 1,
+                "page_size": max(1, min(50, int(limit or 10))),
+            })
+            data = self._api_get(
+                "https://api.bilibili.com/x/web-interface/wbi/search/type",
+                params=params,
+                extra_headers={"Referer": f"https://search.bilibili.com/all?keyword={urllib.parse.quote(kw)}"},
+            )
+        except Exception:
+            return []
+        if not isinstance(data, dict) or data.get("code") != 0:
+            return []
+        d = data.get("data") or {}
+        # 结果字段在两个版本里位置不同，全部兼容
+        items = d.get("result") or d.get("items") or []
+        if not isinstance(items, list):
+            return []
+        out = []
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            # 用户搜索结果里 mid 是 UID；过滤掉视频/专栏等非用户条目
+            uid = it.get("mid") or it.get("uid")
+            if not uid:
+                continue
+            uname = str(it.get("uname") or it.get("name") or "").strip()
+            face = str(it.get("upic") or it.get("face") or "").strip()
+            # B站 搜索接口的 upic 是协议相对 URL（`//i0.hdslb.com/...`），
+            # 只替换 "http://" 不会处理它，前端若严格校验协议会拿不到图。
+            if face.startswith("//"):
+                face = "https:" + face
+            elif face.startswith("http://"):
+                face = "https://" + face[len("http://"):]
+            out.append({
+                "uid": str(uid),
+                "name": uname,
+                "face": face,
+                "sign": str(it.get("usign") or it.get("sign") or "").strip(),
+                "fans": it.get("fans") or 0,
+                "videos": it.get("videos") or 0,
+            })
+            if len(out) >= limit:
+                break
+        return out
 
     # -------------------- API 调用 --------------------
 
@@ -1141,6 +1249,15 @@ class BilibiliAPI:
                 if p.get("bvid") and p["bvid"] in synth_bvids:
                     continue
 
+            # 直播开播提醒不进入动态列表：
+            # 用户卡下方已经有 .live-card 专门展示「是否在直播」，
+            # 动态流里再出现一条「直播中」属于同一信息重复两次，
+            # 而且每开一次播就多一条动态，会把真正的投稿/图文挤下去。
+            # 在解析层直接丢弃，类型计数、分页、筛选都会自动保持一致，
+            # 不会出现「筛选栏里有个直播分类但永远点不出内容」。
+            if p.get("type") == "live":
+                continue
+
             parsed.append(p)
             # 转发动态的 orig 里包含原视频（投稿视频/动态视频），但 feed API 不一定单独返回它，
             # 额外解析出一条独立条目，让前端同时显示转发卡片和原视频卡片。
@@ -1370,10 +1487,59 @@ class BilibiliAPI:
                         text_parts.append(ad)
                         result["text"] = "\n".join(text_parts).strip()
 
-            # ---- 图文动态（新版 opus 格式）----
-            elif dtype in ("DYNAMIC_TYPE_DRAW", "DYNAMIC_TYPE_WORD"):
-                result["type"] = "image" if dtype == "DYNAMIC_TYPE_DRAW" else "text"
-                result["type_label"] = "图文" if dtype == "DYNAMIC_TYPE_DRAW" else "文字"
+            # ---- 图文 / 文字 / 专栏文章动态（新版 opus 格式）----
+            # DYNAMIC_TYPE_ARTICLE 是「专栏文章」：B站 已把专栏合并进 opus 体系，
+            # major.type 同样是 MAJOR_TYPE_OPUS，字段结构与图文一致
+            # （opus.title / opus.summary.text / opus.pics）。
+            # 以前没有这个分支 → type 留空、type_label 停在默认 "未知"，
+            # 表现为「一堆叫未知的视频卡，既不能下载也没有正文」。
+            # 这里把它归入 opus 家族，type 用 "article"，单独给一个类型标签。
+            # ---- 直播开播提醒（DYNAMIC_TYPE_LIVE_RCMD）----
+            # UP 开播时 B站 会生成一条这种动态。此前没有这个分支，于是它落到
+            # 「未知」类型：卡片只有一行「未知 + 时间 + 直达」，既没有封面也没有
+            # 直播标题，用户完全看不出这是直播提醒。
+            # 数据结构特殊：真正的内容在 major.live_rcmd.content 里，是个 JSON
+            # **字符串**（需要二次 json.loads），字段形如：
+            #   {"live_play_info": {"room_id", "title", "cover", "online",
+            #                       "area_name", "live_status", ...}}
+            elif dtype == "DYNAMIC_TYPE_LIVE_RCMD" or major_type == "MAJOR_TYPE_LIVE_RCMD":
+                result["type"] = "live"
+                result["type_label"] = "直播"
+                info = {}
+                try:
+                    raw = (major.get("live_rcmd") or {}).get("content") or ""
+                    if isinstance(raw, str) and raw.strip():
+                        parsed = json.loads(raw)
+                        info = parsed.get("live_play_info") or {}
+                    elif isinstance(raw, dict):
+                        # 少数情况下接口直接给对象而非字符串
+                        info = (raw.get("live_play_info") or raw)
+                except Exception:
+                    info = {}
+                if info:
+                    result["title"] = str(info.get("title") or "").strip()
+                    cover = str(info.get("cover") or "")
+                    if cover.startswith("//"):
+                        cover = "https:" + cover
+                    elif cover.startswith("http://"):
+                        cover = "https://" + cover[len("http://"):]
+                    result["cover"] = cover
+                    result["live_room_id"] = info.get("room_id") or 0
+                    result["live_online"] = info.get("online") or 0
+                    result["live_area"] = str(info.get("area_name") or "")
+                    result["live_status"] = info.get("live_status")
+                # 直播动态没有 bvid，去重键依赖 dynamic id（已由通用逻辑填好）
+
+            elif dtype in ("DYNAMIC_TYPE_DRAW", "DYNAMIC_TYPE_WORD", "DYNAMIC_TYPE_ARTICLE"):
+                if dtype == "DYNAMIC_TYPE_ARTICLE":
+                    result["type"] = "article"
+                    result["type_label"] = "专栏"
+                elif dtype == "DYNAMIC_TYPE_DRAW":
+                    result["type"] = "image"
+                    result["type_label"] = "图文"
+                else:
+                    result["type"] = "text"
+                    result["type_label"] = "文字"
                 # 充电专属检测：递归搜索整个动态 JSON 树里任意 badge.text 含"充电"/"专属"
                 charge = self._has_charge_badge(item)
                 result["charge_only"] = charge
@@ -1532,6 +1698,63 @@ class BilibiliAPI:
                 "duration": int(p.get("duration", 0) or 0),
             })
         return {"bvid": bvid, "title": info.get("title", bvid), "count": len(result), "pages": result}
+
+    def get_video_infos_batch(self, bvids, max_items=100):
+        """批量按 BV 号取视频基本信息，供「输入 BV 号直接出视频卡」使用。
+
+        与 get_video_pages_batch 同样的容错策略：单个失败不影响其余，
+        失败项不进入结果（前端据 missing 列表提示哪几个没取到）。
+        返回 (infos, missing)：
+          infos   = [{bvid,title,cover,duration,created,owner_name,owner_mid,charge_only,pages_count}]
+          missing = [失败的 bvid ...]  保持输入顺序，便于前端逐条提示
+        """
+        infos, missing = [], []
+        seen = set()
+        for bvid in (bvids or []):
+            bvid = str(bvid or "").strip()
+            if not bvid or bvid in seen:
+                continue
+            seen.add(bvid)
+            if len(infos) >= max_items:
+                break
+            try:
+                d = self.get_video_info(bvid)
+            except Exception:
+                missing.append(bvid)
+                continue
+            owner = d.get("owner") or {}
+            pages = d.get("pages") or []
+            # duration：view 接口给总时长（秒）；多P视频这里仍是整条视频的总时长
+            infos.append({
+                "bvid": bvid,
+                "title": d.get("title", bvid),
+                "cover": d.get("pic", ""),
+                "duration": d.get("duration", 0),
+                "created": d.get("pubdate", 0),
+                "owner_name": owner.get("name", ""),
+                "owner_mid": str(owner.get("mid", "") or ""),
+                "pages_count": len(pages) or 1,
+                # view 接口不带充电专属标记，这里只做基础展示；下载时后端会再判
+                "charge_only": False,
+            })
+        return infos, missing
+
+    @staticmethod
+    def extract_bvids(text):
+        """从一段文本里提取所有 BV 号（去重保序）。
+
+        支持：纯 BV 号、逗号/空格/换行/分号分隔、混杂着分享链接
+        （如 https://www.bilibili.com/video/BV1xx411c7mD/?spm=...）。
+        BV 号为 "BV" + 10 位 base58 字符（大小写字母与数字，不含 0/O/I/l）。
+        """
+        raw = str(text or "")
+        out, seen = [], set()
+        for m in re.finditer(r"BV[1-9A-HJ-NP-Za-km-z]{10}", raw):
+            bv = m.group(0)
+            if bv not in seen:
+                seen.add(bv)
+                out.append(bv)
+        return out
 
     def get_video_pages_batch(self, bvids):
         """批量获取多个视频的分P列表（一次 HTTP 往返判断哪些是多P）。
@@ -2583,8 +2806,10 @@ class BilibiliAPI:
                 return out
             raise Exception("视频动态缺少BV号")
 
-        if dtype in ("image", "text"):
-            # ===== 命名模板：图文/文字动态也按模板建子目录 =====
+        # 专栏文章（article）与图文/文字同为「正文 + 图片」的落盘方式，
+        # 走同一条分支：正文存 {file_name}_文字.txt，配图按序号下载。
+        if dtype in ("image", "text", "article"):
+            # ===== 命名模板：图文/文字/专栏动态也按模板建子目录 =====
             ts = int(dynamic_data.get("timestamp", 0) or 0)
             dyn_vars = {
                 "avTitle": sanitize_filename((title or text or str(dynamic_data.get("id", "")))[:50]),
@@ -2592,7 +2817,7 @@ class BilibiliAPI:
                 "bvid": dynamic_data.get("bvid", ""),
                 "qn": "",  # 图文/文字无画质，条件语法 (:qn 默认) 会走默认
                 "dynamicId": str(dynamic_data.get("id", "")),
-                "dynType": "图文" if dtype == "image" else "文字",
+                "dynType": {"image": "图文", "text": "文字", "article": "专栏"}[dtype],
                 "uid": str(uid or ""),
             }
             if ts:

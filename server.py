@@ -29,9 +29,10 @@ import urllib.request
 import bilibili
 import db
 import cloudsync
+import liverecord
 from bilibili import (
     BilibiliAPI, download_tasks, update_task, sanitize_filename, dyn_folder_type_from_dynamic,
-    DownloadCancelled, cancel_task, is_cancelled, clear_cancel, clear_all_cancels, _classify_error, tasks_lock,
+    DownloadCancelled, cancel_task, is_cancelled, clear_cancel, _classify_error, tasks_lock,
     get_task, snapshot_tasks, TASK_ACTIVE_STATUS,
 )
 
@@ -90,6 +91,9 @@ _CONFIG_WRITABLE_KEYS = frozenset({
     # 自动监控
     "auto_uids", "auto_cutoff_date", "auto_schedule_enabled", "auto_interval",
     "auto_cooldown_minutes",
+    # 直播录制（liverecord.normalize_config 负责取值收敛）
+    "live_record_enabled", "live_qn", "live_segment_minutes",
+    "live_reconnect_delay", "live_max_retry", "live_record_dir",
     # 常用 UP 主
     "fav_ups",
     # 登录态
@@ -111,6 +115,8 @@ _EFFECTIVE_HOST_FROM_ENV = False
 
 # 云端同步（百度网盘）：main() 里创建并启动；测试或未启动状态下为 None
 SYNC = None
+# 直播录制器：main() 里创建；测试/未启动状态下为 None
+LIVEREC = None
 
 
 def _log_internal_error(method, path, exc):
@@ -426,7 +432,7 @@ logging.getLogger("urllib3").setLevel(logging.WARNING)
 # 默认画质：1080P
 _DEFAULT_QN = 80
 # 默认下载类型：与前端 app.js 的 DYN_CATEGORIES 保持一致（含充电专属/未知）
-DEFAULT_DOWNLOAD_TYPES = ("投稿视频", "动态视频", "充电专属", "图文", "文字", "转发", "联合投稿", "未知")
+DEFAULT_DOWNLOAD_TYPES = ("投稿视频", "动态视频", "充电专属", "图文", "文字", "专栏", "转发", "联合投稿", "未知")
 
 # ========================================================
 # 下载调度（并发队列）
@@ -1064,6 +1070,16 @@ def _do_auto_check(label="定时检查"):
             if uid:
                 auto_log(f"{label} {uname}({uid})")
                 total_new += _auto_download_up(api, uid, uname, seen)
+        # 直播录制：检查完动态后，顺带过一遍「勾了录直播」的监控 UP。
+        # 放在同一轮里做，复用已有检查周期，不额外增加调度链；
+        # 独立 try —— 直播接口/ffmpeg 出错不能影响动态检查的结果与通知。
+        try:
+            if LIVEREC is not None and cfg.get("live_record_enabled"):
+                started = LIVEREC.poll_live_states(uids)
+                if started:
+                    auto_log(f"{label}：检测到 {started} 个 UP 主开播，已自动开始录制")
+        except Exception as e:
+            auto_log(f"{label}直播检测失败: {e}", "error")
         auto_log(f"{label}完成，本次新增 {total_new} 条")
     except Exception as e:
         auto_log(f"{label}异常: {e}", "error")
@@ -1329,6 +1345,8 @@ def _auto_download_up(api, uid, uname, seen=None):
                         label = "转发"
                     else:
                         label = d.get("dyn_video_type") or "动态视频"
+                elif dtype == "article":
+                    label = "专栏"
                 elif dtype == "image":
                     label = "图文"
                 elif dtype == "text":
@@ -1483,6 +1501,7 @@ GET_ROUTES = {
     "/api/favorites": "_api_favorites",
     "/api/video_pages": "_api_video_pages",
     "/api/video_page_counts": "_api_video_page_counts",
+    "/api/video_infos": "_api_video_infos",
     "/api/auto/log": "_api_auto_log",
     "/api/logs/download": "_api_logs_download",
     "/api/qr/status": "_api_qr_status",
@@ -1490,6 +1509,8 @@ GET_ROUTES = {
     "/api/sync/log": "_api_sync_log",
     "/api/sync/log/export": "_api_sync_log_export",
     "/api/sync/auth_url": "_api_sync_auth_url",
+    "/api/live/status": "_api_live_status",
+    "/api/live/log": "_api_live_log",
 }
 
 POST_ROUTES = {
@@ -1507,6 +1528,9 @@ POST_ROUTES = {
     "/api/download/cancel": "_api_cancel_task",
     "/api/download/retry": "_api_retry_task",
     "/api/tasks/clear": "_api_clear_tasks",
+    "/api/live/start": "_api_live_start",
+    "/api/live/stop": "_api_live_stop",
+    "/api/live/config": "_api_live_config",
     "/api/qr/generate": "_api_qr_generate",
     "/api/qr/poll": "_api_qr_poll",
     "/api/sync/config": "_api_sync_config",
@@ -1599,7 +1623,17 @@ def _run_download(task_id, kind, params):
             except Exception:
                 pass
         _bili_name = _bili_name or str(_owner)
-        _acct_dir = os.path.join(_dl_root, sanitize_filename(_owner), sanitize_filename(_bili_name))
+        # 单用户版：不再插入「网页账号」这一层。
+        # 原来路径是 downloads/<账号>/<B站昵称>/...，但本版所有下载都归属固定的
+        # DEFAULT_USER（"default"），那一层永远只有一个值、不区分任何东西，
+        # 只是让路径凭空多一级（网盘同步到 /apps/bypy/bilibili/default/... 同理）。
+        # 现在直接 downloads/<B站昵称>/...。
+        # 例外：多用户版（_owner 不是 DEFAULT_USER）仍保留账号层，避免不同账号互相覆盖。
+        if str(_owner) != DEFAULT_USER:
+            _acct_dir = os.path.join(_dl_root, sanitize_filename(_owner),
+                                     sanitize_filename(_bili_name))
+        else:
+            _acct_dir = os.path.join(_dl_root, sanitize_filename(_bili_name))
         if kind == "video":
             bvid = params["bvid"]
             page = params.get("page")
@@ -2009,7 +2043,28 @@ class Handler(BaseHTTPRequestHandler):
         api = BilibiliAPI(cookie) if cookie else BilibiliAPI()
         uid = api.parse_uid(query)
         if not uid:
-            self._json({"error": "无法解析UID，请输入纯数字UID或B站主页链接"})
+            # 不是 UID / 主页链接 → 当作「UP 主昵称」去搜索，返回候选列表让用户挑一个。
+            # 以前这里直接 400 报「无法解析UID」，把按名字找人的需求完全挡在门外。
+            # 空关键词不走到这里（前端已拦），这里再兜一层，避免把空串发给 B站。
+            kw = str(query or "").strip()
+            if not kw:
+                self._json({"error": "请输入 UP 主 UID、主页链接或昵称", "code": "bad_query"}, 400)
+                return
+            try:
+                # 只取 5 个候选：够用户辨认了，再多就是把一整屏无关同名号推给人看。
+                candidates = api.search_users(kw, limit=5)
+            except Exception as e:
+                _log_internal_error("GET", "/api/search", e)
+                candidates = []
+            if not candidates:
+                self._json({
+                    "error": "没有找到匹配的 UP 主，请换个关键词，或直接填 UID / 主页链接",
+                    "code": "no_user_found",
+                    "keyword": kw,
+                }, 404)
+                return
+            # 明确标记「这是候选列表，不是某个 UP 主的详情」，前端据此渲染选择列表
+            self._json({"mode": "user_candidates", "keyword": kw, "candidates": candidates})
             return
 
         # 三个 API 独立调用，各自容错
@@ -2146,6 +2201,13 @@ class Handler(BaseHTTPRequestHandler):
             "dyn_image_text": dyn_image_text,
             "dyn_type_counts": dyn_type_counts,
         }
+        # 直播状态：作为用户卡下方的补充信息返回。
+        # 独立容错 —— 直播接口挂了不该影响主搜索流程，所以放在 try 里，
+        # 失败就是 live=None（前端不渲染直播卡）。
+        try:
+            result["live"] = api.get_live_status(uid)
+        except Exception:
+            result["live"] = None
         if errors:
             result["warnings"] = errors
             if not videos and not dynamics and user.get("name", "").startswith("UID:"):
@@ -2387,6 +2449,42 @@ class Handler(BaseHTTPRequestHandler):
             code, reason = _classify_error(e)
             self._json({"error": f"{reason}（{code}）"})
 
+    def _api_video_infos(self, params):
+        """批量按 BV 号取视频信息（供「输入 BV 号直接出视频卡」使用）。
+        GET /api/video_infos?bvids=BV1xx,BV2yy
+
+        返回 {infos: [...], missing: [...], total: n}。
+        逐条容错：无效/已删除的 BV 只进 missing，不影响其它条目。
+        """
+        raw = (params.get("bvids") or [""])[0]
+        # 复用后端的提取逻辑：前端传什么形式都行（逗号、空格、链接）
+        bvids = BilibiliAPI.extract_bvids(raw)
+        if not bvids:
+            self._json({"infos": [], "missing": [], "total": 0,
+                        "error": "没有识别到有效的 BV 号"}, 400)
+            return
+        cfg = load_config()
+        cookie = cfg.get("sessdata", "")
+        api = BilibiliAPI(cookie, proxy=cfg.get("proxy", "")) if cookie \
+            else BilibiliAPI(proxy=cfg.get("proxy", ""))
+        try:
+            infos, missing = api.get_video_infos_batch(bvids)
+        except Exception as e:
+            _log_internal_error("GET", "/api/video_infos", e)
+            self._json({"infos": [], "missing": bvids, "total": 0,
+                        "error": "获取视频信息失败，详情见服务端日志"})
+            return
+        # 补上是否已下载，前端卡片直接显示「已下载」状态
+        _user = DEFAULT_USER
+        try:
+            hit_d, hit_b = db.is_downloaded_many(
+                dyids=[], bvids=[i["bvid"] for i in infos], user=_user)
+        except Exception:
+            hit_b = set()
+        for i in infos:
+            i["downloaded"] = i["bvid"] in hit_b
+        self._json({"infos": infos, "missing": missing, "total": len(infos)})
+
     def _api_video_page_counts(self, params):
         """批量返回多个视频的分P信息（判断哪些是多P，决定是否显示「分P」按钮）。
         GET /api/video_page_counts?bvids=BV1,BV2,BV3
@@ -2513,28 +2611,22 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "task_id": new_id})
 
     def _api_clear_tasks(self, data):
-        """清理任务列表。
+        """清理任务列表：只清成功(done)的任务，失败/取消保留，便于重试/查看。
 
-        scope='finished'：只清成功(done)的任务，失败/取消保留，便于重试/查看。
-        scope='all'：清掉所有**已结束**任务（done/error/cancelled）。
         注意：未结束的任务永远不会被清掉——以前 'all' 直接 clear()，会把正在下载的
         任务从字典里抹掉，线程还在跑却再也取消不了、进度也永远看不到。
         """
-        scope = data.get("scope", "finished")
-        targets = ("done",) if scope != "all" else ("done", "error", "cancelled")
         removed = 0
         with tasks_lock:
             _owner = DEFAULT_USER
             for tid in list(download_tasks.keys()):
                 _task_owner = (download_tasks[tid].get("params") or {}).get("user") or DEFAULT_USER
-                if _task_owner == _owner and download_tasks[tid].get("status") in targets:
+                if _task_owner == _owner and download_tasks[tid].get("status") == "done":
                     download_tasks.pop(tid, None)
                     removed += 1
             active = sum(1 for t in download_tasks.values()
                          if ((t.get("params") or {}).get("user") or DEFAULT_USER) == _owner
                          and t.get("status") not in ("done", "error", "cancelled"))
-        if scope == "all" and not active:
-            clear_all_cancels()  # 没有在跑的任务时才清取消标记集
         self._json({"ok": True, "removed": removed, "active_kept": active})
 
     def _api_history(self, params=None):
@@ -2554,9 +2646,10 @@ class Handler(BaseHTTPRequestHandler):
         page_raw = _first("page")
         size_raw = _first("page_size") or _first("limit")
         uid = _first("uid")
+        keyword = str(_first("keyword") or "").strip()[:100]
         if not page_raw and not size_raw:
             # 旧行为：全量数组
-            self._json(db.load_history(DEFAULT_USER, uid=uid or None))
+            self._json(db.load_history(DEFAULT_USER, uid=uid or None, keyword=keyword or None))
             return
         try:
             page = max(1, int(page_raw or 1))
@@ -2566,9 +2659,9 @@ class Handler(BaseHTTPRequestHandler):
             size = max(1, min(200, int(size_raw or 50)))
         except (TypeError, ValueError):
             size = 50
-        total = db.count_history(DEFAULT_USER, uid=uid or None)
+        total = db.count_history(DEFAULT_USER, uid=uid or None, keyword=keyword or None)
         items = db.load_history(DEFAULT_USER, limit=size, offset=(page - 1) * size,
-                                uid=uid or None, order="desc")
+                                uid=uid or None, order="desc", keyword=keyword or None)
         self._json({"items": items, "total": total, "page": page,
                     "page_size": size, "pages": (total + size - 1) // size})
 
@@ -2594,6 +2687,85 @@ class Handler(BaseHTTPRequestHandler):
             return
         db.remove_history(dyid, bvid, DEFAULT_USER)
         self._json({"ok": True})
+
+    # ==================== 直播录制 ====================
+    def _live_guard(self):
+        """统一的前置检查：录制器未初始化则回 503。"""
+        if LIVEREC is None:
+            self._json({"ok": False, "error": "直播录制模块未初始化"}, 503)
+            return False
+        return True
+
+    def _api_live_status(self, _payload=None):
+        """录制会话状态 + 当前配置 + 画质档位（前端轮询这个接口）。"""
+        if not self._live_guard():
+            return
+        self._json(LIVEREC.status())
+
+    def _api_live_log(self, params):
+        """录制实时日志（增量轮询，after 之后的新行）。"""
+        if not self._live_guard():
+            return
+        try:
+            after = int((params.get("after") or ["0"])[0])
+        except (TypeError, ValueError):
+            after = 0
+        self._json(LIVEREC.log_after(after))
+
+    def _api_live_start(self, data):
+        """手动开始录制。data: {mid, uname}"""
+        if not self._live_guard():
+            return
+        data = data or {}
+        mid = str(data.get("mid") or "").strip()
+        uname = str(data.get("uname") or "").strip()
+        if not mid.isdigit():
+            self._json({"ok": False, "error": "缺少有效的 UP 主 UID"}, 400)
+            return
+        self._json(LIVEREC.start(mid, uname))
+
+    def _api_live_stop(self, data):
+        """停止录制。data: {mid}"""
+        if not self._live_guard():
+            return
+        mid = str((data or {}).get("mid") or "").strip()
+        if not mid:
+            self._json({"ok": False, "error": "缺少 mid"}, 400)
+            return
+        self._json(LIVEREC.stop(mid))
+
+    def _api_live_config(self, data):
+        """保存直播录制配置。只接受 live_* 键，值由 normalize_config 收敛。"""
+        if not self._live_guard():
+            return
+        data = dict(data or {})
+        patch = {k: v for k, v in data.items()
+                 if k in liverecord.DEFAULT_CONFIG}
+        if not patch:
+            self._json({"ok": False, "error": "没有可保存的直播设置项"}, 400)
+            return
+        # 录制目录必须过与 download_dir 同一套边界校验。
+        # 这是本次新增：此前 live_record_dir 完全没有校验，登录后可以把录制目录
+        # 指到任意路径（如 /etc、/root），等于一个任意目录写入的入口。
+        if "live_record_dir" in patch:
+            _ok, _msg = validate_download_dir(patch.get("live_record_dir"))
+            if not _ok:
+                self._json({"ok": False, "error": _msg, "field": "live_record_dir"}, 400)
+                return
+            patch["live_record_dir"] = _msg if patch.get("live_record_dir") else ""
+
+        def _apply(cfg):
+            cfg = dict(cfg or {})
+            cfg.update(patch)
+            # 收敛后再回写，保证库内始终是合法值
+            norm = liverecord.normalize_config(cfg)
+            cfg.update(norm)
+            return cfg
+        ok, cfg = db.update_config(_apply)
+        if not ok:
+            self._json({"ok": False, "error": "写入数据库失败"}, 500)
+            return
+        self._json({"ok": True, "config": liverecord.normalize_config(cfg)})
 
     def _api_sync_reset_failed(self, _payload=None):
         if SYNC is None:
@@ -2753,7 +2925,7 @@ class Handler(BaseHTTPRequestHandler):
                     elif _is_joint_submission(d):
                         label = "联合投稿"
                     else:
-                        label = {"video": "动态视频", "image": "图文", "text": "文字"}.get(d.get("type", ""), "转发")
+                        label = {"video": "动态视频", "image": "图文", "text": "文字", "article": "专栏"}.get(d.get("type", ""), "转发")
                     if label not in types:
                         continue
                     if str(d.get("id", "")) in hit_d or (d.get("bvid") and str(d.get("bvid")) in hit_b):
@@ -3052,7 +3224,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "error": "云同步未初始化"}, 503)
             return
         self._json({"ok": True, "url": SYNC.auth_url(),
-                    "config_dir": SYNC.config_dir(),
+                    "token_file": SYNC.token_file(),
                     "authorized": SYNC.authorized()})
 
     def _api_sync_auth_code(self, data):
@@ -3354,7 +3526,10 @@ def _mask_url(url):
 
 
 def main():
-    global PORT, _AUTH_ENABLED, SYNC, _EFFECTIVE_HOST, _EFFECTIVE_HOST_FROM_ENV
+    # LIVEREC 必须在这里声明为 global：否则 `LIVEREC = liverecord.LiveRecorder(...)`
+    # 只会创建一个 main() 的局部变量，模块级那个仍是 None ——
+    # 表现为所有 /api/live/* 接口都返回「直播录制模块未初始化」。
+    global PORT, _AUTH_ENABLED, SYNC, LIVEREC, _EFFECTIVE_HOST, _EFFECTIVE_HOST_FROM_ENV
     os.makedirs(DOWNLOAD_DIR, exist_ok=True)
     # 初始化下载历史数据库（SQLite），首次运行自动建表 + 迁移
     db.init_db()
@@ -3376,6 +3551,8 @@ def main():
     # 云端同步：后台线程，默认 disabled（库内 sync_config 的 enabled=true 才真正上传）
     SYNC = cloudsync.CloudSync(BASE_DIR, _sync_download_roots, db)
     SYNC.start()
+    # 直播录制器：配置读写都走 load_config，与其它模块口径一致
+    LIVEREC = liverecord.LiveRecorder(BASE_DIR, load_config, db)
     try:
         server = ThreadingHTTPServer((host, PORT), Handler)
     except OSError as e:
@@ -3468,6 +3645,13 @@ def main():
         if SYNC is not None:
             try:
                 SYNC.stop()
+            except Exception:
+                pass
+        # 录制进程必须先收尾：它们各自跑着 ffmpeg，进程被杀会留下没有文件尾的
+        # flv（无法 seek、duration=0）。shutdown 会给每个 ffmpeg 发 q 并等它退出。
+        if LIVEREC is not None:
+            try:
+                LIVEREC.shutdown()
             except Exception:
                 pass
         get_download_executor().shutdown(wait=True)

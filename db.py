@@ -742,13 +742,14 @@ def _migrate_legacy_user_config_table():
 
 
 # ----------------------- 下载历史（user 参数仅为兼容，恒为 default）-----------------------
-def load_history(user=DEFAULT_USER, limit=None, offset=0, uid=None, order="asc"):
+def load_history(user=DEFAULT_USER, limit=None, offset=0, uid=None, order="asc", keyword=None):
     """返回下载历史。
 
     参数说明（全部可选，默认行为与旧调用完全一致）：
       limit/offset  分页（None = 不限制，用于兼容旧的全量调用）
       uid           只取某个 UP 主（up_uid）的记录
       order         "asc" 按入库顺序（旧行为），"desc" 按时间倒序（列表页用）
+      keyword       模糊搜索：标题 / UP名 / UID / BV号
 
     之所以加服务端分页：历史涨到 4000+ 条后，一次全量返回约 700KB，
     页面每次加载都全量拉一遍，网络和 JSON 解析都在白花。
@@ -759,6 +760,14 @@ def load_history(user=DEFAULT_USER, limit=None, offset=0, uid=None, order="asc")
     if uid not in (None, ""):
         where.append("up_uid=?")
         args.append(str(uid))
+    if keyword:
+        # 转义 LIKE 通配符，避免用户输入的 % / _ 被当成模式匹配
+        kw = str(keyword).strip()
+        kw = kw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        where.append("(title LIKE ? ESCAPE '\\' OR up_name LIKE ? ESCAPE '\\' "
+                     "OR up_uid LIKE ? ESCAPE '\\' OR bvid LIKE ? ESCAPE '\\')")
+        like = "%" + kw + "%"
+        args.extend([like, like, like, like])
     where_sql = " AND ".join(where)
     if str(order).lower() == "desc":
         order_sql = "ORDER BY time DESC, created_at DESC, id DESC"
@@ -785,14 +794,21 @@ def load_history(user=DEFAULT_USER, limit=None, offset=0, uid=None, order="asc")
     } for data_dyid, bvid, title, up_uid, up_name, tm in rows]
 
 
-def count_history(user=DEFAULT_USER, uid=None):
-    """统计历史条数（配合分页算出总页数）。"""
+def count_history(user=DEFAULT_USER, uid=None, keyword=None):
+    """统计历史条数（配合分页算出总页数）。keyword 语义与 load_history 一致。"""
     user = user or DEFAULT_USER
     where = ["user=?"]
     args = [user]
     if uid not in (None, ""):
         where.append("up_uid=?")
         args.append(str(uid))
+    if keyword:
+        kw = str(keyword).strip()
+        kw = kw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        where.append("(title LIKE ? ESCAPE '\\' OR up_name LIKE ? ESCAPE '\\' "
+                     "OR up_uid LIKE ? ESCAPE '\\' OR bvid LIKE ? ESCAPE '\\')")
+        like = "%" + kw + "%"
+        args.extend([like, like, like, like])
     with _db_lock:
         conn = _connect()
         try:

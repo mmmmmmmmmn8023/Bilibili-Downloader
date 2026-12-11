@@ -77,6 +77,23 @@ function _biliGatePrompt(msg) {
   try { openAccountModal(); } catch (e) {}
 }
 const _nativeFetch = window.fetch.bind(window);
+
+// localStorage 安全封装：Safari 隐私模式 / 禁用 Cookie / 配额满时，访问
+// localStorage 会直接抛异常（SecurityError / QuotaExceededError）。
+// 此前有 7 处裸调用，其中 initApp() 里的 getItem("bilibili_sessdata") 一旦抛出，
+// 整个初始化流程会静默中断 —— 表现为页面卡在登录门或白屏，且没有任何提示。
+// 统一走这三个封装：读失败返回默认值，写失败静默忽略（缓存丢了不影响主流程）。
+function _lsGet(key, dflt = "") {
+  try { const v = localStorage.getItem(key); return v === null ? dflt : v; }
+  catch (e) { return dflt; }
+}
+function _lsSet(key, val) {
+  try { localStorage.setItem(key, val); return true; } catch (e) { return false; }
+}
+function _lsDel(key) {
+  try { localStorage.removeItem(key); return true; } catch (e) { return false; }
+}
+
 function _apiToken() {
   try { return localStorage.getItem("bili_token_input") || ""; } catch (e) { return ""; }
 }
@@ -126,7 +143,7 @@ async function initApp() {
   // 先同步服务端下载偏好（唯一权威），确保 _dlTypes 读到的是服务端值
   await syncDownloadPrefs();
   // 1. 先从localStorage读取
-  const saved = localStorage.getItem("bilibili_sessdata");
+  const saved = _lsGet("bilibili_sessdata");
   if (saved) {
     cookie = saved;
     updateCookieStatus();
@@ -163,6 +180,8 @@ async function initApp() {
   }
   // 8. 常驻轮询自动化下载实时日志（即使弹窗关闭也更新右下角状态）
   startAutoLogPolling();
+  // 直播录制状态：启动即轮询，保证监控列表上的「录制中」标记能显示出来
+  startLivePoll();
   // 9. 页面一加载就常驻轮询下载任务面板。
   //    否则硬刷(Ctrl+F5)后若没手动点过下载，轮询不会启动，
   //    此时「立即检查」自动下发的任务虽已写入服务端 download_tasks，
@@ -181,9 +200,11 @@ let _searchTimer = null;  // 0.5s 防抖，避免快速连击搜索
 function extractUidFromQuery(q) {
   const s = String(q || "").trim();
   if (/^\d+$/.test(s)) return s;
+  // 「UID:50329118」这类写法要能认出来（大小写、全角冒号、# 分隔都兼容），
+  // 否则会被当成昵称交给名称搜索 —— 用户填了 UID 却跳去搜名字。
   const m = s.match(/space\.bilibili\.com\/(\d+)/i)
          || s.match(/bilibili\.com\/space\/(\d+)/i)
-         || s.match(/uid[=:](\d+)/i);
+         || s.match(/uid\s*[=:：#]\s*(\d+)/i);
   return m ? m[1] : null;
 }
 
@@ -191,14 +212,11 @@ async function doSearch() {
   const input = document.getElementById("searchInput");
   const query = input.value.trim();
   if (!query) {
-    alert("请输入UP主UID或主页链接");
+    alert("请输入 UP 主 UID、主页链接或昵称");
     return;
   }
-  // 先判格式再判 Cookie：乱码输入不该把人引到「去设置 Cookie」上
-  if (!extractUidFromQuery(query)) {
-    showToast("只能填 UP 主 UID（纯数字）或 space.bilibili.com/数字 的主页链接");
-    return;
-  }
+  // 不再强制要求 UID / 链接格式：不是这两种就按「昵称」搜索。
+  // 原来这里直接拦下来提示"只能填 UID 或主页链接"，把按名字找人的需求挡在门外。
   if (_searchTimer) clearTimeout(_searchTimer);
   const btn = document.getElementById("searchBtn");
   btn.disabled = true;
@@ -209,12 +227,163 @@ async function doSearch() {
   }, 500);
 }
 
+// 渲染「按昵称搜索」的候选 UP 主列表。
+// 每项点击后以该 UID 重新搜索，走的是与直接填 UID 完全相同的流程，
+// 因此后续的视频/动态/下载逻辑不需要任何特殊处理。
+function renderUserCandidates(keyword, candidates) {
+  const content = document.getElementById("content");
+  if (!content) return;
+  const rows = candidates.map((u) => {
+    const uid = String(u.uid || "");
+    const name = escapeHtml(u.name || ("UID:" + uid));
+    const init = escapeHtml((u.name || "?").slice(0, 1));
+    const avatar = u.face
+      ? `<img class="uc-avatar" src="${escapeAttr(u.face)}" loading="lazy"
+              onerror="this.style.display='none';var p=this.nextElementSibling;if(p)p.style.display='flex';">
+         <span class="uc-avatar uc-avatar-fb" style="display:none;">${init}</span>`
+      : `<span class="uc-avatar uc-avatar-fb">${init}</span>`;
+    // 粉丝数/投稿数：接口偶尔缺字段，缺了就不显示，不留 "undefined"
+    const meta = [];
+    if (u.fans) meta.push(`粉丝 ${fmtCount(u.fans)}`);
+    if (u.videos) meta.push(`投稿 ${fmtCount(u.videos)}`);
+    const metaHtml = meta.length ? `<span class="uc-meta">${meta.join(" · ")}</span>` : "";
+    const signHtml = u.sign ? `<div class="uc-sign">${escapeHtml(u.sign)}</div>` : "";
+    return `<div class="uc-item" onclick='searchByQuery(${jsAttr(uid)})' title="点击查看 ${escapeAttr(u.name || uid)}">
+      ${avatar}
+      <div class="uc-body">
+        <div class="uc-top"><span class="uc-name">${name}</span>${metaHtml}</div>
+        <div class="uc-uid">UID: ${escapeHtml(uid)}</div>
+        ${signHtml}
+      </div>
+      <button class="btn-favup" onclick='event.stopPropagation();addUp(${jsAttr(uid)}, ${jsAttr(u.name || "")}, ${jsAttr(u.face || "")})'>收藏</button>
+    </div>`;
+  }).join("");
+  content.innerHTML = `
+    <div class="uc-head">
+      按昵称「${escapeHtml(keyword)}」找到 ${candidates.length} 个 UP 主，点击选择：
+    </div>
+    <div class="uc-list">${rows}</div>
+  `;
+}
+
+// 大数字缩写：12345 → 1.2万，便于在候选行里显示粉丝数
+function fmtCount(n) {
+  const v = Number(n) || 0;
+  if (v >= 100000000) return (v / 100000000).toFixed(1).replace(/\.0$/, "") + "亿";
+  if (v >= 10000) return (v / 10000).toFixed(1).replace(/\.0$/, "") + "万";
+  return String(v);
+}
+
+// 按 BV 号展示视频卡（搜索框直接填 BV 时走这条路径）。
+// 不走 UP 主搜索流程：没有 UP 主信息、没有动态/分页，只把输入里的 BV 逐个取信息展示，
+// 每张卡都能直接下载（复用 downloadVideo，与其它入口完全一致）。
+let bvResultVideos = [];   // 当前 BV 结果集的镜像，供勾选/下载回调按 bvid 查找
+
+async function showVideosByBvids(bvids) {
+  const btn = document.getElementById("searchBtn");
+  document.getElementById("userCard").style.display = "none";
+  document.getElementById("tabs").style.display = "none";
+  const content = document.getElementById("content");
+  content.innerHTML = `
+    <div class="loading">
+      <div class="spinner"></div>
+      正在获取 ${bvids.length} 个视频信息…
+    </div>
+  `;
+  try {
+    const url = `/api/video_infos?bvids=${encodeURIComponent(bvids.join(","))}`;
+    const resp = await fetch(url);
+    const data = await resp.json();
+    if (data.error && !(data.infos && data.infos.length)) {
+      content.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>${escapeHtml(data.error)}</div></div>`;
+      return;
+    }
+    const infos = data.infos || [];
+    const missing = data.missing || [];
+    bvResultVideos = infos;
+    // 同步「已下载」本地索引用的状态：后端已带回 downloaded 字段，这里直接采用
+    content.innerHTML = renderBvCards(infos, missing, bvids.length);
+    // 顺序：内容渲染完再探测多P，让「分P」按钮按实际情况出现
+    queueMicrotask(revealMultiP);
+  } catch (e) {
+    content.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>获取失败: ${escapeHtml(e.message)}</div></div>`;
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "搜索"; }
+  }
+}
+
+// 渲染 BV 结果卡片。结构刻意与 renderVideos 的卡片保持一致，
+// 这样样式完全复用，不引入新的 CSS。
+function renderBvCards(infos, missing, requestedCount) {
+  const head = `<div class="uc-head">识别到 ${requestedCount} 个 BV 号，成功获取 ${infos.length} 个${missing.length ? `，失败 ${missing.length} 个` : ""}</div>`;
+  if (!infos.length) {
+    const list = missing.map((b) => `<code>${escapeHtml(b)}</code>`).join("、");
+    return head + `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-inbox"/></svg></div>
+      <div>没能获取到任何视频信息${list ? `<br><small style="color:#8b949e">${list}</small>` : ""}<br>
+      <small style="color:#8b949e">请确认 BV 号是否正确、视频是否已删除或需要登录</small></div></div>`;
+  }
+  const cards = infos.map((v) => {
+    const date = v.created ? new Date(v.created * 1000).toLocaleDateString("zh-CN") : "";
+    videoTitleById[v.bvid] = v.title;
+    const isDl = v.downloaded || isDownloadedCheck("0", v.bvid);
+    const dlBtn = isDl
+      ? `<button class="btn-download downloaded" disabled>已下载</button>`
+      : `<button class="btn-download" onclick='downloadVideo(${jsAttr(v.bvid)}, ${jsAttr(v.title)}, undefined, false, undefined, "普通视频")'>下载视频</button>`;
+    const direct = `<a class="btn-direct" href="https://www.bilibili.com/video/${encodeURIComponent(v.bvid)}" target="_blank" rel="noopener">直达</a>`;
+    const pagesBtn = `<button class="btn-pages" style="display:none" data-bvid="${escapeAttr(v.bvid)}" data-kind="v" data-key="${escapeAttr(v.bvid)}" onclick='openPagesModal("v",${jsAttr(v.bvid)},${jsAttr(v.bvid)})'>分P</button>`;
+    const dd = v.pages_count > 1 ? `<span class="dy-duration">${v.pages_count}P</span>` : "";
+    const owner = v.owner_name
+      ? `<div class="uc-uid">UP: ${escapeHtml(v.owner_name)}</div>` : "";
+    return `
+    <div class="card video-card ${selectedVideos.has(v.bvid) ? "selected" : ""}" data-bvid="${escapeAttr(v.bvid)}">
+      <div class="check-col"></div>
+      <div class="vc-cover-wrap">
+        <img class="thumb" src="${escapeAttr(thumbUrl(v.cover, 320))}" alt="${escapeAttr(v.title)}" title="${escapeAttr(v.title)}" loading="lazy"
+             onerror="this.style.opacity=0.3">
+        ${dd}
+      </div>
+      <div class="info">
+        <div class="dy-content"><div class="vtitle">${escapeHtml(v.title)}</div></div>
+        ${owner}
+        <div class="meta">
+          <span><svg class="i"><use href="#ic-clock"/></svg>${formatDuration(v.duration)}</span>
+          <span>${date}</span>
+        </div>
+        <div class="dy-actions">${pagesBtn}${direct}${dlBtn}</div>
+      </div>
+    </div>`;
+  }).join("");
+  const missNote = missing.length
+    ? `<div class="uc-head" style="color:#f0883e">未获取到：${missing.map((b) => `<code>${escapeHtml(b)}</code>`).join("、")}</div>`
+    : "";
+  return head + missNote + `<div class="video-grid">${cards}</div>`;
+}
+
+// 从输入中提取 BV 号（与后端 BilibiliAPI.extract_bvids 同一规则）。
+// 用途：搜索框里填 BV（单个或多个）时，直接出视频卡而不是走 UP 主搜索。
+function extractBvids(text) {
+  const out = [], seen = new Set();
+  const re = /BV[1-9A-HJ-NP-Za-km-z]{10}/g;
+  let m;
+  const raw = String(text || "");
+  while ((m = re.exec(raw)) !== null) {
+    if (!seen.has(m[0])) { seen.add(m[0]); out.push(m[0]); }
+  }
+  return out;
+}
+
 // 核心搜索逻辑（输入框与「常用UP主」列表共用）
 async function searchByQuery(query) {
-  if (!extractUidFromQuery(query)) {
-    showToast("只能填 UP 主 UID（纯数字）或 space.bilibili.com/数字 的主页链接");
+  // 输入里含 BV 号 → 直接出视频卡（支持单个/多个，也可混着分享链接）。
+  // 优先级放在 UID/昵称判定之前：BV 号是强特征，不存在歧义。
+  const bvids = extractBvids(query);
+  if (bvids.length) {
+    const input0 = document.getElementById("searchInput");
+    if (input0) input0.value = bvids.join(" ");
+    await showVideosByBvids(bvids);
     return;
   }
+  // 允许昵称：不再要求必须是 UID / 主页链接，非这两种格式由后端按名称搜索候选。
   const input = document.getElementById("searchInput");
   if (input) input.value = query;  // 回显当前查询（点常用UP主时输入框显示其UID）
   const btn = document.getElementById("searchBtn");
@@ -233,6 +402,13 @@ async function searchByQuery(query) {
     const url = `/api/search?query=${encodeURIComponent(query)}`;
     const resp = await fetch(url);
     const data = await resp.json();
+
+    // 按昵称搜索：后端返回候选列表而非某个 UP 主的详情。
+    // 此时渲染选择列表，用户点一个再走正常流程（以该 uid 重新搜索）。
+    if (data.mode === "user_candidates") {
+      renderUserCandidates(data.keyword || query, data.candidates || []);
+      return;
+    }
 
     if (data.error) {
       document.getElementById("content").innerHTML = `
@@ -258,7 +434,7 @@ async function searchByQuery(query) {
     dynFilteredLoaded = dynLoaded;
     selectedVideos.clear();
     selectedDynamics.clear();
-    renderUser(data.user);
+    renderUser(data.user, data.live);
     renderCounts(videoTotal, dynLoaded);
     document.getElementById("tabs").style.display = "flex";
     switchTab(currentTab);
@@ -276,7 +452,7 @@ async function searchByQuery(query) {
     }
   } catch (e) {
     document.getElementById("content").innerHTML = `
-      <div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>请求失败: ${e.message}</div></div>
+      <div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>请求失败: ${escapeHtml(e.message)}</div></div>
     `;
   } finally {
     btn.disabled = false;
@@ -323,7 +499,7 @@ async function syncFavUpsFromServer() {
     const cfg = await resp.json();
     if (Array.isArray(cfg.fav_ups)) {
       favUps = normalizeFavUps(cfg.fav_ups);
-      localStorage.setItem("bilibili_fav_ups", JSON.stringify(favUps));
+      _lsSet("bilibili_fav_ups", JSON.stringify(favUps));
       renderFavUps();
     } else if (favUps.length) {
       // 老用户：服务端还没有这份列表，把本地已有的迁移上去
@@ -407,10 +583,21 @@ function addUp(uid, name, face) {
   // 去重（按 uid）后置底
   favUps = favUps.filter((x) => String(x.uid) !== uid);
   favUps.push({ uid, name: name || ("UID:" + uid), face: face || "" });
-  if (favUps.length > FAV_UP_LIMIT) favUps = favUps.slice(-FAV_UP_LIMIT);  // 最多保留 30 个，保留最新的末尾 30 个
+  // 超出上限时裁掉最旧的。以前这里是纯静默截断：用户看到「收藏成功」，
+  // 却不知道列表顶部某个 UP 被挤掉了（也是一种"移除"，同样需要告知）。
+  let evicted = "";
+  if (favUps.length > FAV_UP_LIMIT) {
+    const dropped = favUps.slice(0, favUps.length - FAV_UP_LIMIT);
+    evicted = dropped.map((x) => x.name || ("UID:" + x.uid)).join("、");
+    favUps = favUps.slice(-FAV_UP_LIMIT);  // 最多保留 30 个，保留最新的末尾 30 个
+  }
   persistFavUps();
   renderFavUps();
-  showToast(existed ? "已收藏过该UP主（已置底）" : "收藏成功 · " + (name || ("UID:" + uid)));
+  if (evicted) {
+    showToast(`已收藏 ${name || uid}；超出 ${FAV_UP_LIMIT} 个上限，已移出最早收藏的 ${evicted}`);
+  } else {
+    showToast(existed ? "已收藏过该UP主（已置底）" : "收藏成功 · " + (name || ("UID:" + uid)));
+  }
 }
 
 function addCurrentUp() {
@@ -422,7 +609,19 @@ function addCurrentUp() {
   addUp(u.uid, u.name, u.face);
 }
 
-function removeFavUp(uid) {
+async function removeFavUp(uid) {
+  const u = favUps.find((x) => String(x.uid) === String(uid));
+  const label = u ? (u.name || ("UID:" + uid)) : ("UID:" + uid);
+  // 二次确认（站内弹窗）：移除立即生效、无撤销入口（要加回得重新搜索再点「收藏当前」），
+  // 胶囊上那个叉号又紧挨着整块点击区（点胶囊会触发搜索），误触概率不低。
+  const ok = await askConfirm({
+    title: "移除常用UP主",
+    message: `确定从「常用UP主」移除 ${label} 吗？`,
+    foot: "不会取消对它的自动下载监控，只是移出这个快捷列表。",
+    okText: "移除",
+    danger: true,
+  });
+  if (!ok) return;
   favUps = favUps.filter((x) => String(x.uid) !== String(uid));
   persistFavUps();
   renderFavUps();
@@ -432,11 +631,30 @@ function removeFavUp(uid) {
 
 // B站图片CDN缩略图：在 hdslb.com 图片 URL 末尾追加 @<width>w.webp 等比缩放参数，
 // 卡片缩略显示用，点击预览/下载仍用原图 URL。已带处理参数(@)或查询串、非 hdslb、gif 等不动。
+// 规范化图片 URL：统一成 https 绝对地址。
+// 必须处理三种输入（B站 各接口给的形式不一致，实测都出现过）：
+//   1. https://host/...  原样
+//   2. http://host/...   升到 https（HTTPS 页面下否则会被 Mixed Content 拦截）
+//   3. //host/...        协议相对 URL —— 浏览器在 <img> 里能补全，但
+//      以前的 thumbUrl 只放行 ^https?:// ，这类会被判成非法而返回 ""，
+//      导致「搜索结果里的头像/封面整块空白」。用户搜索 API 返回的 upic
+//      恰好就是 // 开头，所以按昵称搜索时头像必然不显示。
+// 非 http(s) 协议（javascript:/data: 等）返回 ""，保持既有 XSS 防护。
+function normalizeImageUrl(url) {
+  const raw = String(url == null ? "" : url).trim();
+  if (!raw) return "";
+  if (/^\/\//.test(raw)) return "https:" + raw;          // 协议相对 → https 绝对
+  if (/^http:\/\//i.test(raw)) return raw.replace(/^http:\/\//i, "https://");
+  if (/^https:\/\//i.test(raw)) return raw;
+  return "";
+}
+
 function thumbUrl(url, width = 160) {
   if (!url) return url;
-  // 安全：只允许 https/http 协议的图片 URL，其他协议（javascript:/data: 等）一律回退占位图，
-  // 避免后端字段被裸插进 img src 时形成 XSS/钓鱼入口。
-  if (!/^https?:\/\//i.test(String(url))) return "";
+  // 安全 + 协议规范化：非 http(s) 一律回退空串（占位图），
+  // 协议相对 URL 补成 https 绝对地址。
+  url = normalizeImageUrl(url);
+  if (!url) return "";
   try {
     const u = new URL(url);
     if (!/hdslb\.com$/i.test(u.hostname)) return url;
@@ -460,7 +678,7 @@ function formatBiliDateTime(ts) {
   return `${y}年${mo}月${d}日${h}时${mi}分`;
 }
 
-function renderUser(user) {
+function renderUser(user, live) {
   document.getElementById("userCard").style.display = "block";
   // 头像：有图则显示；加载失败或无图则回退到首字母占位，避免出现空白/破图
   const avatar = document.getElementById("userAvatar");
@@ -512,15 +730,42 @@ function renderUser(user) {
     }
   }
   syncMonitorBtn();
+  renderUserLive(user, live);
 }
 
-// 用户卡片右上角「监控此UP主」：与自动化下载列表共用 autoUpList
+// 当前直播信息（renderUserLive 写入，openLiveRoom 读取）
+let _currentLiveUrl = "";
+
+// 渲染用户卡下方的直播状态卡。
+// live 为 null（没直播间/查询失败）或未在直播时直接隐藏 —— 不占位、不显示灰卡。
+function renderUserLive(user, live) {
+  const card = document.getElementById("userLiveCard");
+  if (!card) return;
+  _currentLiveUrl = "";
+  if (!live || !live.live) { card.classList.add("hidden"); return; }
+  const cover = document.getElementById("userLiveCover");
+  if (cover) {
+    cover.src = normalizeImageUrl(live.cover) || "";
+    cover.style.display = "";
+  }
+  const title = document.getElementById("userLiveTitle");
+  if (title) title.textContent = live.title || "直播中";
+  _currentLiveUrl = live.url || (live.roomid ? `https://live.bilibili.com/${live.roomid}` : "");
+  card.classList.remove("hidden");
+}
+
+function openLiveRoom() {
+  if (!_currentLiveUrl) return;
+  window.open(_currentLiveUrl, "_blank", "noopener");
+}
+
+// 用户卡片右上角「监控」按钮：与自动化下载列表共用 autoUpList
 function syncMonitorBtn() {
   const btn = document.getElementById("userMonitorBtn");
   if (!btn) return;
   const uid = String(currentUid || "");
   const inList = !!uid && autoUpList.some(u => String(u.uid) === uid);
-  btn.textContent = inList ? "已监控" : "+ 监控此UP主";
+  btn.textContent = inList ? "已监控" : "+ 监控";
   btn.classList.toggle("added", inList);
   btn.disabled = !uid;
 }
@@ -530,7 +775,20 @@ async function toggleMonitorCurrentUp() {
   if (!uid) return;
   const idx = autoUpList.findIndex(u => String(u.uid) === uid);
   if (idx >= 0) {
-    if (!confirm("确定取消监控此UP主？")) return;
+    // 与监控列表里的「×」走同一套确认口径，避免两个入口一个问一个不问
+    const uu = autoUpList[idx] || {};
+    const lines2 = [];
+    if (uu.enabled !== false) lines2.push("不再自动检查 / 下载他的新投稿与动态");
+    if (uu.live_record) lines2.push("不再自动录制他的直播");
+    const okDel = await askConfirm({
+      title: "取消监控",
+      message: `确定取消监控 ${uu.name || uid} 吗？`,
+      lines: lines2,
+      foot: "已下载的文件不受影响。",
+      okText: "取消监控",
+      danger: true,
+    });
+    if (!okDel) return;
     autoUpList.splice(idx, 1);
     showToast("已取消监控");
   } else {
@@ -691,7 +949,10 @@ function renderVideos(videos) {
         : "";
       videoTitleById[v.bvid] = v.title;
       const isDl = v.downloaded || isDownloadedCheck("0", v.bvid);
-      const chargeBadge = v.charge_only ? `<span class="charge-badge"><svg class="i"><use href="#ic-battery"/></svg>充电专属</span>` : "";
+      // 充电专属角标：压在封面右上角，与动态卡共用 .charge-badge 样式
+      const chargeBadge = v.charge_only
+        ? `<span class="charge-badge">充电专属</span>`
+        : "";
       const dlBtn = isDl
         ? `<button class="btn-download downloaded" disabled>已下载</button>`
         : `<button class="btn-download" onclick='downloadVideo(${jsAttr(v.bvid)}, ${jsAttr(v.title)}, undefined, false, undefined, getFolderDynType(v))'>下载视频</button>`;
@@ -700,12 +961,14 @@ function renderVideos(videos) {
         : "";
       // 分P按钮：默认隐藏，revealMultiP 在后台探测到多P后才显示（单P不显示）
       const pagesBtn = `<button class="btn-pages" style="display:none" data-bvid="${escapeAttr(v.bvid)}" data-kind="v" data-key="${escapeAttr(v.bvid)}" onclick='openPagesModal("v",${jsAttr(v.bvid)},${jsAttr(v.bvid)})'>分P</button>`;
-      // 复选框（已下载的不显示）
-      const checkbox = isDl
+      // 复选框：已下载、或「下载设置里禁用了该类型」时不显示。
+      // 视频 Tab 一律按「投稿视频」判定（与 batchDownload 的预过滤口径一致），
+      // 充电专属视频额外需要「充电专属」开关打开。
+      const checkbox = (isDl || !checkDownloadType("投稿视频", !!v.charge_only, true))
         ? ""
         : `<input type="checkbox" class="item-checkbox" data-bvid="${escapeAttr(v.bvid)}" ${selectedVideos.has(v.bvid) ? "checked" : ""} onchange='onVideoCheck(${jsAttr(v.bvid)}, this.checked)'>`;
       return `
-      <div class="card video-card" data-bvid="${escapeAttr(v.bvid)}">
+      <div class="card video-card ${selectedVideos.has(v.bvid) ? "selected" : ""}" data-bvid="${escapeAttr(v.bvid)}">
         <div class="check-col">${checkbox}</div>
         <div class="vc-cover-wrap">
           <img class="thumb" src="${escapeAttr(thumbUrl(v.cover, 320))}" alt="${escapeAttr(v.title)}" title="${escapeAttr(v.title)}" loading="lazy"
@@ -820,7 +1083,7 @@ function restoreDynFilter() {
 // ===== 分类单一数据源：TAB 栏筛选胶囊 与 下载类型复选框 都从这里派生 =====
 // 修改这里一处，TAB 栏和下载设置会自动同步，无需再改两处。
 // 「转发」既用于 TAB 筛选也是可下载分类；分类列表与 TAB 栏完全一致（无「未知」兜底）。
-const DYN_CATEGORIES = ["投稿视频", "动态视频", "充电专属", "图文", "文字", "转发", "联合投稿", "未知"];
+const DYN_CATEGORIES = ["投稿视频", "动态视频", "充电专属", "图文", "文字", "专栏", "转发", "联合投稿", "未知"];
 
 // 下载类型 = TAB 栏分类完全一致（同一份 DYN_CATEGORIES，含「转发」「未知」）
 function getDownloadTypeCategories() {
@@ -880,28 +1143,50 @@ function renderDynamics(dynamics) {
 
   const cards = shown
     .map((d) => {
-      const images = (d.images || [])
-        .slice(0, 9)
-        .map((url) => `<img src="${escapeAttr(thumbUrl(url))}" loading="lazy" onclick='previewImage(${jsAttr(url)})'>`)
-        .join("");
+      // 九宫格最多 9 张（B站 上限）。
+      // 高度问题已由 CSS 解决：.dy-images 用 aspect-ratio:16/9 固定显示区高度，
+      // 与视频封面等高，超出部分在容器内滚动 —— 不再靠削减图片数量来控制高度。
+      const imgList = (d.images || []).slice(0, 9);
+      // 单图：整张铺满 16:9（与投稿视频封面完全同款），不用九宫格。
+      // 九宫格是 3 列布局，单图只占 1/3 宽、左边空出 2/3，
+      // 而单图恰恰是「一张主图」的语义，铺满才对。
+      const singleImage = imgList.length === 1 ? imgList[0] : "";
+      const images = imgList.length > 1
+        ? imgList.map((url) => `<img src="${escapeAttr(thumbUrl(url))}" loading="lazy" onclick='previewImage(${jsAttr(url)})'>`).join("")
+        : "";
       // 标题也走表情渲染：opus 图文的标题里可能含 [表情名] 占位符或 Unicode emoji
       const titleHtml = d.title ? `<div class="dy-title">${renderTextWithEmoji(d.title, d.emoji_map)}</div>` : "";
       const dyTextRaw = (d.text || "").trim();
       // 正文有效性：非空、不是占位符 "-"、且不与标题逐字重复
       const hasText = dyTextRaw && dyTextRaw !== "-" && dyTextRaw !== (d.title || "").trim();
-      // 显示规则（旧规则「有标题就不显示正文」会丢字）：opus 图文里标题是「小标题」，
-      // summary 才是正文主体，两者都该显示。例如「老爸的看法」这条置顶图文，
-      // 标题只有 5 个字，正文是 3 条编号列表——旧规则下正文整段丢失。
-      const textHtml = hasText
-        ? `<div class="dy-text">${renderTextWithEmoji(d.text, d.emoji_map)}</div>`
+      // ===== 正文显示规则（按「这张卡有没有图」判断，而非只看类型）=====
+      //   有图      → 不显示正文（图片就是内容主体）
+      //   无图      → 显示正文，并让它占据图片本应所在的区域（16:9）
+      //   专栏      → 总是显示正文（专栏的摘要就是内容，且通常无图）
+      // 踩过的坑：DYNAMIC_TYPE_DRAW 归类为 image，但 B站 允许发「零图纯文字」的
+      // 图文动态（实测 opus.title="", opus.pics=[], summary.text="今日不播。"）。
+      // 早先只按 d.type 判断，这类卡就变成「只有头部一行、正文图片全空」的空白卡。
+      const willShowImage = !!(d.cover || (d.images && d.images.length));
+      const isArticle = d.type === "article";
+      const showText = hasText && (isArticle || !willShowImage);
+      // 无图且显示正文时，正文占用图片区高度（.dy-text-fill 带 16:9 约束），
+      // 这样「无图的图文/文字/转发」与「有图的视频/图文」卡片高度一致。
+      const textFillsImageArea = showText && !willShowImage && !isArticle;
+      const textHtml = showText
+        ? `<div class="dy-text${textFillsImageArea ? " dy-text-fill" : ""}">${renderTextWithEmoji(d.text, d.emoji_map)}</div>`
         : "";
       // 视频动态显示封面图；充电专属在封面右上角加角标（模仿 B站 封面右上角标志）
       const durationHtml = (d.type === "video" && d.duration)
         ? `<span class="dy-duration">${formatDuration(d.duration)}</span>` : "";
-      const coverHtml = (d.type === "video" && d.cover)
+      // 封面区：视频动态用 d.cover；图文的「单张图片」也走同一结构，
+      // 从而与投稿视频的封面在高度、圆角、点击预览行为上完全一致。
+      const coverSrc = (d.type === "video")
+        ? (d.cover || "")
+        : singleImage;   // 图文单图
+      const coverHtml = coverSrc
         ? `<div class="dy-cover-wrap">
-             <img class="dy-cover" src="${escapeAttr(thumbUrl(d.cover, 320))}" loading="lazy" onclick='previewImage(${jsAttr(d.cover)})' onerror="this.style.display='none'">
-             ${d.charge_only ? `<span class="dy-cover-badge">充电专属</span>` : ""}
+             <img class="dy-cover" src="${escapeAttr(thumbUrl(coverSrc, 320))}" loading="lazy" onclick='previewImage(${jsAttr(coverSrc)})' onerror="this.style.display='none'">
+             ${d.charge_only ? `<span class="charge-badge">充电专属</span>` : ""}
              ${durationHtml}
            </div>`
         : "";
@@ -913,7 +1198,7 @@ function renderDynamics(dynamics) {
       // 类型徽章：充电专属优先（把"投稿视频"替换为"充电专属"）；否则视频动态显示 动态视频/投稿视频；其余用默认标签
       const typeLabel = getDynTypeLabel(d);
       const dyTypeCls = d.charge_only ? "charge" : d.type;
-      const canDownload = ["video", "image", "text"].includes(d.type);
+      const canDownload = ["video", "image", "text", "article"].includes(d.type);
       const dlBtnText = "下载";
       const dlBtn = isDl
         ? `<button class="btn-download downloaded" disabled>已下载</button>`
@@ -928,23 +1213,32 @@ function renderDynamics(dynamics) {
       const directBtn = directUrl
         ? `<a class="btn-direct" href="${directUrl}" target="_blank" rel="noopener">直达</a>`
         : "";
-      // 复选框
-      const checkbox = (isDl || !canDownload)
-        ? `<span class="item-checkbox-placeholder"></span>`  /* 占位保持布局对齐，避免徽章随是否有复选框偏移 */
+      // 复选框：已下载、类型本身不可下载、或「下载设置里被该类型禁用」时都不显示，
+      // 用占位符保持布局对齐。以前只判前两者，于是充电专属（下载设置里关掉时）
+      // 仍会显示可勾选复选框，勾上后批量下载却被静默跳过，用户以为功能坏了。
+      const typeAllowed = checkDownloadType(getDynDownloadLabel(d), !!d.charge_only, true);
+      const checkbox = (isDl || !canDownload || !typeAllowed)
+        ? `<span class="item-checkbox-placeholder"></span>`
         : `<input type="checkbox" class="item-checkbox" data-dyid="${escapeAttr(d.id)}" ${selectedDynamics.has(d.id) ? "checked" : ""} onchange='onDynamicCheck(${jsAttr(d.id)}, this.checked)'>`;
       // 视频动态支持分P（懒加载，仅多P才显示按钮）
       const pagesBtn = (d.type === "video" && d.id && d.bvid)
         ? `<button class="btn-pages" style="display:none" data-bvid="${escapeAttr(d.bvid)}" data-kind="d" data-key="${escapeAttr(d.id)}" onclick='openPagesModal("d",${jsAttr(d.id)},${jsAttr(d.bvid)})'>分P</button>` : "";
 
       return `
-      <div class="card dynamic-card" data-dyid="${escapeAttr(d.id)}" data-bvid="${escapeAttr(d.bvid || '')}">
+      <div class="card dynamic-card ${selectedDynamics.has(d.id) ? "selected" : ""}" data-dyid="${escapeAttr(d.id)}" data-bvid="${escapeAttr(d.bvid || '')}">
         <div class="dy-header-wrap"><div class="dy-header">
           ${checkbox}
           ${d.pinned ? `<span class="dy-pinned">置顶</span>` : ""}
           <span class="dy-type ${dyTypeCls}">${typeLabel}</span>
           <span class="dy-time">${d.time_str}</span>
         </div></div>
-        ${titleHtml || textHtml ? `<div class="dy-title-wrap">${titleHtml}${textHtml}</div>` : ""}
+        <!-- 标题区始终渲染：它固定占两行高度，是各卡封面图竖向对齐的基准。
+             若在「无标题无正文」时跳过这个容器，该卡封面会整体上移约 41px，
+             与同排其他卡的图片高度不一致。 -->
+        <div class="dy-title-wrap">${titleHtml}</div>
+        <!-- 正文：有图时不渲染；无图时渲染，并按 textFillsImageArea 决定
+             是否占用图片区高度（16:9），以保持各卡等高。 -->
+        ${textHtml}
         ${coverHtml}
         ${images ? `<div class="dy-images-wrap"><div class="dy-images">${images}</div></div>` : ""}
         <div class="dy-actions-wrap"><div class="dy-actions">
@@ -1012,7 +1306,8 @@ function getPageNumbers(current, total) {
 
 function renderDynPagination(current, hasMore, loaded, inputId) {
   inputId = inputId || "dynPageInput";
-  let html = `<div class="pagination">`;
+  // .compact：动态流分页比视频/收藏分页更精简（上下各一份，出现频率高）
+  let html = `<div class="pagination compact">`;
   // 首页
   html += `<button class="page-btn" onclick="loadDynPage(1)" ${current <= 1 ? "disabled" : ""}>« 首页</button>`;
   // 上一页
@@ -1406,12 +1701,23 @@ async function downloadDynamicPage(dynId, page) {
 
 // ==================== 复选框/全选 ====================
 
+// 同步单卡的选中高亮：复选框状态变化时给 .card 加/去 selected 类。
+// 复选框是用户唯一能看到的「选没选」信号，卡片一多就难以确认，
+// 整卡描边能让当前选择范围一眼可见。
+function syncCardSelected(el, checked) {
+  const card = el && el.closest ? el.closest(".card") : null;
+  if (card) card.classList.toggle("selected", !!checked);
+}
+
 function onVideoCheck(bvid, checked) {
   if (checked) {
     selectedVideos.add(bvid);
   } else {
     selectedVideos.delete(bvid);
   }
+  // 事件源不可靠（全选/程序化修改也会走到这），统一按当前集合刷新对应卡片
+  document.querySelectorAll(`#content .video-card[data-bvid="${CSS.escape(bvid)}"]`)
+    .forEach((c) => c.classList.toggle("selected", checked));
   updateSelectAllCheckbox();
   updateSelectedCount();
 }
@@ -1422,6 +1728,8 @@ function onDynamicCheck(dyid, checked) {
   } else {
     selectedDynamics.delete(dyid);
   }
+  document.querySelectorAll(`#content .dynamic-card[data-dyid="${CSS.escape(dyid)}"]`)
+    .forEach((c) => c.classList.toggle("selected", checked));
   updateSelectedCount();
 }
 
@@ -1429,11 +1737,15 @@ function toggleSelectAll(checked) {
   if (currentTab === "videos") {
     const videos = currentData.videos || [];
     if (checked) {
-      // 全选未下载的视频
+      // 全选未下载的视频。
+      // 必须同时检查「下载类型开关」：以前只判 downloaded，于是「充电专属」这类
+      // 在下载设置里被禁用的类型也会被全选上，用户再点「批量下载」才被静默跳过，
+      // 表现为「勾上了却什么都没下」，且勾选框还留在界面上。
+      // 这里用 silent=true 静默判断（不弹 alert），与 batchDownload 的预过滤口径一致。
       videos.forEach(v => {
-        if (!v.downloaded && !isDownloadedCheck("0", v.bvid)) {
-          selectedVideos.add(v.bvid);
-        }
+        if (v.downloaded || isDownloadedCheck("0", v.bvid)) return;
+        if (!checkDownloadType("投稿视频", !!v.charge_only, true)) return;
+        selectedVideos.add(v.bvid);
       });
     } else {
       selectedVideos.clear();
@@ -1446,9 +1758,12 @@ function toggleSelectAll(checked) {
     }
     if (checked) {
       dynamics.forEach(d => {
-        if (["video", "image", "text"].includes(d.type) && !d.downloaded && !isDownloadedCheck(d.id, d.bvid)) {
-          selectedDynamics.add(d.id);
-        }
+        if (!["video", "image", "text", "article"].includes(d.type)) return;
+        if (d.downloaded || isDownloadedCheck(d.id, d.bvid)) return;
+        // 同上：按该条动态实际归属的下载类型判断是否允许
+        // （getDynDownloadLabel 与卡片徽章、下载时的判定同源，充电专属优先级最高）
+        if (!checkDownloadType(getDynDownloadLabel(d), !!d.charge_only, true)) return;
+        selectedDynamics.add(d.id);
       });
     } else {
       selectedDynamics.clear();
@@ -1460,8 +1775,13 @@ function toggleSelectAll(checked) {
 function updateSelectAllCheckbox() {
   const cb = document.getElementById("selectAllCheckbox");
   if (!cb) return;
+  // downloadable 的口径必须与 toggleSelectAll 完全一致（都要排除「下载设置里被禁的类型」）。
+  // 否则这里把充电专属算进 downloadable，而全选时又不勾它，
+  // every() 恒为 false → 全选框永远显示未选中/半选，用户以为全选没生效。
   if (currentTab === "videos") {
-    const downloadable = (currentData.videos || []).filter(v => !v.downloaded && !isDownloadedCheck("0", v.bvid));
+    const downloadable = (currentData.videos || []).filter(v =>
+      !v.downloaded && !isDownloadedCheck("0", v.bvid)
+      && checkDownloadType("投稿视频", !!v.charge_only, true));
     cb.checked = downloadable.length > 0 && downloadable.every(v => selectedVideos.has(v.bvid));
     cb.indeterminate = !cb.checked && selectedVideos.size > 0;
   } else {
@@ -1469,7 +1789,10 @@ function updateSelectAllCheckbox() {
     if (dynTypeFilter !== "全部") {
       dyns = dyns.filter(d => dynMatchesFilter(d, dynTypeFilter));
     }
-    const downloadable = dyns.filter(d => ["video","image","text"].includes(d.type) && !d.downloaded && !isDownloadedCheck(d.id, d.bvid));
+    const downloadable = dyns.filter(d =>
+      ["video","image","text","article"].includes(d.type)
+      && !d.downloaded && !isDownloadedCheck(d.id, d.bvid)
+      && checkDownloadType(getDynDownloadLabel(d), !!d.charge_only, true));
     cb.checked = downloadable.length > 0 && downloadable.every(d => selectedDynamics.has(d.id));
     cb.indeterminate = !cb.checked && selectedDynamics.size > 0;
   }
@@ -1477,9 +1800,19 @@ function updateSelectAllCheckbox() {
 
 function updateSelectedCount() {
   const el = document.getElementById("selectedCount");
-  if (!el) return;
   const n = (currentTab === "videos") ? selectedVideos.size : selectedDynamics.size;
-  el.textContent = n > 0 ? `已选 ${n} 个` : "";
+  if (el) el.textContent = n > 0 ? `已选 ${n} 个` : "";
+  // 「批量下载」按钮：没有任何勾选时置为禁用。
+  // 以前按钮始终可点，点了才弹「请先勾选…」，是一种"先让用户犯错再纠正"的交互；
+  // 直接从禁用态表达「现在没什么可批量的」，用户一眼就能看出还差一步勾选。
+  // 这里同时是唯一的状态同步点：勾选/取消勾选、全选、切换 Tab、下载完成清除勾选
+  // 都会走到本函数，因此不必在别处重复设置。
+  const btn = document.getElementById("batchBtn");
+  if (btn) {
+    // 正在提交时 batchDownload 会把 btn.disabled 置 true 并改写文案，
+    // 此时不要被勾选状态覆盖回去（否则提交过程中按钮会重新变为可点）。
+    if (!btn.dataset.submitting) btn.disabled = n === 0;
+  }
 }
 
 // ==================== 批量下载（仅勾选项）====================
@@ -1505,6 +1838,7 @@ async function batchDownload() {
       alert(`勾选的视频均被下载设置禁止下载（共 ${skipped} 条，可在下载设置里修改）`);
       return;
     }
+    btn.dataset.submitting = "1";   // 提交期间锁定，避免 updateSelectedCount 把它解禁
     btn.disabled = true;
     btn.textContent = "提交中...";
     toggleDownloadPanel(true);
@@ -1517,7 +1851,11 @@ async function batchDownload() {
       await Promise.all(chunk.map(v => downloadVideo(v.bvid, v.title, undefined, true, undefined, getFolderDynType(v))));
       chunk.forEach(v => selectedVideos.delete(v.bvid));
     }
-    if (skipped > 0) alert(`已跳过 ${skipped} 条被禁止下载的视频（可在下载设置里修改）`);
+    if (skipped > 0) await askNotice({
+      title: "部分内容已跳过",
+      message: `已跳过 ${skipped} 条被禁止下载的视频。`,
+      foot: "如需下载这些类型，可在「下载设置」里修改。",
+    });
   } else {
     // 获取勾选的动态
     let dynamics = (currentData.dynamics || []).filter(d => selectedDynamics.has(d.id));
@@ -1536,6 +1874,7 @@ async function batchDownload() {
       alert(`勾选的动态均被下载设置禁止下载（共 ${skipped} 条，可在下载设置里修改）`);
       return;
     }
+    btn.dataset.submitting = "1";   // 提交期间锁定，避免 updateSelectedCount 把它解禁
     btn.disabled = true;
     btn.textContent = "提交中...";
     toggleDownloadPanel(true);
@@ -1548,30 +1887,96 @@ async function batchDownload() {
       await Promise.all(chunk.map(d => downloadDynamic(d, true)));
       chunk.forEach(d => selectedDynamics.delete(d.id));
     }
-    if (skipped > 0) alert(`已跳过 ${skipped} 条被禁止下载的动态（可在下载设置里修改）`);
+    if (skipped > 0) await askNotice({
+      title: "部分内容已跳过",
+      message: `已跳过 ${skipped} 条被禁止下载的动态。`,
+      foot: "如需下载这些类型，可在「下载设置」里修改。",
+    });
   }
 
-  btn.disabled = false;
+  // 提交结束：解除锁定，交回 updateSelectedCount 按「是否还有勾选」决定禁用态
+  delete btn.dataset.submitting;
   btn.textContent = "批量下载";
-  rerenderCurrentTab();
+  rerenderCurrentTab();     // 内部会调用 updateSelectedCount，勾选清空后按钮自动变灰
+  updateSelectedCount();
 }
 
-// ==================== 下载全部（分批 100 条，逐次推进）====================
-// 每次点击从上次中断页继续向后搜索 100 条并下载，下回继续。
+// ==================== 下载 UP 全部（分批 100 条，逐次推进）====================
+// 按钮文案固定为「下载 UP 全部」，点开弹窗让你选范围（全部 / 单一类型）。
+// 这样按钮名不会与 Tab 名「全部动态」里的"全部"撞语义 ——
+// 按钮上的"全部"指"这个 UP 的全部"，范围取舍交给弹窗，点之前一目了然。
 
-async function downloadAllDynamics() {
+// 打开范围选择弹窗：只列出「下载设置里允许的类型」+「全部」。
+function downloadAllDynamics() {
+  if (!currentUid) {
+    alert("请先搜索一个UP主");
+    return;
+  }
+  const group = document.getElementById("dlAllScopeGroup");
+  if (!group) return;
+  const types = _dlTypes();
+  // 「全部」始终可选；单类型只展示下载设置允许的那些，
+  // 避免用户选了某类型后才发现被禁用（那是"看起来能点、点了没用"）。
+  const scopes = ["全部"].concat(DYN_CATEGORIES.filter(t => types.includes(t)));
+  // 默认选中当前筛选胶囊对应的类型（用户多半想下正在看的那一类）
+  const preset = (dynTypeFilter && dynTypeFilter !== "全部" && scopes.includes(dynTypeFilter))
+    ? dynTypeFilter : "全部";
+  group.innerHTML = scopes.map((s) => {
+    const checked = s === preset ? " checked" : "";
+    const active = s === preset ? " active" : "";
+    const tip = s === "全部" ? "该 UP 的全部内容" : `仅「${s}」`;
+    return `<label class="dyn-scope-item${active}">
+      <input type="radio" name="dlAllScope" value="${escapeAttr(s)}"${checked}
+             onchange="onDlAllScopeChange(this)">
+      <span>${escapeHtml(tip)}</span>
+    </label>`;
+  }).join("");
+  document.getElementById("dlAllModal").classList.add("show");
+}
+
+function onDlAllScopeChange(radio) {
+  const group = document.getElementById("dlAllScopeGroup");
+  if (!group) return;
+  group.querySelectorAll(".dyn-scope-item").forEach((el) => el.classList.remove("active"));
+  if (radio && radio.closest(".dyn-scope-item")) radio.closest(".dyn-scope-item").classList.add("active");
+}
+
+function closeDlAllModal() {
+  const m = document.getElementById("dlAllModal");
+  if (m) m.classList.remove("show");
+}
+
+function confirmDlAllScope() {
+  const picked = document.querySelector('input[name="dlAllScope"]:checked');
+  if (!picked) {
+    showToast("请先选择下载范围");
+    return;
+  }
+  const scope = picked.value || "全部";
+  closeDlAllModal();
+  downloadAllByScope(scope);
+}
+
+// 按指定范围执行：scope="全部" 表示不筛，否则只下该类型。
+// 判定复用 dynMatchesFilter —— 与 TAB 筛选胶囊、服务端 dtype 过滤同一套逻辑。
+async function downloadAllByScope(scope) {
   if (!currentUid) {
     alert("请先搜索一个UP主");
     return;
   }
   const btn = document.getElementById("downloadAllBtn");
   if (!btn || btn.disabled) return;
+  btn.dataset.busy = "1";
   btn.disabled = true;
 
-  // 1) 从第 1 页开始汇总，一直翻到凑满 100 条未下载的，或翻完为止
+  const scopeFilter = scope || "全部";
+  const scopeText = scopeFilter === "全部" ? "全部内容" : `「${scopeFilter}」`;
+
+  // 1) 从第 1 页开始汇总，直到凑满 100 条未下载的或翻完
   btn.textContent = "汇总中...";
   const todo = [];
-  let skipped = 0;
+  let skipped = 0;      // 被下载设置禁用的条数
+  let outOfScope = 0;   // 不属于当前范围的条数（与 skipped 分开统计，避免提示数字混淆）
   let exhausted = false;
   let page = 1;
   try {
@@ -1584,7 +1989,8 @@ async function downloadAllDynamics() {
       if (dyns.length === 0) { exhausted = true; break; }
       for (const d of dyns) {
         if (todo.length >= 100) break;
-        if (!["video", "image", "text"].includes(d.type)) continue;
+        if (!["video", "image", "text", "article"].includes(d.type)) continue;
+        if (scopeFilter !== "全部" && !dynMatchesFilter(d, scopeFilter)) { outOfScope++; continue; }
         if (d.downloaded || isDownloadedCheck(d.id, d.bvid)
            || (d.type === "video" && isDownloadedCheck("0", d.bvid))) continue;
         const label = getDynDownloadLabel(d);
@@ -1597,21 +2003,31 @@ async function downloadAllDynamics() {
     }
   } catch (e) {
     alert("获取动态列表失败: " + e.message);
-    btn.disabled = false; btn.textContent = "下载全部";
+    btn.disabled = false; delete btn.dataset.busy; btn.textContent = "下载 UP 全部";
     return;
   }
 
   if (todo.length === 0) {
-    alert(exhausted
-      ? (skipped > 0
-        ? `该UP的全部动态均已被下载或被下载设置跳过（${skipped} 条）`
-        : "该UP的全部动态均已下载")
-      : `未找到未下载的动态（已搜 ${page} 页，${skipped} 条被跳过）`);
-    btn.disabled = false; btn.textContent = "下载全部";
+    const scopePrefix = scopeFilter === "全部" ? "该UP的全部内容" : `该UP的${scopeText}内容`;
+    if (exhausted) {
+      if (skipped > 0) alert(`${scopePrefix}均已被下载或被下载设置跳过（${skipped} 条）`);
+      else if (outOfScope > 0 && scopeFilter !== "全部") alert(`该UP没有可下载的${scopeText}内容（其余 ${outOfScope} 条不在所选范围内）`);
+      else alert(`${scopePrefix}均已下载`);
+    } else {
+      alert(`未找到未下载的${scopeText}（已搜 ${page} 页，${skipped} 条被跳过）`);
+    }
+    btn.disabled = false; delete btn.dataset.busy; btn.textContent = "下载 UP 全部";
     return;
   }
-  if (!confirm(`将下载该UP共 ${todo.length} 条未下载动态${skipped > 0 ? `，${skipped} 条被跳过` : ""}，确认开始？`)) {
-    btn.disabled = false; btn.textContent = "下载全部";
+  const okStart = await askConfirm({
+    title: "下载 UP 全部",
+    message: `将下载该UP的${scopeText}共 ${todo.length} 条未下载内容，确认开始？`,
+    lines: skipped > 0 ? [`其中 ${skipped} 条会按「下载设置」被跳过`] : [],
+    foot: "这批任务会进入下载队列，可在右侧「下载任务」里查看进度。",
+    okText: "开始下载",
+  });
+  if (!okStart) {
+    btn.disabled = false; delete btn.dataset.busy; btn.textContent = "下载 UP 全部";
     return;
   }
 
@@ -1624,11 +2040,14 @@ async function downloadAllDynamics() {
     await downloadDynamic(d, true);
     if (i < todo.length - 1) await sleep(1000);
   }
-  btn.disabled = false; btn.textContent = "下载全部";
+  btn.disabled = false; delete btn.dataset.busy; btn.textContent = "下载 UP 全部";
   rerenderCurrentTab();
-  let doneMsg = `已触发下载 ${todo.length} 条动态`;
-  if (skipped > 0) doneMsg += `，另跳过 ${skipped} 条被禁止下载的动态（可在下载设置里修改）`;
-  alert(doneMsg);
+  // 站内提示弹窗，替代原生 alert（主题一致、不阻塞渲染）
+  await askNotice({
+    title: "下载已提交",
+    message: `已触发下载 ${todo.length} 条${scopeText}。`,
+    lines: skipped > 0 ? [`另跳过 ${skipped} 条被禁止下载的（可在下载设置里修改）`] : [],
+  });
 }
 
 // ==================== 已下载记录面板 ====================
@@ -1637,6 +2056,7 @@ let historyData = [];
 let historyTotal = 0;
 let historyOnlyCurrent = false;
 let historyPage = 1;
+let historyKeyword = "";
 const HISTORY_PER_PAGE = 50;
 
 // 服务端分页：历史涨到 4000+ 条后，一次全量拉 700KB 且每次开页面都拉一遍。
@@ -1649,6 +2069,7 @@ async function loadHistoryPage() {
     page_size: String(HISTORY_PER_PAGE),
   });
   if (uid) qs.set("uid", uid);
+  if (historyKeyword) qs.set("keyword", historyKeyword);
   try {
     const resp = await fetch("/api/history?" + qs.toString());
     if (!resp.ok) throw new Error("HTTP " + resp.status);
@@ -1694,6 +2115,9 @@ async function refreshDownloadedIndex() {
 
 async function openHistoryView() {
   historyPage = 1;
+  historyKeyword = "";
+  const searchEl = document.getElementById("historySearchInput");
+  if (searchEl) searchEl.value = "";
   const view = document.getElementById("historyView");
   const body = document.getElementById("historyBody");
   body.innerHTML = '<div class="empty"><div class="icon"><svg class="i"><use href="#ic-inbox"/></svg></div><div>加载中…</div></div>';
@@ -1727,6 +2151,22 @@ function toggleHistoryFilter(checked) {
   loadHistoryPage();
 }
 
+// 下载记录搜索：标题 / UP名 / UID / BV号（服务端模糊匹配 + 分页）
+function doHistorySearch() {
+  const el = document.getElementById("historySearchInput");
+  historyKeyword = (el ? el.value : "").trim().slice(0, 100);
+  historyPage = 1;
+  loadHistoryPage();
+}
+
+function clearHistorySearch() {
+  const el = document.getElementById("historySearchInput");
+  if (el) el.value = "";
+  historyKeyword = "";
+  historyPage = 1;
+  loadHistoryPage();
+}
+
 function renderHistory() {
   const body = document.getElementById("historyBody");
   const uid = (historyOnlyCurrent && currentData && currentData.user) ? currentData.user.uid : null;
@@ -1735,10 +2175,17 @@ function renderHistory() {
   const total = historyTotal || pageItems.length;
   const totalPages = Math.max(1, Math.ceil(total / HISTORY_PER_PAGE));
   document.getElementById("historyStat").textContent =
-    total > 0 ? `共 ${total} 条` : "暂无已下载记录";
+    total > 0 ? `共 ${total} 条` : (historyKeyword ? "没有匹配的记录" : "暂无已下载记录");
   if (total === 0) {
-    const tip = uid ? "当前 UP主还没有下载记录" : "还没有下载记录";
-    body.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-inbox"/></svg></div><div>${tip}</div></div>`;
+    const tip = historyKeyword ? `没有找到与「${escapeHtml(historyKeyword)}」匹配的记录`
+      : (uid ? "当前 UP主还没有下载记录" : "还没有下载记录");
+    // 空态给一条下一步提示：搜索无结果时最需要的是"怎么回到全部记录"
+    const hint = historyKeyword
+      ? '换个关键词试试，或点上方「清除」恢复全部记录'
+      : (uid ? '取消「仅看当前 UP主」可以查看全部记录' : '下载完成的视频与动态会自动记录在这里');
+    const icon = historyKeyword ? "ic-search" : "ic-inbox";
+    body.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#${icon}"/></svg></div>`
+      + `<div>${tip}</div><div class="empty-hint">${hint}</div></div>`;
     document.getElementById("historyPagination").innerHTML = "";
     return;
   }
@@ -1783,21 +2230,64 @@ function historyJumpTo() {
 }
 
 function historyItemHtml(item) {
-  const title = String(item.title || "(无标题)")
-    .replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const dyid = String(item["data-dyid"] || "0");
   const bvid = String(item.bvid || "0");
-  const safeUp = item.up_name
-    ? String(item.up_name).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+  const titleRaw = String(item.title || "(无标题)");
+  const title = escapeHtml(titleRaw);
+  const upName = String(item.up_name || "");
+  // UP 名移到类型徽章下方（与徽章同列）
+  const upHtml = upName
+    ? `<b class="history-upname" title="${escapeAttr(upName)}">${escapeHtml(upName)}</b>`
     : "";
-  const upHtml = safeUp ? `<div class="history-up">UP：<b>${safeUp}</b></div>` : "";
-  return `<div class="history-item">
-    <div class="history-info">
-      <div class="history-name" title="${title}">${title}</div>
-      <div class="history-time">${item.time || ""}</div>
-      ${upHtml}
+  // ID 带前缀显示：动态 ID / BV 号。值为 0 的项不显示（无意义）
+  const idParts = [];
+  if (dyid && dyid !== "0") idParts.push("动态ID：" + escapeHtml(dyid));
+  if (bvid && bvid !== "0") idParts.push("BV号：" + escapeHtml(bvid));
+  const idsHtml = idParts.length ? `<span class="history-ids">${idParts.join(" · ")}</span>` : "";
+
+  // 类型徽章：.history-type 的样式早就定义了却从未用上。
+  // 判定依据是历史行的去重键：
+  //   bvid === "0"        → 动态（图文/文字/专栏按 data-dyid 存）
+  //   bvid 含 "#P"        → 视频分P（单集记录形如 BVxxx#P2）
+  //   其余有 bvid         → 整条视频
+  let typeCls = "video", typeTxt = "视频", target = "";
+  if (bvid === "0") {
+    typeCls = "dynamic"; typeTxt = "动态";
+    if (dyid && dyid !== "0") target = "https://t.bilibili.com/" + encodeURIComponent(dyid);
+  } else if (bvid.includes("#P")) {
+    typeTxt = "分P";
+    target = "https://www.bilibili.com/video/" + encodeURIComponent(bvid.split("#P")[0]);
+  } else {
+    target = "https://www.bilibili.com/video/" + encodeURIComponent(bvid);
+  }
+  const typeHtml = `<span class="history-type ${typeCls}">${typeTxt}</span>`;
+
+  // 整行可点：跳原视频/原动态。移除按钮独立 stopPropagation，避免误触。
+  const rowClick = target
+    ? `onclick='window.open(${jsAttr(target)}, "_blank", "noopener")' style="cursor:pointer"`
+    : "";
+  const delBtn = `<button class="history-del" onclick='event.stopPropagation();removeHistoryItem(${jsAttr(dyid)}, ${jsAttr(bvid)})'
+      title="从记录中移除" aria-label="移除">
+      <svg class="i"><use href="#ic-x"/></svg></button>`;
+
+  // 版式：左列只放类型徽章；中列第一行「标题 + 时间」，第二行「UP主 · ID」。
+  // 这样 UP 名与 ID 落在同一行、读起来是一条完整的"这是谁、哪一条"，
+  // 时间靠右贴标题行，不再单独占第三行。
+  return `<div class="history-item" ${rowClick} title="${escapeAttr(target ? "点击打开原页面：" + titleRaw : titleRaw)}">
+    <div class="history-badge-col">
+      ${typeHtml}
     </div>
-    <button class="history-del" onclick='removeHistoryItem(${jsAttr(dyid)}, ${jsAttr(bvid)})' title="移除"><svg class="i"><use href="#ic-x"/></svg></button>
+    <div class="history-info">
+      <div class="history-head">
+        <div class="history-name">${title}</div>
+        <span class="history-time">${escapeHtml(String(item.time || ""))}</span>
+      </div>
+      <div class="history-meta">
+        ${upHtml}
+        ${idsHtml}
+      </div>
+    </div>
+    ${delBtn}
   </div>`;
 }
 
@@ -1820,10 +2310,17 @@ async function confirmClearHistory() {
   // 勾选「仅看当前UP主」时，只清该 UP；否则清全部
   const uid = (historyOnlyCurrent && currentData && currentData.user && currentData.user.uid)
     ? String(currentData.user.uid) : "";
-  const tip = uid
-    ? `确定要清空「${currentData.user.name || currentData.user.uid}」的下载记录吗？\n（已下载的文件不会被删除，只是清除标记；其它 UP 的记录保留）`
-    : "确定要清空所有下载记录吗？\n（已下载的文件不会被删除，只是清除标记）";
-  if (!confirm(tip)) return;
+  const okClear = await askConfirm({
+    title: "清空下载记录",
+    message: uid
+      ? `确定要清空「${currentData.user.name || currentData.user.uid}」的下载记录吗？`
+      : "确定要清空所有下载记录吗？",
+    lines: uid ? ["其它 UP 主的记录会保留"] : [],
+    foot: "已下载的文件不会被删除，只是清除「已下载」标记。",
+    okText: "清空",
+    danger: true,
+  });
+  if (!okClear) return;
   try {
     await fetch("/api/history/clear", {
       method: "POST",
@@ -2131,30 +2628,20 @@ async function retryTask(taskId) {
   } catch (e) { /* 忽略网络错误 */ }
 }
 
-async function clearTasks(scope) {
-  // 文案必须与服务端一致：_api_clear_tasks 对 scope='all' 只清已结束任务
-  // （done/error/cancelled），进行中的任务绝不会被移除。旧文案写「进行中的也会被移除」，
-  // 会让人以为能靠这个按钮中断下载，实际点了没反应。
-  if (scope === "all" && !confirm("确定清空全部已结束的下载任务？（排队/下载中的任务不会被移除，需要中断请点取消）")) return;
+// 只清真正下载成功的（done）；失败(error)/取消(cancelled) 保留，以便重试或查看，避免误删。
+async function clearTasks() {
   try {
     await fetch("/api/tasks/clear", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scope }),
+      body: "{}",
     });
   } catch (e) { /* 忽略网络错误 */ }
   // 同步本地缓存：后端内存已清，但视图渲染用的是本地 downloadTasks，
   // 不在这里同步删除的话，列表不会变化（「清空已完成」点了没反应）。
-  if (scope === "all") {
-    downloadTasks = {};
-    taskItemMap = {};
-  } else {
-    // 「清空已完成」只清真正下载成功的（done）；失败(error)/取消(cancelled) 保留，
-    // 以便重试或查看，避免误删。要彻底清掉请点「清空全部」。
-    for (const tid of Object.keys(downloadTasks)) {
-      if (downloadTasks[tid].status === "done") {
-        delete downloadTasks[tid];
-        delete taskItemMap[tid];
-      }
+  for (const tid of Object.keys(downloadTasks)) {
+    if (downloadTasks[tid].status === "done") {
+      delete downloadTasks[tid];
+      delete taskItemMap[tid];
     }
   }
   renderDownloadPanel();
@@ -2229,7 +2716,7 @@ function _dlTypes() {
 }
 function getVideoQn() {
   if (dlPrefs && dlPrefs.qn) return dlPrefs.qn;
-  const v = parseInt(localStorage.getItem("bili_qn") || "80", 10);
+  const v = parseInt(_lsGet("bili_qn") || "80", 10);
   return QN_OPTIONS.includes(v) ? v : 80;
 }
 async function syncDownloadPrefs(cfg) {
@@ -2347,7 +2834,17 @@ async function saveDlSettings() {
   if (ac) {
     const types = [];
     ac.querySelectorAll("input[type=checkbox]:checked").forEach(cb => types.push(cb.value));
-    if (types.length === 0 && !confirm("一个下载类型都没勾选，保存后手动和自动下载都会被禁止。确定要全部禁用吗？")) { dlSaving = false; return; }
+    if (types.length === 0) {
+      const okNoType = await askConfirm({
+        title: "禁用全部下载类型",
+        message: "一个下载类型都没勾选。",
+        lines: ["保存后，手动下载和自动下载都会被禁止"],
+        foot: "之后可在「下载设置」里重新勾选恢复。",
+        okText: "全部禁用",
+        danger: true,
+      });
+      if (!okNoType) { dlSaving = false; return; }
+    }
     payload.download_types = types;
     savedTypes = types;
   }
@@ -2365,6 +2862,10 @@ async function saveDlSettings() {
       localStorage.setItem("bili_qn", String(payload.qn));
       if (savedTypes) localStorage.setItem("bili_dl_types", savedTypes.join(","));
     } catch (e) {}
+    // 设置变更后重新校验已勾选的项目：若用户刚把某类型关掉，
+    // 之前全选上去的同类条目必须立刻取消勾选，否则界面上仍勾着、
+    // 点批量下载才被静默跳过（等于这次改设置"看起来没生效"）。
+    pruneSelectionByDownloadTypes();
     closeDlModal();
   } catch (e) {
     showToast("保存失败：" + e.message);
@@ -2373,9 +2874,40 @@ async function saveDlSettings() {
   }
 }
 
+// 按当前下载类型设置清理已选集合，并刷新勾选状态与内容区。
+// 供「保存下载设置」后调用；无变更时也安全（幂等）。
+// 目的：把某类型关掉后，之前全选上去的同类条目要立刻取消勾选，
+// 否则界面上仍勾着、点批量下载才被静默跳过，等于这次改设置"看起来没生效"。
+function pruneSelectionByDownloadTypes() {
+  let changed = false;
+  if (currentData) {
+    for (const bvid of Array.from(selectedVideos)) {
+      const v = (currentData.videos || []).find(x => String(x.bvid) === String(bvid));
+      // 列表里找不到该条时不强删（可能已翻页离开当前数组），交给全选框状态兜底
+      if (v && !checkDownloadType("投稿视频", !!v.charge_only, true)) {
+        selectedVideos.delete(bvid);
+        changed = true;
+      }
+    }
+    for (const id of Array.from(selectedDynamics)) {
+      const d = (currentData.dynamics || []).find(x => String(x.id) === String(id));
+      if (!d) continue;
+      if (!["video", "image", "text", "article"].includes(d.type)
+          || !checkDownloadType(getDynDownloadLabel(d), !!d.charge_only, true)) {
+        selectedDynamics.delete(id);
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    updateSelectAllCheckbox();
+    updateSelectedCount();
+    if (typeof rerenderCurrentTab === "function") rerenderCurrentTab();
+  }
+}
+
 // ==================== 网盘同步（百度网盘） ====================
 let syncInfo = null;
-
 function openSyncModal() {
   const el = document.getElementById("syncModal");
   if (el) el.classList.add("show");
@@ -2441,6 +2973,13 @@ async function pollSyncLog() {
     if (typeof d.last_id === "number") syncLogLastId = d.last_id;
     syncRunning = !!d.running;
     syncBusy = !!d.busy;
+    // 轮询每 2 秒一次，进度/错误要跟着更新，否则指示器只在打开弹窗那一刻才准。
+    if (syncInfo) {
+      if (d.progress) syncInfo.progress = d.progress;
+      syncInfo.last_error = d.last_error || "";
+      syncInfo.busy = syncBusy;
+      syncInfo.running = syncRunning;
+    }
     updateSyncRunIndicator();
     if (d.logs && d.logs.length) appendSyncLogs(d.logs);
   } catch (e) { /* 轮询失败忽略 */ }
@@ -2464,13 +3003,51 @@ function appendSyncLogs(logs) {
 function updateSyncRunIndicator() {
   const pill = document.getElementById("syncRunPill");
   const txt = document.getElementById("syncRunText");
-  if (pill) pill.classList.toggle("running", syncBusy);
-  if (txt) {
-    // 三态：线程没起来 / 正在扫描上传 / 线程在但这一轮已结束
-    const enabled = syncInfo ? !!syncInfo.enabled : true;
-    const alive = syncInfo ? !!syncInfo.running : syncRunning;
-    txt.textContent = (!enabled || !alive) ? "未运行" : (syncBusy ? "同步中" : "空闲");
+  if (!pill || !txt) return;
+  // 四态：已关闭(off 灰) / 空闲(idle 蓝) / 同步中(running 绿) / 出错(err 红)
+  // 优先级：出错 > 同步中 > 已关闭 > 空闲（出错最需要被看到）
+  const enabled = syncInfo ? !!syncInfo.enabled : true;
+  const alive = syncInfo ? !!syncInfo.running : syncRunning;
+  const hasErr = !!(syncInfo && syncInfo.last_error);
+  const prog = (syncInfo && syncInfo.progress) || null;
+
+  pill.classList.remove("running", "idle", "err", "off");
+
+  if (hasErr) {
+    pill.classList.add("err");
+    // 错误文案压缩到一行：凭据失效/授权类问题给出可操作提示
+    const e = String(syncInfo.last_error || "");
+    txt.textContent = /授权|凭据|auth/i.test(e) ? "需要授权" : "同步出错";
+    pill.title = e;
+    return;
   }
+  if (!enabled || !alive) {
+    pill.classList.add("off");
+    txt.textContent = !enabled ? "已关闭" : "未运行";
+    pill.title = !enabled ? "自动同步未开启" : "同步线程未启动";
+    return;
+  }
+  if (syncBusy) {
+    pill.classList.add("running");
+    // 同步中：带上进度数字（3/9），没有总数时只显示「同步中」
+    const done = prog ? Number(prog.done || 0) : 0;
+    const total = prog ? Number(prog.total || 0) : 0;
+    if (total > 0) {
+      txt.innerHTML = `同步中 <span class="run-count">${done}/${total}</span>`;
+      pill.title = prog.name ? `正在上传：${prog.name}` : "正在同步";
+    } else {
+      txt.textContent = "同步中";
+      pill.title = "正在扫描";
+    }
+    return;
+  }
+  pill.classList.add("idle");
+  txt.textContent = "空闲";
+  // 空闲时把上一轮的成果放进 tooltip，不占胶囊宽度
+  const last = syncInfo && syncInfo.last_scan;
+  pill.title = last && last.ts
+    ? `上次同步：成功 ${last.uploaded || 0} · 失败 ${last.failed || 0} · 跳过 ${last.skipped || 0}`
+    : "已启用，等待下一轮扫描";
 }
 function clearSyncLog() {
   const el = document.getElementById("syncLog");
@@ -2560,10 +3137,17 @@ async function loadSyncStatus(fillForm) {
       const pill = (text, cls) => {
         const sp = document.createElement("span");
         sp.className = "sync-pill" + (cls ? " " + cls : "");
-        sp.textContent = text;
+        // 与其它状态胶囊一致：前面带状态圆点（灰/绿/红由 .sync-pill 的修饰类决定）
+        const dot = document.createElement("i");
+        dot.className = "dot";
+        sp.appendChild(dot);
+        sp.appendChild(document.createTextNode(text));
         return sp;
       };
-      box.appendChild(pill(s.bypy_installed ? "bypy 已就绪" : "bypy 未安装", s.bypy_installed ? "ok" : "bad"));
+      // 传输引擎：本项目自研的 blblbdy（已取代 bypy）。
+      const engine = s.engine || "blblbdy";
+      box.appendChild(pill(s.engine_ready ? `${engine} 已就绪` : `${engine} 未就绪`,
+                           s.engine_ready ? "ok" : "bad"));
       box.appendChild(pill(s.authorized ? "网盘已连接" : "网盘未连接", s.authorized ? "ok" : "bad"));
       box.appendChild(pill(cfg.enabled ? "自动同步已开启" : "自动同步已关闭", cfg.enabled ? "ok" : ""));
       const c = s.counts || {};
@@ -2592,7 +3176,13 @@ async function loadSyncStatus(fillForm) {
 }
 
 async function syncResetFailed() {
-  if (!confirm("重置所有失败同步记录？它们会在下一轮扫描立即重新上传。")) return;
+  const okReset = await askConfirm({
+    title: "重置失败记录",
+    message: "重置所有失败的同步记录？",
+    foot: "它们会在下一轮扫描时立即重新尝试上传。",
+    okText: "重置",
+  });
+  if (!okReset) return;
   try {
     const resp = await fetch("/api/sync/reset_failed", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
     const d = await resp.json();
@@ -2694,7 +3284,14 @@ async function syncAuthChange() {
   // 「更换账号」必须真的清掉旧凭据：只把 section 的 done 类去掉只是视觉上的，
   // 旧的 bypy.json 还在，新授权码写进去也不会覆盖（等于换不了账号）。
   // 接 POST /api/sync/reset_auth，删凭据后再让用户走一遍授权流程。
-  if (!confirm("更换账号会清除当前的百度网盘授权凭据，需要重新扫码/粘贴授权码。确定继续？")) return;
+  const okChange = await askConfirm({
+    title: "更换网盘账号",
+    message: "更换账号会清除当前的百度网盘授权凭据。",
+    lines: ["需要重新走一遍授权流程（扫码 / 粘贴授权码）"],
+    okText: "更换",
+    danger: true,
+  });
+  if (!okChange) return;
   try {
     const resp = await fetch("/api/sync/reset_auth", {
       method: "POST",
@@ -2712,6 +3309,447 @@ async function syncAuthChange() {
   } catch (e) {
     showToast("清除授权失败: " + e.message);
   }
+}
+
+// ==================== 通用确认弹窗 ====================
+// 替代浏览器原生 confirm()：样式随主题、不阻塞渲染、移动端表现一致。
+// 用法：if (!(await askConfirm({...}))) return;
+let _confirmResolver = null;
+
+function askConfirm(opts) {
+  const o = opts || {};
+  const modal = document.getElementById("confirmModal");
+  if (!modal) {
+    // 兜底：弹窗节点缺失时退回原生 confirm，避免功能直接失效
+    return Promise.resolve(window.confirm(o.message || "确认操作？"));
+  }
+  // 前一个确认还开着：先按"取消"收掉，避免 Promise 悬挂
+  if (_confirmResolver) {
+    const r = _confirmResolver;
+    _confirmResolver = null;
+    try { r(false); } catch (e) {}
+  }
+  const setText = (id, txt) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = txt || "";
+  };
+  setText("confirmTitle", o.title || "确认");
+  setText("confirmMessage", o.message || "");
+  const linesEl = document.getElementById("confirmLines");
+  if (linesEl) {
+    linesEl.innerHTML = (o.lines || [])
+      .filter(Boolean)
+      .map((t) => `<li>${escapeHtml(t)}</li>`)
+      .join("");
+  }
+  setText("confirmFoot", o.foot || "");
+  const okBtn = document.getElementById("confirmOkBtn");
+  if (okBtn) {
+    okBtn.textContent = o.okText || "确定";
+    // 危险操作（删除/清空）用红色按钮，视觉上区别于普通确认
+    okBtn.classList.toggle("danger", !!o.danger);
+  }
+  modal.classList.add("show");
+  // 让「取消」先获得焦点：危险操作时回车不应直接触发"确定"
+  const cancelBtn = modal.querySelector(".btn-secondary");
+  if (cancelBtn) { try { cancelBtn.focus(); } catch (e) {} }
+  return new Promise((resolve) => { _confirmResolver = resolve; });
+}
+
+function resolveConfirm(ok) {
+  const modal = document.getElementById("confirmModal");
+  if (modal) modal.classList.remove("show");
+  const r = _confirmResolver;
+  _confirmResolver = null;
+  if (r) { try { r(!!ok); } catch (e) {} }
+}
+
+// 站内提示弹窗：复用 confirmModal，但隐藏「取消」、只留一个「知道了」。
+// 替代浏览器原生 alert() —— 样式随主题、不阻塞渲染、移动端表现一致。
+// 与 askConfirm 的区别：只有一个出口，不需要用户做选择。
+function askNotice(opts) {
+  const o = opts || {};
+  const modal = document.getElementById("confirmModal");
+  if (!modal) {
+    // 兜底：节点缺失时退回原生 alert
+    window.alert(o.message || "");
+    return Promise.resolve();
+  }
+  if (_confirmResolver) {
+    const r = _confirmResolver;
+    _confirmResolver = null;
+    try { r(false); } catch (e) {}
+  }
+  const setText = (id, txt) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = txt || "";
+  };
+  setText("confirmTitle", o.title || "提示");
+  setText("confirmMessage", o.message || "");
+  const linesEl = document.getElementById("confirmLines");
+  if (linesEl) {
+    linesEl.innerHTML = (o.lines || []).filter(Boolean)
+      .map((t) => `<li>${escapeHtml(t)}</li>`).join("");
+  }
+  setText("confirmFoot", o.foot || "");
+  const okBtn = document.getElementById("confirmOkBtn");
+  const cancelBtn = document.getElementById("confirmCancelBtn");
+  if (okBtn) {
+    okBtn.textContent = o.okText || "知道了";
+    okBtn.classList.remove("danger");
+    try { okBtn.focus(); } catch (e) {}
+  }
+  if (cancelBtn) cancelBtn.style.display = "none";   // 提示模式：隐藏取消
+  modal.classList.add("show");
+  return new Promise((resolve) => {
+    // 包一层，关闭后恢复「取消」按钮，避免影响后续 askConfirm
+    _confirmResolver = (v) => {
+      if (cancelBtn) cancelBtn.style.display = "";
+      resolve(v);
+    };
+  });
+}
+
+// ==================== 直播录制 ====================
+let liveStatusInfo = null;        // /api/live/status 的最新结果
+let liveSessionByMid = {};        // mid -> 会话（供监控列表显示「录制中」）
+let livePollTimer = null;
+let livePollGen = 0;
+let liveLogLastId = 0;
+
+const LIVE_FAST_MS = 3000;        // 有录制任务时快轮询
+const LIVE_IDLE_MS = 15000;       // 空闲慢轮询
+
+function hasActiveLiveRecord() {
+  return Object.values(liveSessionByMid).some(
+    (x) => x && (x.status === "recording" || x.status === "reconnecting"));
+}
+
+function scheduleLivePoll(gen) {
+  if (gen === undefined) gen = ++livePollGen;
+  else if (gen !== livePollGen) return;
+  pollLiveStatus().finally(() => {
+    if (gen !== livePollGen) return;
+    livePollTimer = setTimeout(() => scheduleLivePoll(gen),
+      hasActiveLiveRecord() ? LIVE_FAST_MS : LIVE_IDLE_MS);
+  });
+}
+
+function startLivePoll() {
+  if (livePollTimer) return;
+  scheduleLivePoll();
+}
+
+function kickLivePoll() {
+  livePollGen++;
+  if (livePollTimer) { clearTimeout(livePollTimer); livePollTimer = null; }
+  scheduleLivePoll();
+}
+
+async function pollLiveStatus() {
+  if (pageHidden) return;
+  try {
+    const r = await fetch("/api/live/status");
+    if (!r.ok) return;
+    const d = await r.json();
+    if (!d.ok) return;
+    liveStatusInfo = d;
+    const map = {};
+    for (const sess of (d.sessions || [])) map[String(sess.mid)] = sess;
+    const changed = Object.keys(map).length !== Object.keys(liveSessionByMid).length
+      || Object.keys(map).some((k) => {
+           const a = map[k], b = liveSessionByMid[k];
+           return !b || a.status !== b.status || (a.segments || []).length !== (b.segments || []).length;
+         });
+    liveSessionByMid = map;
+    renderLivePanel();
+    if (changed) renderAutoList();   // 录制状态变化时刷新监控列表上的按钮文案
+    if (isLivePanelOpen()) await pollLiveLog();
+  } catch (e) { /* 轮询失败忽略 */ }
+}
+
+async function pollLiveLog() {
+  try {
+    const r = await fetch("/api/live/log?after=" + liveLogLastId);
+    if (!r.ok) return;
+    const d = await r.json();
+    if (typeof d.last_id === "number") liveLogLastId = d.last_id;
+    if (d.logs && d.logs.length) appendLiveLogs(d.logs);
+  } catch (e) {}
+}
+
+function appendLiveLogs(logs) {
+  const el = document.getElementById("liveLog");
+  if (!el) return;
+  const frag = document.createDocumentFragment();
+  for (const l of logs) {
+    const div = document.createElement("div");
+    div.style.color = l.level === "error" ? "#ff7b72" : l.level === "warn" ? "#d29922" : "#9da7b3";
+    let ts = "";
+    if (l.ts) { try { ts = new Date(l.ts * 1000).toLocaleTimeString("zh-CN", { hour12: false }); } catch (e) {} }
+    div.textContent = (ts ? "[" + ts + "] " : "") + l.text;
+    frag.appendChild(div);
+  }
+  el.appendChild(frag);
+  while (el.childNodes.length > 200) el.removeChild(el.firstChild);
+  el.scrollTop = el.scrollHeight;
+}
+
+function isLivePanelOpen() {
+  const m = document.getElementById("liveModal");
+  return !!m && m.classList.contains("show");
+}
+
+// 开启/关闭某 UP 的自动录播标记（存在 auto_uids 项里，随监控列表一起持久化）
+async function toggleLiveRecord(uid) {
+  const u = autoUpList.find((x) => String(x.uid) === String(uid));
+  if (!u) return;
+  const turningOn = !u.live_record;
+  u.live_record = turningOn;
+  await persistAutoUids();
+  renderAutoList();
+  if (turningOn) {
+    // 打开后立刻试一次：若他此刻正在直播，马上开录，不用等下一次定时检查
+    try {
+      const r = await fetch("/api/live/start", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mid: String(uid), uname: u.name || "" }),
+      });
+      const d = await r.json();
+      if (d.ok) {
+        showToast(d.already ? "已在录制中" : `已开始录制 ${u.name || uid}`);
+        kickLivePoll();
+      } else if (d.error && d.error !== "当前未开播") {
+        showToast("录播已开启；" + d.error);
+      } else {
+        showToast("录播已开启，该 UP 开播时会自动录制");
+      }
+    } catch (e) {
+      showToast("录播已开启，该 UP 开播时会自动录制");
+    }
+  } else {
+    showToast("已关闭自动录播");
+  }
+}
+
+// 手动开始/停止录制（录制面板里用，不限于监控列表）
+async function liveStartManual() {
+  const midEl = document.getElementById("liveManualMid");
+  const mid = (midEl ? midEl.value : "").trim();
+  if (!/^\d+$/.test(mid)) { showToast("请输入有效的 UP 主 UID（纯数字）"); return; }
+  const u = autoUpList.find((x) => String(x.uid) === mid);
+  try {
+    const r = await fetch("/api/live/start", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mid, uname: u ? (u.name || "") : "" }),
+    });
+    const d = await r.json();
+    if (d.ok) {
+      showToast(d.already ? "已在录制中" : "已开始录制");
+      if (midEl) midEl.value = "";
+      kickLivePoll();
+    } else {
+      showToast(d.error || "开始录制失败");
+    }
+  } catch (e) { showToast("开始录制失败: " + e.message); }
+}
+
+async function liveStop(mid) {
+  try {
+    const r = await fetch("/api/live/stop", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mid: String(mid) }),
+    });
+    const d = await r.json();
+    showToast(d.ok ? "已停止录制" : (d.error || "停止失败"));
+    kickLivePoll();
+  } catch (e) { showToast("停止失败: " + e.message); }
+}
+
+// 渲染录制面板：会话列表 + 配置
+function renderLivePanel() {
+  const listEl = document.getElementById("liveSessions");
+  const cfgEl = document.getElementById("liveCfgState");
+  if (!listEl) return;
+  const d = liveStatusInfo;
+  if (!d) { listEl.innerHTML = '<div class="live-empty">加载中…</div>'; return; }
+  renderLiveStatusBox(d);
+  const sessions = d.sessions || [];
+  if (!sessions.length) {
+    // 空态给出可操作的三步指引，而不是一句「暂无」
+    const autoOn = d.config && d.config.live_record_enabled;
+    listEl.innerHTML = `<div class="live-empty">
+      <div class="live-empty-title">暂无录制任务</div>
+      <ol class="live-empty-steps">
+        <li>${autoOn ? "自动录播已开启 ✓" : "在下方勾选「开启自动录播」"}</li>
+        <li>到「自动下载」的监控列表里，点某个 UP 的「录播」按钮</li>
+        <li>该 UP 开播后会自动开始录制；也可用上方「手动录制」立即开录</li>
+      </ol>
+    </div>`;
+  } else {
+    listEl.innerHTML = sessions.map((s) => {
+      const segs = s.segments || [];
+      const sizeTxt = fmtBytes(s.total_size || 0);
+      // active 必须先算：下面「已录时长」和状态样式都要用它。
+      // （上一版误把它放在使用之后，触发 TDZ 的 ReferenceError，整个面板渲染中断。）
+      const active = s.status === "recording" || s.status === "reconnecting";
+      const started = s.started_at ? new Date(s.started_at * 1000).toLocaleString("zh-CN") : "";
+      // 录制中显示「已录时长」，比只给开始时间更有用（长直播时尤其明显）。
+      // 进行中按"此刻"算，已结束则用结束时间。
+      let endedAt = s.ended_at || 0;
+      if (!endedAt && active) endedAt = Math.floor(Date.now() / 1000);
+      const durTxt = (s.started_at && endedAt > s.started_at)
+        ? ` · 已录 ${fmtDuration(endedAt - s.started_at)}` : "";
+      const stTxt = { recording: "录制中", reconnecting: "断流重连中", stopped: "已停止", error: "异常结束" }[s.status] || s.status;
+      const stCls = active ? "live-st-run" : (s.status === "error" ? "live-st-err" : "live-st-off");
+      const stopBtn = active
+        ? `<button class="btn-text" onclick='liveStop(${jsAttr(s.mid)})'>停止</button>` : "";
+
+      const errLine = s.error ? `<div class="live-err">${escapeHtml(s.error)}</div>` : "";
+      // 分段多时只列最近 5 个，其余折叠 —— 一场 6 小时直播按 30 分钟分段有 12 个文件，
+      // 全铺开会把面板撑得很长，反而看不清关键状态。
+      let segList = "";
+      if (segs.length) {
+        const shown = segs.slice(-5);
+        const more = segs.length - shown.length;
+        segList = `<div class="live-segs">`
+          + (more > 0 ? `<span class="live-segs-more">另有 ${more} 个较早文件…</span>` : "")
+          + shown.map((g) => `<span title="${escapeAttr(g.path || g.name)}">${escapeHtml(g.name)} · ${fmtBytes(g.size || 0)}</span>`).join("")
+          + `</div>`;
+      }
+      return `<div class="live-session">
+        <div class="live-session-head">
+          <span class="live-st ${stCls}"><i class="dot"></i>${stTxt}</span>
+          <span class="live-uname">${escapeHtml(s.uname || ("UID:" + s.mid))}</span>
+          ${s.uname ? `<span class="live-uid">UID ${escapeHtml(String(s.mid))}</span>` : ""}
+          <span class="live-meta">${sizeTxt}${s.retry ? ` · 重连 ${s.retry} 次` : ""}</span>
+          <span class="live-actions">${stopBtn}</span>
+        </div>
+        <div class="live-title-line" title="${escapeAttr(s.title || "")}">${escapeHtml(s.title || "（无标题）")}</div>
+        <div class="live-sub">${started}${durTxt}${segs.length ? ` · ${segs.length} 个文件` : ""}</div>
+        ${segList}
+        ${errLine}
+      </div>`;
+    }).join("");
+  }
+  if (cfgEl && d.config) {
+    // 只显示「开 / 关」：画质、分段等值就在下方表单里，再复述一遍是重复信息。
+    const on = !!d.config.live_record_enabled;
+    cfgEl.textContent = on ? "已开启" : "已关闭";
+    cfgEl.classList.toggle("on", on);
+  }
+}
+
+// 秒 → 「1 小时 23 分」/「23 分 45 秒」/「45 秒」
+function fmtDuration(sec) {
+  sec = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  // 录制时长按分钟显示（秒级抖动没必要）。
+  // 两个边界必须处理：
+  //   不足 1 分钟 → 显示「<1 分钟」，而不是「0 分钟」
+  //   超过 1 小时 → 仍用「X 小时 Y 分」，否则 2 小时会变成「120 分钟」
+  if (h > 0) return `${h} 小时 ${m} 分`;
+  if (m > 0) return `${m} 分钟`;
+  return "<1 分钟";
+}
+
+// 顶部状态栏：与「网盘同步」的 syncStatusBox 同一套 sync-pill 样式。
+// 只放「需要一眼看到」的汇总信息，详细字段在下方卡片里。
+function renderLiveStatusBox(d) {
+  const box = document.getElementById("liveStatusBox");
+  if (!box) return;
+  const cfg = d.config || {};
+  const sessions = d.sessions || [];
+  const running = sessions.filter((x) => x.status === "recording" || x.status === "reconnecting").length;
+  const totalSize = sessions.reduce((a, x) => a + (x.total_size || 0), 0);
+  const pill = (text, cls) => `<span class="sync-pill${cls ? " " + cls : ""}"><i class="dot"></i>${escapeHtml(text)}</span>`;
+  box.innerHTML = [
+    pill(cfg.live_record_enabled ? "自动录播已开启" : "自动录播已关闭", cfg.live_record_enabled ? "ok" : ""),
+    running ? pill(`录制中 ${running}`, "ok") : pill("空闲"),
+    sessions.length ? pill(`共 ${sessions.length} 个会话 · ${fmtBytes(totalSize)}`) : "",
+  ].filter(Boolean).join("");
+}
+
+// 清空日志显示（只清 DOM，不影响服务端缓冲区）
+function clearLiveLog() {
+  const el = document.getElementById("liveLog");
+  if (el) el.innerHTML = "";
+}
+
+function fmtBytes(n) {
+  n = Number(n) || 0;
+  if (n >= 1024 * 1024 * 1024) return (n / 1024 / 1024 / 1024).toFixed(2) + " GB";
+  if (n >= 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + " MB";
+  if (n >= 1024) return (n / 1024).toFixed(0) + " KB";
+  return n + " B";
+}
+
+function openLiveModal() {
+  const el = document.getElementById("liveModal");
+  if (el) el.classList.add("show");
+  loadLiveConfigForm();
+  renderLivePanel();
+  liveLogLastId = 0;
+  const logEl = document.getElementById("liveLog");
+  if (logEl) logEl.innerHTML = "";
+  kickLivePoll();
+}
+
+function closeLiveModal() {
+  const el = document.getElementById("liveModal");
+  if (el) el.classList.remove("show");
+}
+
+function loadLiveConfigForm() {
+  const d = liveStatusInfo;
+  if (!d || !d.config) return;
+  const c = d.config;
+  const g = (id) => document.getElementById(id);
+  if (g("liveEnabled")) g("liveEnabled").checked = !!c.live_record_enabled;
+  if (g("liveQn")) g("liveQn").value = String(c.live_qn || 10000);
+  if (g("liveSegment")) g("liveSegment").value = String(c.live_segment_minutes ?? 30);
+  if (g("liveDelay")) g("liveDelay").value = String(c.live_reconnect_delay ?? 30);
+  if (g("liveMaxRetry")) g("liveMaxRetry").value = String(c.live_max_retry ?? 10);
+  if (g("liveRecordDir")) g("liveRecordDir").value = c.live_record_dir || "";
+  renderLiveDirHint(c);
+}
+
+// 在输入框下方显示「实际会存到哪」。
+// 留空时后端默认是 <下载目录>/live，这个默认值用户看不到，容易以为文件丢了，
+// 所以这里把最终路径回显出来。
+function renderLiveDirHint(cfg) {
+  const el = document.getElementById("liveRecordDirHint");
+  if (!el) return;
+  const custom = (cfg && cfg.live_record_dir) || "";
+  if (custom) {
+    el.textContent = `实际保存到：${custom}/UP昵称/`;
+  } else {
+    el.textContent = "留空时保存到：下载目录/live/UP昵称/（可在下载设置里查看下载目录）";
+  }
+}
+
+async function saveLiveConfig() {
+  const g = (id) => document.getElementById(id);
+  const payload = {
+    live_record_enabled: !!(g("liveEnabled") && g("liveEnabled").checked),
+    live_qn: parseInt((g("liveQn") || {}).value, 10) || 10000,
+    live_segment_minutes: Math.max(0, Math.min(360, parseInt((g("liveSegment") || {}).value, 10) || 0)),
+    live_reconnect_delay: Math.max(5, Math.min(600, parseInt((g("liveDelay") || {}).value, 10) || 30)),
+    live_max_retry: Math.max(0, Math.min(100, parseInt((g("liveMaxRetry") || {}).value, 10) || 10)),
+    live_record_dir: ((g("liveRecordDir") || {}).value || "").trim(),
+  };
+  try {
+    const r = await fetch("/api/live/config", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const d = await r.json();
+    if (!d.ok) { showToast(d.error || "保存失败"); return; }
+    showToast("直播设置已保存");
+    if (d.config) renderLiveDirHint(d.config);
+    kickLivePoll();
+  } catch (e) { showToast("保存失败: " + e.message); }
 }
 
 // ==================== Cookie 管理 ====================
@@ -2929,13 +3967,26 @@ async function refillAutoFaces() {
   if (changed) { renderAutoList(); persistAutoUids(); }
 }
 
+// 自动下载顶部状态胶囊：与网盘同步/直播录制同一套 sync-pill 规格。
+function renderAutoStatusBox(upCount, newTotal) {
+  const box = document.getElementById("autoStatusBox");
+  if (!box) return;
+  const cfg = (typeof dlPrefs === "object" && dlPrefs) ? dlPrefs : null;
+  const pill = (text, cls) => `<span class="sync-pill${cls ? " " + cls : ""}"><i class="dot"></i>${escapeHtml(text)}</span>`;
+  const autoOn = !!document.getElementById("autoScheduleToggle")?.checked;
+  box.innerHTML = [
+    pill(`监控 ${upCount} 个`),
+    autoOn ? pill("定时检查已开启", "ok") : pill("定时检查已关闭"),
+    newTotal > 0 ? pill(`${newTotal} 个待下载`, "ok") : pill("暂无新内容"),
+  ].join("");
+}
+
 function renderAutoList() {
   const el = document.getElementById("autoUpList");
-  const bar = document.getElementById("autoStatusBar");
   if (!el) return;
   if (!autoUpList.length) {
-    el.innerHTML = `<div style="color:#7d8590;font-size:13px;text-align:center;padding:12px;">暂无监控 UP 主，请在上方输入 UID 添加</div>`;
-    if (bar) bar.textContent = "";
+    el.innerHTML = `<div class="live-empty">暂无监控 UP 主。在上方输入 UID 或主页链接添加。</div>`;
+    renderAutoStatusBox(0, 0);
     return;
   }
   let newTotal = 0;
@@ -2952,15 +4003,31 @@ function renderAutoList() {
     const avatar = u.face
       ? `<img class="au-avatar" src="${escapeAttr(u.face)}" onerror="var p=this.nextElementSibling;if(p){this.style.display='none';p.style.display='flex';}else{this.style.visibility='hidden';}"><span class="au-avatar" style="display:none;align-items:center;justify-content:center;background:#fb7299;color:#fff;font-size:11px;">${init}</span>`
       : `<span class="au-avatar" style="display:flex;align-items:center;justify-content:center;background:#fb7299;color:#fff;font-size:11px;">${init}</span>`;
+    // 「录直播」开关：仅当该 UP 在这轮直播状态里有会话或用户勾选时点亮。
+    // 用独立按钮而不是整行点击 —— 整行点击已用于开关「监控」，
+    // 两者语义完全不同，混在一起会误触。
+    const recording = liveSessionByMid[uid];
+    const liveOn = !!(u.live_record);
+    const liveBtn = liveOn
+      ? `<button class="au-live on" onclick="event.stopPropagation(); toggleLiveRecord('${escapeAttr(uid)}')"
+                 title="${recording ? "正在录制，点击停止" : "已开启自动录播，点击关闭"}">
+           <svg class="i"><use href="#ic-live"/></svg>${recording ? "录制中" : "录播"}
+         </button>`
+      : `<button class="au-live" onclick="event.stopPropagation(); toggleLiveRecord('${escapeAttr(uid)}')"
+                 title="开启后该 UP 开播会自动录制">
+           <svg class="i"><use href="#ic-live"/></svg>录播
+         </button>`;
     return `<div class="auto-up-item${enabled ? " checked" : ""}" onclick="toggleAutoUp('${escapeAttr(uid)}')" title="${escapeAttr('UID:' + uid)}">
       ${checkIcon}
       ${avatar}
-      <span>${escapeHtml(u.name || "UID:" + u.uid)}</span>
+      <span class="au-name">${escapeHtml(u.name || "UID:" + u.uid)}</span>
       ${badge}
+      ${liveBtn}
       <button class="au-remove" onclick="event.stopPropagation(); removeAutoUp('${escapeAttr(uid)}')" title="移出列表">&times;</button>
     </div>`;
   }).join("");
-  if (bar) bar.textContent = newTotal ? `共 ${newTotal} 个未下载` : "";
+  // 汇总信息统一放到顶部 sync-status 胶囊区（与网盘同步/直播录制同一个展示位置）
+  renderAutoStatusBox(autoUpList.length, newTotal);
 }
 async function persistAutoUids() {
   try {
@@ -2987,6 +4054,8 @@ async function toggleAutoSchedule() {
   const sel = document.getElementById("autoIntervalSel");
   const enabled = toggle ? toggle.checked : false;
   if (sel) sel.disabled = !enabled;
+  // 顶部胶囊要立刻反映"已开启/已关闭"，否则要点开弹窗才更新
+  renderAutoStatusBox(autoUpList.length, 0);
   try {
     await fetch("/api/config", {
       method: "POST",
@@ -3038,11 +4107,28 @@ async function toggleAutoUp(uid) {
 }
 async function removeAutoUp(uid) {
   const idx = autoUpList.findIndex(u => String(u.uid) === String(uid));
-  if (idx >= 0) {
-    autoUpList.splice(idx, 1);
-    await persistAutoUids();
-    renderAutoList();
-  }
+  if (idx < 0) return;
+  const u = autoUpList[idx] || {};
+  const label = u.name || ("UID:" + uid);
+  // 二次确认（用站内弹窗，不走浏览器原生 confirm）：移出监控列表会同时丢掉
+  // 这条的两项设置 ——「enabled」（是否参与自动下载）与「live_record」
+  // （是否开播自动录），且没有撤销入口。逐条列出会失去什么，避免误以为
+  // 只是从列表里"隐藏"一行。
+  const lines = [];
+  if (u.enabled !== false) lines.push("不再自动检查 / 下载他的新投稿与动态");
+  if (u.live_record) lines.push("不再自动录制他的直播");
+  const ok = await askConfirm({
+    title: "移出监控列表",
+    message: `确定把 ${label} 移出监控列表吗？`,
+    lines,
+    foot: "已下载的文件不受影响。",
+    okText: "移出",
+    danger: true,
+  });
+  if (!ok) return;
+  autoUpList.splice(idx, 1);
+  await persistAutoUids();
+  renderAutoList();
 }
 async function enableAllAutoUp() {
   const allEnabled = autoUpList.every(u => u.enabled !== false);
@@ -3122,19 +4208,25 @@ async function saveCookie() {
   if (remember) {
     if (cookie) {
       // 保存到localStorage（前端持久化）
-      localStorage.setItem("bilibili_sessdata", cookie);
+      _lsSet("bilibili_sessdata", cookie);
       payload.sessdata = cookie;
     }
     // 勾选但不填 cookie：不动 SESSDATA
   } else {
     // 不记住会同时清掉服务端 SESSDATA（自动下载随之失效），需二次确认
     const hadServer = typeof serverHasCookie !== "undefined" && serverHasCookie;
-    const hadLocal = !!localStorage.getItem("bilibili_sessdata");
-    if ((hadServer || hadLocal) && !confirm("取消勾选『记住 SESSDATA』会同时清除服务端保存的 B站 Cookie，自动下载将无法使用。确定继续吗？")) {
-      closeAccountModal();
-      return;
+    const hadLocal = !!_lsGet("bilibili_sessdata");
+    if (hadServer || hadLocal) {
+      const okClearCk = await askConfirm({
+        title: "清除 SESSDATA",
+        message: "取消勾选「记住 SESSDATA」会同时清除服务端保存的 B站 Cookie。",
+        lines: ["自动下载将无法使用", "需要重新设置 Cookie 或扫码登录"],
+        okText: "继续清除",
+        danger: true,
+      });
+      if (!okClearCk) { closeAccountModal(); return; }
     }
-    localStorage.removeItem("bilibili_sessdata");
+    _lsDel("bilibili_sessdata");
     payload.sessdata = "";
   }
   // 同步「服务端是否已保存」标记（前端不再持有明文）
@@ -3368,7 +4460,7 @@ async function pollQr() {
       stopQrPolling();
       cookie = "";
       serverHasCookie = d.has_sessdata !== false;
-      localStorage.removeItem("bilibili_sessdata");
+      _lsDel("bilibili_sessdata");
       // 先提示用户“登录成功”，延迟再关弹窗，避免成功提示一闪而过
       statusEl.textContent = "登录成功，正在刷新…";
       setTimeout(async () => {
@@ -3390,7 +4482,11 @@ async function pollQr() {
 // ==================== 图片预览 ====================
 
 function previewImage(url) {
-  document.getElementById("imgPreviewImg").src = url;
+  // 预览用的是原图 URL（不经 thumbUrl 的缩放后缀），所以协议升级要单独做一次：
+  // 调用方传的是后端原样透传的 cover/images，B站 常给 http://，HTTPS 页面下
+  // 会被 Mixed Content 拦成空白大图。
+  const safe = normalizeImageUrl(url);
+  document.getElementById("imgPreviewImg").src = safe || "";
   document.getElementById("imgPreview").classList.add("show");
 }
 
@@ -3402,9 +4498,13 @@ function renderTextWithEmoji(text, emojiMap) {
   if (!emojiMap || typeof emojiMap !== "object") return html;
   for (const [name, url] of Object.entries(emojiMap)) {
     if (!name || !url) continue;
+    // 表情 icon_url 由后端原样透传，B站 可能给 http:// —— HTTPS 页面下会被
+    // Mixed Content 拦成破图，这里与封面统一升到 https。
+    const safeUrl = normalizeImageUrl(url);
+    if (!safeUrl) continue;
     // 文字已被 escapeHtml，占位符里的特殊字符（如 &）也要转义后再匹配
     const escapedName = escapeHtml(name);
-    const imgTag = `<img class="dy-emoji" src="${escapeAttr(url)}" alt="${escapeAttr(name)}" title="${escapeAttr(name)}" loading="lazy">`;
+    const imgTag = `<img class="dy-emoji" src="${escapeAttr(safeUrl)}" alt="${escapeAttr(name)}" title="${escapeAttr(name)}" loading="lazy">`;
     html = html.split(escapedName).join(imgTag);
   }
   return html;
@@ -3594,6 +4694,8 @@ function renderWatchLater() {
   const grid = `<div class="self-grid">${pageItems.map(selfVideoCard).join("")}</div>`;
   const pagination = renderPagination(wlPage, totalPages, "loadWatchLaterPage");
   if (box) box.innerHTML = grid + pagination;
+  // 分P按钮默认隐藏，这里异步探测本页哪些视频是多P再显示
+  queueMicrotask(revealMultiP);
 }
 
 function loadWatchLaterPage(page) {
@@ -3654,6 +4756,7 @@ function renderFavorites() {
   const grid = `<div class="self-grid">${pageItems.map(v => selfVideoCard(v, f ? f.title : "")).join("")}</div>`;
   const pagination = renderPagination(favPage, totalPages, "loadFavoritesPage");
   if (box) box.innerHTML = grid + pagination;
+  queueMicrotask(revealMultiP);
 }
 
 // 渲染收藏夹子 TAB 栏（仅各收藏夹分类，不含「全部」汇总），点击切换对应收藏夹
@@ -3695,8 +4798,10 @@ function selfVideoCard(v, favName = "") {
   const direct = v.bvid
     ? `<a class="btn-direct" href="https://www.bilibili.com/video/${encodeURIComponent(v.bvid)}" target="_blank" rel="noopener">直达</a>`
     : "";
-  const favUp = v.owner_mid
-    ? `<button class="btn-favup" onclick='addUp(${jsAttr(String(v.owner_mid))}, ${jsAttr(v.owner_name || "")}, "")'>收藏UP主</button>`
+  // 分P按钮：与视频卡/动态卡同一套机制 —— 先隐藏，等 revealMultiP() 探测到
+  // 「这条视频确实是多P」后才显示。单P视频不该出现这个按钮。
+  const pagesBtn = v.bvid
+    ? `<button class="btn-pages" style="display:none" data-bvid="${escapeAttr(v.bvid)}" data-kind="v" data-key="${escapeAttr(v.bvid)}" onclick='openPagesModal("v",${jsAttr(v.bvid)},${jsAttr(v.bvid)})'>分P</button>`
     : "";
   const isDl = v.bvid && (v.downloaded || isDownloadedCheck("0", v.bvid));
   const dl = v.bvid
@@ -3707,7 +4812,7 @@ function selfVideoCard(v, favName = "") {
     <div class="sc-body">
       <div class="sc-title">${escapeHtml(v.title)}</div>
       ${owner}
-      <div class="dy-actions">${favUp}${direct}${dl}</div>
+      <div class="dy-actions">${pagesBtn}${direct}${dl}</div>
     </div>
   </div>`;
 }
@@ -3837,15 +4942,33 @@ async function submitPwd() {
 // Esc 关闭可关闭的弹窗（登录门不可用 Esc 绕过）
 document.addEventListener("keydown", function (e) {
   if (e.key !== "Escape" && e.key !== "Esc") return;
+  // 焦点在「下载记录」搜索框且有内容时，Esc 先清空关键词而不是直接关面板，
+  // 避免用户想清空搜索却误关整个面板；再按一次才关闭。
+  const ae = document.activeElement;
+  if (ae && ae.id === "historySearchInput" && ae.value) {
+    e.preventDefault();
+    clearHistorySearch();
+    return;
+  }
   const closers = [
     ["accountModal", closeAccountModal], ["dlModal", closeDlModal],
     ["syncModal", closeSyncModal], ["autoModal", closeAutoModal],
     ["qrModal", closeQrModal], ["pagesModal", closePagesModal],
+    ["dlAllModal", closeDlAllModal], ["liveModal", closeLiveModal],
+    ["confirmModal", () => resolveConfirm(false)],
     ["historyView", closeHistoryView]
   ];
+  // 判断弹层是否打开：多数弹层用 .show 类，但 #historyView 是用内联
+  // style.display 控制的（.hidden 只是初始态），只认 .show 会导致 Esc 对它失效。
+  const isOpen = (el) => {
+    if (!el) return false;
+    if (el.classList.contains("show")) return true;
+    // display 为空串（没设过内联样式）也算关闭
+    const d = el.style.display;
+    return !!d && d !== "none";
+  };
   for (const [id, fn] of closers) {
-    const el = document.getElementById(id);
-    if (el && el.classList.contains("show")) { fn(); break; }
+    if (isOpen(document.getElementById(id))) { fn(); break; }
   }
 });
 

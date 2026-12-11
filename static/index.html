@@ -185,11 +185,40 @@
     }
     .search-bar button:hover { background: #e85d8a; }
     .search-bar button:disabled { opacity: 0.5; cursor: not-allowed; }
-    .search-hint {
-      margin-top: 8px;
-      font-size: 13px;
-      color: #7d8590;
+
+    /* ===== 按昵称搜索的候选 UP 主列表 ===== */
+    .uc-head {
+      max-width: 900px; margin: 4px auto 10px; padding: 0 16px;
+      font-size: 13px; color: #7d8590;
     }
+    .uc-list { max-width: 900px; margin: 0 auto; padding: 0 16px; display: flex; flex-direction: column; gap: 8px; }
+    .uc-item {
+      display: flex; align-items: center; gap: 12px; min-width: 0;
+      padding: 10px 12px; background: #161b22; border: 1px solid #30363d;
+      border-radius: 10px; cursor: pointer; transition: 0.2s; box-sizing: border-box;
+    }
+    .uc-item:hover { border-color: #fb7299; background: #1c2128; }
+    .uc-avatar {
+      width: 40px; height: 40px; border-radius: 50%; flex: 0 0 auto;
+      object-fit: cover; border: 1px solid #30363d;
+    }
+    .uc-avatar-fb {
+      display: flex; align-items: center; justify-content: center;
+      background: #fb7299; color: #fff; font-size: 16px; font-weight: 600;
+    }
+    .uc-body { min-width: 0; flex: 1 1 auto; }
+    .uc-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+    .uc-name {
+      font-size: 14px; color: #e6edf3; font-weight: 500;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+    }
+    .uc-meta { font-size: 12px; color: #7d8590; flex: 0 0 auto; }
+    .uc-uid { font-size: 12px; color: #6e7681; margin-top: 2px; }
+    .uc-sign {
+      font-size: 12px; color: #8b949e; margin-top: 3px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .uc-item .btn-favup { flex: 0 0 auto; }
 
     /* ===== 常用UP主 ===== */
     .fav-up-section {
@@ -241,20 +270,27 @@
     .fav-up-item {
       display: flex;
       align-items: center;
-      gap: 7px;
-      padding: 5px 10px 5px 6px;
+      gap: 8px;
+      /* 整体高度 36px：头像 28 + 上下 padding 4×2，与 .fav-up-add（32px）接近，
+         一行混排时不至于一高一矮。右侧留 4px 让移除按钮热区更宽。 */
+      padding: 3px 4px 3px 4px;
       background: #161b22;
       border: 1px solid #30363d;
       border-radius: 999px;
       cursor: pointer;
       transition: 0.2s;
-      max-width: 200px;
+      max-width: 220px;
+      box-sizing: border-box;
+      /* 允许在 flex 列表中收缩；min-width:0 让内部名称真正能出现省略号，
+         否则长名字会把胶囊顶到 max-width 之外（与网格卡片同一个坑）。 */
+      min-width: 0;
+      flex: 0 1 auto;
     }
     .fav-up-item:hover { border-color: #fb7299; background: #1c2128; }
     .fav-up-item.checked { border-color: #fb7299; background: #fb729915; }
     .fav-up-avatar {
-      width: 26px;
-      height: 26px;
+      width: 28px;
+      height: 28px;
       border-radius: 50%;
       border: 1px solid #30363d;
       flex-shrink: 0;
@@ -266,24 +302,39 @@
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+      /* 名称是唯一可压缩项：给足最小宽度，避免被右侧移除按钮挤到只剩一两个字符。 */
+      min-width: 0;
+      flex: 1 1 auto;
     }
     .fav-up-del {
-      margin-left: 2px;
+      /* 触控热区：图标本身 11px 太小按不准，用 24×24 的内边距区撑开，
+         视觉上仍是小叉号（图标不变），但可点范围达到 24px。
+         负 margin 抵消多出来的空间，胶囊外观尺寸不变。 */
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      margin: 0 -2px 0 0;
+      padding: 0;
       color: #7d8590;
       font-size: 16px;
       line-height: 1;
-      padding: 0 2px;
+      border-radius: 50%;
       flex-shrink: 0;
+      box-sizing: border-box;
+      transition: 0.15s;
     }
-    .fav-up-del:hover { color: #f85149; }
+    .fav-up-del:hover { color: #f85149; background: #f8514920; }
     .fav-up-del .i { width: 11px; height: 11px; }
     .fav-up-badge.new {
-      font-size: 11px;
-      padding: 1px 7px;
-      border-radius: 10px;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: 11px; font-weight: 600; line-height: 1.4;
+      padding: 2px 8px;
+      box-sizing: border-box;
+      border-radius: 999px;
       background: #fb7299;
       color: #fff;
-      font-weight: bold;
       margin-left: 4px;
     }
 
@@ -293,6 +344,48 @@
       margin: 0 auto 16px;
       padding: 0 16px;
     }
+    /* ===== 直播状态卡（用户卡下方，仅在 UP 正在直播时显示）===== */
+    .live-card {
+      display: flex; align-items: center; gap: 12px; min-width: 0;
+      margin-top: 10px; padding: 10px 12px;
+      background: #161b22; border: 1px solid #fb729955; border-left: 3px solid #fb7299;
+      border-radius: 10px; cursor: pointer; transition: 0.2s; box-sizing: border-box;
+    }
+    .live-card:hover { background: #1c2128; border-color: #fb7299; }
+    /* 显式隐藏：只靠源码顺序让 .hidden 覆盖 .live-card 太脆弱，
+       加了这条后同优先级但有明确的组合条件，任何情况下都能隐藏。 */
+    .live-card.hidden { display: none; }
+    .live-cover-wrap {
+      position: relative; flex: 0 0 auto; width: 132px; aspect-ratio: 16 / 9;
+      border-radius: 8px; overflow: hidden; background: #21262d;
+    }
+    .live-cover { width: 100%; height: 100%; object-fit: cover; display: block; }
+    /* 直播中角标：位于标题上方（不再是封面上的绝对定位角标）。
+       改为行内元素，靠 .live-body 的 gap 与下方标题保持间距。 */
+    .live-badge {
+      display: inline-flex; align-items: center; gap: 4px;
+      align-self: flex-start;
+      padding: 2px 8px; border-radius: 999px;
+      background: #fb7299; color: #fff;
+      font-size: 11px; font-weight: 600; line-height: 1.4;
+      box-sizing: border-box;
+      white-space: nowrap;
+    }
+    .live-dot {
+      width: 6px; height: 6px; border-radius: 50%; background: #fff;
+      animation: livePulse 1.2s infinite;
+    }
+    @keyframes livePulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .live-body {
+      min-width: 0; flex: 1 1 auto;
+      display: flex; flex-direction: column; align-items: stretch;
+      gap: 4px;
+    }
+    .live-title {
+      font-size: 14px; color: #e6edf3; font-weight: 500; line-height: 1.4;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+    }
+    .live-hint { font-size: 12px; color: #7d8590; margin-top: 4px; }
     .user-info {
       display: flex;
       align-items: center;
@@ -347,21 +440,27 @@
     .user-info .uid-badge,
     .user-info .monitor-btn { flex: 0 0 auto; }
     .user-info .uid-badge {
+      display: inline-flex; align-items: center;
       font-size: 12px;
       font-weight: 500;
+      line-height: 1.4;
       color: #7d8590;
       background: #2a2f3a;
-      padding: 1px 8px;
-      border-radius: 8px;
+      padding: 2px 8px;
+      border-radius: 999px;   /* 胶囊：与其它徽章统一形状 */
+      box-sizing: border-box;
       white-space: nowrap;
     }
     .user-info .level-badge {
+      display: inline-flex; align-items: center; justify-content: center;
       font-size: 11px;
       font-weight: 600;
+      line-height: 1.4;
       color: #fff;
       background: linear-gradient(135deg, #fb7299, #ff9bbd);
-      padding: 1px 7px;
-      border-radius: 8px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      box-sizing: border-box;
       white-space: nowrap;
     }
     .user-info .monitor-btn {
@@ -457,7 +556,7 @@
       font-size: 12px;
       background: #21262d;
       padding: 2px 6px;
-      border-radius: 10px;
+      border-radius: 999px;
       margin-left: 4px;
     }
     /* 动态类型筛选胶囊（与「全部动态」Tab 平级，按类型分类） */
@@ -529,35 +628,81 @@
       flex: 0 0 auto;
       white-space: nowrap;
       order: 0;
+      /* 行内三个控件高度不一致会导致视觉错位：
+           「全选」label 被 label:has(>input[type=checkbox]) 强制 min-height:32px，
+           两个按钮只有 ~27.6px（13px 字 + 6px×2 padding）。
+         统一成 32px 后三者基线一致，复选框与按钮中心对齐。 */
+      --tab-action-h: 32px;
+    }
+    .tab-actions .btn-batch,
+    .tab-actions .btn-batch-all {
+      height: var(--tab-action-h);
+      padding: 0 16px;              /* 高度由 height 决定，纵向 padding 归零防溢出 */
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      box-sizing: border-box;
+    }
+    /* 「全选」label：与按钮同高，并显式清掉 :has() 之外可能残留的间距。
+       原先这些属性写在 HTML 的行内 style 里（gap/font-size/color/cursor/
+       white-space/align-items），行内样式的优先级高于类选择器，导致后续
+       想统一高度时无法覆盖；现全部移入 CSS 便于集中维护。 */
+    #selectAllArea {
+      height: var(--tab-action-h);
+      min-height: var(--tab-action-h);
+      margin: 0;
+      padding: 0 2px;
+      box-sizing: border-box;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      color: #7d8590;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    /* 复选框：行内原写死 15px，与全局 18px 冲突且未清 padding/margin。
+       这里统一 18px 并归零内边距，避免被任何 .modal input 之类的规则撑歪。 */
+    #selectAllCheckbox {
+      width: 18px;
+      height: 18px;
+      margin: 0;
+      padding: 0;
+      flex: 0 0 auto;
+      accent-color: #fb7299;
+      cursor: pointer;
     }
 
-    /* 已下载记录面板 */
+    /* 已下载记录面板
+       视觉规格向 .modal-overlay / .modal 看齐：同样的遮罩色、面板底色、边框、
+       圆角与最大高度，避免同一个应用里出现两套弹层外观。 */
     .history-view {
       position: fixed;
       inset: 0;
       z-index: 320;
-      background: rgba(13,17,23,0.7);
+      background: rgba(0,0,0,0.6);
       display: flex;
       align-items: center;
       justify-content: center;
     }
     .history-panel {
-      width: min(560px, 92vw);
-      max-height: 80vh;
+      width: min(560px, 90vw);
+      max-height: 92vh;
       display: flex;
       flex-direction: column;
       background: #161b22;
       border: 1px solid #30363d;
       border-radius: 12px;
-      box-shadow: 0 12px 40px rgba(0,0,0,0.5);
       overflow: hidden;
     }
+    /* 四层结构：header / toolbar / body / footer。
+       header 不再自带分隔线 —— 由 toolbar 的 border-bottom 承担，
+       避免出现「标题下有两条线」的层级错觉。 */
     .history-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 14px 18px;
-      border-bottom: 1px solid #30363d;
+      flex-shrink: 0;
+      padding: 16px 20px 10px;
     }
     .history-title { font-size: 16px; font-weight: 600; color: #e6edf3; }
     .history-close {
@@ -567,49 +712,172 @@
       min-width: 32px; min-height: 32px;
       display: inline-flex; align-items: center; justify-content: center;
     }
-    .history-close:hover { color: #f85149; }
+    .history-close:hover { color: #f85149; background: rgba(248,81,73,0.12); border-radius: 6px; }
     .history-close .i { width: 16px; height: 16px; }
-    .history-body { flex: 1; overflow-y: auto; padding: 8px 10px; }
+    /* 水平内边距 12 + 条目自身 8 = 20，与 header/toolbar/footer 的 20px 对齐，
+       标题、条目、页脚文字落在同一条竖线上。 */
+    .history-body { flex: 1; overflow-y: auto; padding: 6px 12px 8px; }
+    /* 条目之间用细分隔线替代"只在 hover 时才看得见"的块，长列表更易扫描 */
     .history-item {
-      display: flex; align-items: flex-start; gap: 10px;
-      padding: 10px; border-radius: 8px; transition: 0.15s;
+      display: flex; align-items: stretch; gap: 12px;
+      padding: 11px 8px; border-radius: 8px;
+      border-bottom: 1px solid #1c2128;
+      transition: background 0.15s;
     }
-    .history-item:hover { background: #1c2230; }
+    .history-item:last-child { border-bottom: none; }
+    .history-item:hover { background: #1a1f27; }
+    /* hover 时标题提亮，强化"整行可点"的暗示 */
+    .history-item:hover .history-name { color: #e6edf3; }
+    /* 徽章列：只放类型徽章。UP 名移入信息区的元信息行，
+       不再挤在这条 108px 窄列里被截断。 */
+    .history-badge-col {
+      flex: 0 0 auto;
+      display: flex; align-items: flex-start;
+      padding-top: 1px;
+    }
+    /* 类型徽章：宽度随内容，避免 视频/分P/动态 三列错位 */
     .history-type {
-      flex: 0 0 auto; font-size: 11px; font-weight: 600; padding: 2px 8px;
-      border-radius: 999px; margin-top: 2px; white-space: nowrap;
+      display: inline-flex; align-items: center; justify-content: center;
+      flex: 0 0 auto; font-size: 11px; font-weight: 600; line-height: 1.4;
+      padding: 2px 8px; border-radius: 999px; margin-top: 1px;
+      /* 与 .dy-type 一致：宽度随内容，不用固定 width ——
+         固定 40px 只够装 2 字（视频/动态），将来加「专栏」这类 4 字会截断。 */
+      white-space: nowrap; text-align: center; box-sizing: border-box;
     }
     .history-type.video { color: #fb7299; background: rgba(251,114,153,0.15); }
     .history-type.dynamic { color: #58a6ff; background: rgba(88,166,255,0.15); }
-    .history-info { flex: 1; min-width: 0; }
+    /* 信息区：第一行 标题+时间，第二行 UP主·ID */
+    .history-info {
+      flex: 1; min-width: 0;
+      display: flex; flex-direction: column; align-items: stretch;
+      gap: 4px;
+    }
+    /* 标题行：标题占满，时间贴右，顶部对齐（标题两行时仍与首行齐平） */
+    .history-head {
+      display: flex; align-items: flex-start; gap: 10px; min-width: 0;
+    }
     .history-name {
-      font-size: 13.5px; color: #c9d1d9; line-height: 1.4;
+      font-size: 12.5px; color: #c9d1d9; line-height: 1.45;
       overflow: hidden; text-overflow: ellipsis; display: -webkit-box;
       -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+      transition: color 0.15s;
     }
-    .history-time { font-size: 11px; color: #6e7681; margin-top: 3px; }
+    /* 元信息行：UP 主 · 动态ID / BV号，同一条线上左对齐。
+       间距由「·」分隔符统一控制，不再额外叠加 flex gap。 */
+    .history-meta {
+      display: flex; align-items: center;
+      min-width: 0;
+    }
+    .history-upname {
+      font-size: 11px; color: #8b949e; font-weight: 500;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      flex: 0 1 auto; min-width: 0; max-width: 45%;
+    }
+    /* UP 名与 ID 之间用分隔点，避免两个字段贴在一起看不出边界 */
+    .history-upname + .history-ids::before {
+      content: "·"; margin: 0 7px; color: #484f58;
+    }
+    /* ID：动态ID / BV号 */
+    .history-ids {
+      font-size: 10px; color: #5c6470;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      flex: 0 1 auto; min-width: 0;
+    }
+    /* 时间：标题行右侧，顶部对齐 */
+    .history-time {
+      font-size: 11px; color: #7d8590; white-space: nowrap;
+      flex: 0 0 auto; margin-left: auto;
+      font-variant-numeric: tabular-nums;
+      padding-top: 1px;
+    }
     .history-del {
       flex: 0 0 auto; background: none; border: none; color: #6e7681;
-      cursor: pointer; font-size: 18px; line-height: 1; padding: 0 6px; transition: 0.2s;
-      /* 触控目标 32×32（视觉不变） */
+      cursor: pointer; line-height: 1; padding: 0; transition: color 0.15s, background 0.15s;
+      /* 最右、整行垂直居中 */
+      align-self: center;
       min-width: 32px; min-height: 32px;
       display: flex; align-items: center; justify-content: center;
+      border-radius: 6px;
     }
-    .history-del:hover { color: #f85149; }
-    .history-del .i { width: 12px; height: 12px; }
+    .history-del:hover { color: #f85149; background: rgba(248,81,73,0.12); }
+    .history-del .i { width: 14px; height: 14px; }
+    /* 页脚：一个容器装「统计 + 清空」和「分页」两行。
+       之前这里是 clear-row 和 footer 两个平级兄弟，层级上像两个模块，
+       其实都属于面板底部，合并后与 header / toolbar / body 构成四层结构。 */
     .history-footer {
-      display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-      padding: 12px 18px; border-top: 1px solid #30363d;
+      flex-shrink: 0;
+      display: flex; flex-direction: column; gap: 8px;
+      padding: 10px 20px 12px;
+      border-top: 1px solid #30363d;
     }
-    /* 窄屏下底部这行元素太多：允许换行，并禁止「共 120 条」被挤成竖排 */
-    .history-stat { font-size: 12px; color: #7d8590; white-space: nowrap; flex: 0 0 auto; }
-    .history-footer .page-nav { flex-wrap: wrap; }
-    .history-footer .spacer { flex: 1; }
+    /* 第一行：统计最左、清空按钮最右 */
+    .history-footer-top {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 10px;
+    }
+    .history-stat {
+      font-size: 12px; color: #8b949e; white-space: nowrap;
+      flex: 0 0 auto;
+      font-variant-numeric: tabular-nums;
+    }
+    /* 第二行：分页居中 */
+    .history-footer-pager {
+      display: flex; justify-content: center; min-width: 0;
+    }
+    .history-footer .page-nav {
+      display: flex; flex-wrap: wrap; justify-content: center;
+      align-items: center; gap: 4px;
+      min-width: 0;
+    }
+    /* footer 内直接用全局 .page-btn 的新尺寸（4/9），只需保证不被拉伸 */
+    .history-footer .page-btn { flex: 0 0 auto; }
+    /* 仅看当前 UP主 的筛选块：卡片式，与弹窗里的 .sync-block 同规格 */
     .history-filter {
       display: flex; align-items: center; gap: 8px;
-      padding: 8px 18px; border-bottom: 1px solid #30363d;
-      background: #0f141b;
+      margin-bottom: 10px; padding: 8px 10px;
+      background: #0f141b; border: 1px solid #30363d; border-radius: 8px;
     }
+    /* 工具栏：筛选块 + 搜索行。不再各自占一条带边框的行，
+       而是作为一个整体贴在标题下方（样式向 modal 里的 .sync-block 看齐）。 */
+    .history-toolbar { flex-shrink: 0; padding: 0 20px 12px; }
+    .history-search {
+      display: flex; align-items: center; gap: 8px;
+    }
+    /* 工具栏是紧凑行：这里用按钮族的小号变体，与左侧输入框等高（32px）。
+       配色 / 边框 / 圆角仍是全局那一套，只是尺寸小一档。 */
+    .history-search .btn-secondary {
+      padding: 6px 12px; line-height: 18px; font-size: 13px;
+    }
+    .history-search .btn-text {
+      min-height: 0; padding: 6px 6px; font-size: 13px; line-height: 18px;
+    }
+    /* 输入框带放大镜图标：整块可点，聚焦时整体高亮 */
+    .history-search-box {
+      flex: 1 1 auto; min-width: 0;
+      display: flex; align-items: center; gap: 7px;
+      padding: 0 10px; background: #0d1117;
+      border: 1px solid #30363d; border-radius: 7px;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .history-search-box:focus-within {
+      border-color: #fb7299;
+      box-shadow: 0 0 0 3px rgba(251,114,153,0.12);
+    }
+    .history-search-box .i {
+      width: 14px; height: 14px; flex: 0 0 auto; color: #6e7681;
+      transition: color 0.15s;
+    }
+    .history-search-box:focus-within .i { color: #fb7299; }
+    .history-search-box input {
+      flex: 1 1 auto; min-width: 0;
+      padding: 6px 0; line-height: 18px; background: none; border: none;
+      color: #e6edf3; font-size: 13px; outline: none;
+      margin: 0; -webkit-appearance: none; appearance: none;
+    }
+    /* 去掉 type=search 自带的清除叉，与自绘的「清除」按钮重复 */
+    .history-search-box input::-webkit-search-cancel-button { -webkit-appearance: none; }
+    .history-search-box input::placeholder { color: #6e7681; }
     .history-filter-label {
       display: flex; align-items: center; gap: 6px;
       font-size: 12.5px; color: #c9d1d9; cursor: pointer; user-select: none;
@@ -644,17 +912,20 @@
     }
     .btn-batch-all:hover { background: #fc8bab; }
     .btn-batch-all:disabled { opacity: 0.5; cursor: not-allowed; }
+    /* 危险操作按钮：尺寸/圆角/行高与 .btn-secondary 完全一致，
+       只有配色不同（灰字 + 悬停转红），让它在按钮族里像一个"次级危险按钮"。 */
     .btn-clear-history {
-      padding: 6px 14px;
+      padding: 8px 16px;
+      line-height: 20px;
       background: #21262d;
       border: 1px solid #30363d;
       border-radius: 6px;
-      color: #7d8590;
-      font-size: 13px;
+      color: #8b949e;
+      font-size: 14px;
       cursor: pointer;
-      transition: 0.2s;
+      transition: border-color 0.15s, color 0.15s, background 0.15s;
     }
-    .btn-clear-history:hover { border-color: #f85149; color: #f85149; }
+    .btn-clear-history:hover { border-color: #f85149; color: #f85149; background: rgba(248,81,73,0.10); }
     .selected-count {
       align-self: center;
       font-size: 13px;
@@ -702,36 +973,91 @@
       margin: 12px 0;
     }
     .video-grid > .card { margin-bottom: 0; }
-    .video-card { display: flex; flex-direction: column; position: relative; }
+    /* 关键：网格项必须能收缩，否则卡片会被内容撑宽。
+       `repeat(N, 1fr)` 实际是 `minmax(auto, 1fr)`，而 auto 的最小值取该网格项的
+       min-content —— 卡片里的长标题（B站 常见长英文串/无空格连写）或长文件名，
+       min-content 会远超轨道宽度，把轨道整个撑开，表现为「有的视频卡过宽、
+       同一个网格里卡片宽度不一致」，严重时整页横向溢出。
+       -webkit-line-clamp 只在视觉上截断，**不会**降低 min-content。
+       加 min-width:0 后 1fr 变成真正可收缩，标题按 2 行截断，卡片宽度一致。 */
+    .video-grid > .card,
+    .dyn-grid > .card,
+    .self-grid > .card { min-width: 0; }
+    /* ===== 视频卡：容器层级与动态卡对齐 =====
+       结构：
+         .card.video-card
+           ├─ .check-col       绝对定位复选框（不占布局流）
+           ├─ .vc-cover-wrap   封面容器，负责圆角裁切与叠层定位
+           └─ .info            文字区，flex 列布局，撑满剩余高度
+                ├─ .vtitle
+                ├─ .meta
+                └─ .dy-actions  通过 margin-top:auto 贴底
+
+       三处收敛：
+       1. 封面圆角交给容器 overflow:hidden，img 不再自带圆角 ——
+          这样叠加在封面上的角标/时长会被一起裁进圆角内，不会溢出边角。
+       2. .info 去掉 flex:1（父级 gap 已控制间距），改为 min-height:0 让它能收缩，
+          操作栏用 margin-top:auto 贴底，卡片等高时按钮始终对齐。
+       3. 封面容器 flex-shrink:0，避免窄卡片里图片被压扁。
+    */
+    .video-card {
+      display: flex; flex-direction: column;
+      position: relative; min-width: 0;
+    }
+    .video-card .vc-cover-wrap {
+      position: relative;
+      flex-shrink: 0;
+      overflow: hidden;
+      border-radius: 8px;
+      background: #21262d;
+    }
     .video-card .thumb {
       width: 100%;
       aspect-ratio: 16 / 9;
-      border-radius: 8px;
       object-fit: cover;
-      background: #21262d;
       display: block;
+      /* 圆角由父容器裁切，这里不再重复设置，避免叠层元素被单独裁切 */
     }
-    .video-card .vc-cover-wrap { position: relative; }
-    .video-card .charge-badge { position: absolute; top: 6px; right: 6px; }
-    .video-card .info { flex: 1; display: flex; flex-direction: column; }
+    .video-card .info {
+      flex: 1 1 auto;
+      min-height: 0;            /* flex 子项能在内容超高时收缩，不撑破卡片 */
+      display: flex;
+      flex-direction: column;
+      /* 内部间距统一用 gap 控制：标题区 / 时长行 / 操作栏三段等距，
+         不再依赖各元素自己的 margin（那样容易疏密不均）。 */
+      gap: 6px;
+    }
     .video-card .check-col { position: absolute; top: 8px; left: 8px; z-index: 2; }
-    .video-card .dy-actions { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
+    .video-card .dy-actions {
+      display: flex; align-items: center;
+      gap: 6px; justify-content: flex-end; flex-wrap: wrap;
+      margin-top: auto;         /* 操作栏贴底：同排卡片等高时按钮横向对齐 */
+      padding-top: 2px;
+    }
     .video-card .vtitle {
       font-size: 14px;
       font-weight: 500;
       line-height: 1.4;
-      margin-bottom: 6px;
+      /* margin-bottom 移除：卡片父级有 gap:14px 统一控制间距，
+         再叠一层 6px 会让标题与时长行的距离和别处不一致。 */
       display: -webkit-box;
       -webkit-line-clamp: 2;
       -webkit-box-orient: vertical;
       overflow: hidden;
+      /* min-width:0 + overflow-wrap 双保险：卡片被压缩到很窄时，
+         超长英文串/无空格连写也要能在词内断行，而不是撑宽父级。 */
+      min-width: 0;
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
     .video-card .meta {
       font-size: 12px;
       color: #7d8590;
       display: flex;
-      gap: 12px;
-      margin-bottom: auto;
+      flex-wrap: wrap;
+      gap: 4px 12px;
+      /* 不再用 margin-bottom:auto 撑开 —— 底部对齐统一由 .dy-actions 的
+         margin-top:auto 负责。两处都设 auto 会让中间空白分配不可预测。 */
     }
     .video-card .meta span { display: flex; align-items: center; gap: 3px; }
 
@@ -751,20 +1077,77 @@
       flex-direction: column;
     }
     /* 容器层：控制 flex 伸缩 */
-    .dynamic-card .dy-header-wrap { flex-shrink: 0; }
-    .dynamic-card .dy-title-wrap { flex-shrink: 0; }
-    .dynamic-card .dy-actions-wrap { flex-shrink: 0; margin-top: auto; }
+    /* ===== 动态卡：容器层级 =====
+       结构（每个 wrap 一层，职责单一，与视频卡的 .vc-cover-wrap/.info 思路一致）：
+         .card.dynamic-card
+           ├─ .dy-header-wrap    头部：复选框 + 置顶 + 类型徽章 + 时间
+           ├─ .dy-title-wrap     标题/正文区，固定两行高度（对齐基准）
+           ├─ .dy-cover-wrap     视频封面（自带，见下方）
+           ├─ .dy-images-wrap    图文九宫格外层
+           └─ .dy-actions-wrap   操作栏，贴底
+
+       与视频卡的差异说明：动态卡的内容块数量不定（可能只有标题、只有图、
+       或标题+封面+九宫格都有），所以每个块都必须 flex-shrink:0 固定自身高度，
+       由最外层 .card 的 flex 布局决定剩余空间怎么分配。 */
+    /* 每个 wrap 自己负责「与下一个块的距离」，不依赖内部元素 margin ——
+       这样块间距来源唯一，调整时不用在两层之间来回找。 */
+    .dynamic-card .dy-header-wrap { flex-shrink: 0; margin-bottom: 10px; }
+
+    /* 标题区固定预留两行高度（14px × 1.45 ≈ 20.3px/行 → 40.6px）。
+       否则「标题一行的卡」与「标题两行的卡」封面图起始位置差一整行（约 20px），
+       同一排卡片里的图片高度就对不齐、看起来参差不齐。
+       固定高度后：一行标题的卡在标题下方留白，两行的卡正好占满，两者封面同高。 */
+    .dynamic-card .dy-title-wrap {
+      flex-shrink: 0;
+      min-height: 40.6px;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-start;
+    }
+
+    /* 图文九宫格外层：原来 HTML 里有这个 div 但没写任何样式，
+       属于「有壳无规则」的冗余层级。这里给它明确职责 ——
+       承担上边距，内部 .dy-images 只做网格布局。 */
+    .dynamic-card .dy-images-wrap {
+      flex-shrink: 0;
+      min-width: 0;
+      margin-top: 8px;
+    }
+
+    /* 操作栏外层：只负责贴底（唯一负责者），内部 .dy-actions 管横排与分隔 */
+    .dynamic-card .dy-actions-wrap {
+      flex-shrink: 0;
+      margin-top: auto;        /* 贴底（唯一负责者） */
+      padding-top: 10px;
+      border-top: 1px solid #21262d;   /* 与内容的分隔线 */
+    }
 
     /* 头部：复选框 + 类型徽章 + 日期 */
     .dynamic-card .dy-header {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      margin-bottom: 8px;
+      display: flex; align-items: center;
+      gap: 6px; min-width: 0;
+      /* margin-bottom 移除：间距由外层 .dy-header-wrap 统一控制 */
     }
-    .dynamic-card .dy-type {                    /* 类型徽章 */
-      font-size: 11px; padding: 2px 8px; border-radius: 10px;
-      font-weight: bold; white-space: nowrap; flex-shrink: 0;
+    /* 类型徽章：容器规格与「下载记录」的 .history-type 保持一致
+       （11px / 600 字重 / 全圆角 / 居中 / box-sizing）。
+       唯一差异是宽度用 min-width 而非固定 width：
+       .history-type 只有「视频 / 动态」两种 2 字标签，40px 够用；
+       这里还有「投稿视频 / 动态视频 / 充电专属 / 联合投稿」等 4 字标签
+       （约 44px），固定 40px 会把字裁掉。min-width 保证 2 字标签宽度一致、
+       4 字标签自动撑开，两类都不截断。 */
+    .dynamic-card .dy-type {
+      display: inline-flex; align-items: center; justify-content: center;
+      flex: 0 0 auto;
+      font-size: 11px; font-weight: 600; line-height: 1.4;
+      /* 宽度随内容、左右内边距固定 8px：
+         不用 min-width/width 固定宽度 —— 那会让 2 字标签（图文/文字/转发）
+         被撑开、四周留白多于 4 字标签（投稿视频等），视觉上像字号不一致。
+         现在所有类型的文字与边缘距离相同，只是整体宽度随字数变化。 */
+      padding: 2px 8px;
+      text-align: center; box-sizing: border-box;
+      border-radius: 999px;
+      white-space: nowrap;
     }
     .dynamic-card .dy-time {                    /* 日期 */
       font-size: 10px; color: #7d8590; white-space: nowrap;
@@ -774,26 +1157,53 @@
     /* 标题 / 正文（互斥显示） */
     .dynamic-card .dy-title,
     .dynamic-card .dy-text {
-      min-height: 2.6em;
+      /* 不再强制 min-height：原来给正文留 2.6em（两行）导致只有一行正文
+         的卡片白白空出半块，一排卡片高度参差。改为按内容自适应 +
+         最多两行截断（超出才裁），卡片高度自然收紧、同排更整齐。 */
       display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
       overflow: hidden;
+      /* 网格式子项要能收缩，超长无空格串必须在词内断行，
+         否则会把整列撑宽（表现为「有的卡片过宽」）。 */
+      min-width: 0;
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
     .dynamic-card .dy-title {                   /* 标题文字 */
-      font-size: 15px; font-weight: bold; color: #58a6ff;
-      /* 标题与正文现在可以同时出现，标题不再需要占满两行的高度，
-         否则短标题（如「老爸的看法」）下方会空出一大块 */
-      min-height: 0;
+      font-size: 14px; font-weight: 600; color: #58a6ff; line-height: 1.45;
     }
     /* 标题与正文之间的间距：标题在上、正文紧随 */
     .dynamic-card .dy-title + .dy-text { margin-top: 4px; }
     /* 置顶角标：与类型徽章同排，配色用 B站 的粉色系以区别于类型徽章 */
     .dynamic-card .dy-pinned {
-      font-size: 11px; padding: 2px 8px; border-radius: 10px;
-      font-weight: bold; white-space: nowrap; flex-shrink: 0;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: 11px; font-weight: 600; line-height: 1.4;
+      padding: 2px 8px; border-radius: 999px; box-sizing: border-box;
+      white-space: nowrap; flex-shrink: 0;
       background: #fb729922; color: #fb7299; border: 1px solid #fb729955;
     }
-    .dynamic-card .dy-text {                    /* 正文（仅无标题时） */
-      font-size: 14px; line-height: 1.6; white-space: pre-wrap;
+    .dynamic-card .dy-text {                    /* 正文 */
+      font-size: 13px; line-height: 1.55; color: #9da7b3;
+      white-space: pre-wrap;
+    }
+    /* 无图卡片：正文占用「图片本应所在的区域」（16:9），
+       这样它和有图的卡片高度一致。内容超出时内部滚动。 */
+    .dynamic-card .dy-text-fill {
+      flex-shrink: 0;
+      min-width: 0;
+      margin-top: 8px;
+      aspect-ratio: 16 / 9;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding: 8px 10px;
+      background: #0d1117;
+      border: 1px solid #21262d;
+      border-radius: 8px;
+      box-sizing: border-box;
+    }
+    .dynamic-card .dy-text-fill::-webkit-scrollbar { width: 4px; }
+    .dynamic-card .dy-text-fill::-webkit-scrollbar-track { background: transparent; }
+    .dynamic-card .dy-text-fill::-webkit-scrollbar-thumb {
+      background: #30363d; border-radius: 999px;
     }
 
     /* 封面区 */
@@ -805,8 +1215,12 @@
       width: 100%;
       aspect-ratio: 16 / 9;
       height: auto;
+      /* 圆角与视频卡封面统一为 8px（原来这里是 6px，两种卡片并排时圆角不一）。
+         圆角由容器裁切，img 不自带 radius —— 叠加其上的时长标签会被一起裁进圆角。 */
       overflow: hidden; border-radius: 8px;
       flex-shrink: 0; position: relative;
+      margin-top: 8px;
+      background: #21262d;
     }
     .dynamic-card .dy-cover-wrap .dy-cover {
       width: 100%; height: 100%; object-fit: cover; display: block;
@@ -816,23 +1230,67 @@
     /* 原来 height:100px + overflow-y:auto：一行 80px 图 + 6px 间距 = 86px，
        第二行只剩 14px 露头，等于每张九宫格图都被切掉一半——手机端"图片没显示完全"。
        改成 3 列等比网格，图片本身 aspect-ratio:1，整组图完整可见、不再有内部滚动条。 */
+    /* 九宫格：固定 3 列、最多 2 行（JS 已把图片数量限制到 6 张）。
+       为什么限制数量而不是用 max-height：
+       方图尺寸由列宽决定，桌面 4 列时两行才 124px，手机 2 列时两行要 217px ——
+       写死任何 px 值都会在某个断点裁掉半行。限制数量则任何宽度下都是完整的 2 行。 */
+    /* 九宫格显示区高度与视频封面（16:9）保持一致：
+       用 aspect-ratio: 16/9 约束容器，而不是写死 px ——
+       方图尺寸由列宽决定，桌面 4 列时封面相当于 1.78 行、手机 2 列时 1.74 行，
+       写死任何 px 都会在某个断点失配；比例约束则各断点都对齐。
+       超出可视区的图片在容器内滚动查看，不撑高卡片。
+       （这样同一排里，视频卡的封面和图文卡的图片区高度一致，
+         不会再出现"图文卡把旁边卡片拉长"的问题。） */
     .dynamic-card .dy-images {
-      flex-shrink: 0;
       display: grid;
       grid-template-columns: repeat(3, 1fr);
-      gap: 6px;
+      gap: 5px;
+      min-width: 0;
+      aspect-ratio: 16 / 9;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      align-content: start;
+      background: #0d1117;
+      border-radius: 8px;
     }
+    /* 滚动条收窄，避免占掉图片列宽 */
+    .dynamic-card .dy-images::-webkit-scrollbar { width: 4px; }
+    .dynamic-card .dy-images::-webkit-scrollbar-track { background: transparent; }
+    .dynamic-card .dy-images::-webkit-scrollbar-thumb {
+      background: #30363d; border-radius: 999px;
+    }
+    .dynamic-card .dy-images::-webkit-scrollbar-thumb:hover { background: #484f58; }
     .dynamic-card .dy-images img {
       width: 100%; height: auto;
       aspect-ratio: 1 / 1;
-      object-fit: cover; border-radius: 4px; cursor: pointer;
+      object-fit: cover; border-radius: 5px; cursor: pointer;
       display: block;
+      background: #21262d;
+      transition: opacity 0.15s;
+    }
+    .dynamic-card .dy-images img:hover { opacity: 0.85; }
+
+    /* 卡片选中态：复选框勾上时整卡描边高亮。
+       原来只有那个 16px 小方框能看出选没选，卡片一多很难确认自己勾了哪几张。 */
+    .dynamic-card.selected {
+      border-color: #fb7299;
+      background: #1a1d24;
+      box-shadow: 0 0 0 1px #fb729940 inset;
+    }
+    .video-card.selected {
+      border-color: #fb7299;
+      background: #1a1d24;
+      box-shadow: 0 0 0 1px #fb729940 inset;
     }
 
     /* ⏬ 操作栏 */
     .dynamic-card .dy-actions {
       display: flex; align-items: center;
-      gap: 8px; justify-content: flex-end; overflow: hidden;
+      gap: 6px; justify-content: flex-end; overflow: hidden;
+      /* 卡片被压窄时让按钮换行，而不是被 overflow:hidden 裁掉半个按钮 */
+      flex-wrap: wrap;
+      /* 上与内容的间距、分隔线都交给外层 .dy-actions-wrap ——
+         原来两层都设 margin-top/padding-top，叠加后间距翻倍且难调。 */
     }
 
     .dy-type.video { background: #fb729930; color: #fb7299; border: 1px solid #fb729960; }
@@ -848,14 +1306,15 @@
       margin: 0 1px;
       display: inline-block;
     }
-    /* 视频卡标题截断 */
+    /* 标题区容器：只负责「固定两行高度」，让同排卡片封面与按钮对齐。
+       原来这里同时写了 -webkit-line-clamp: 3 + min-height: 3.9em（三行高），
+       而内层 .vtitle 又是 line-clamp: 2（两行）—— 两层职责重复且行数不一致，
+       结果是容器恒为 3 行高、文字最多 2 行，凭空多出约 20px 空白，
+       1 行标题与 2 行标题的卡片高度差异也被放大。
+       现在截断只由 .vtitle 负责（2 行 + 省略号），本层只锁定高度。 */
     .video-card .dy-content {
-      display: -webkit-box;
-      -webkit-line-clamp: 3;
-      -webkit-box-orient: vertical;
-      overflow: hidden;
-      word-break: break-word;
-      min-height: 3.9em; /* 约 3 行高，保证 1/2 行标题也占满 */
+      min-height: 2.8em;   /* 14px × 1.4 × 2 行 = 39.2px ≈ 2.8em */
+      min-width: 0;
     }
 
     /* 下载按钮 */
@@ -935,17 +1394,26 @@
     .pages-dur { color: #8b949e; font-size: 12px; }
     .pages-loading, .pages-err { color: #8b949e; padding: 10px 4px; }
 
-    /* 充电专属标记 */
+    /* 充电专属角标：视频卡与动态卡的封面右上角共用这一条规则。
+       配色用「实色底 + 深色字 + 阴影」——半透明底在亮色封面上会看不清。
+       定位属性直接写在本体上，两个使用场景（.vc-cover-wrap / .dy-cover-wrap）
+       都是 position:relative，无需再加作用域前缀。 */
     .charge-badge {
-      display: inline-block;
-      font-size: 11px;
-      padding: 2px 8px;
-      border-radius: 10px;
-      background: #e3a00830;
-      color: #e3a008;
-      border: 1px solid #e3a00860;
-      margin-left: 8px;
-      vertical-align: middle;
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #e3b341;
+      color: #1c1f26;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+      white-space: nowrap;
+      pointer-events: none;
     }
     .btn-download.downloaded {
       background: #238636;
@@ -954,30 +1422,21 @@
     }
 
     /* 充电专属角标（封面右上角） */
-    .dy-cover-badge {
-      position: absolute;
-      top: 8px;
-      right: 8px;
-      background: #e3b341;
-      color: #1c1f26;
-      font-size: 12px;
-      font-weight: 700;
-      padding: 2px 7px;
-      border-radius: 4px;
-      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
-      pointer-events: none;
-    }
+    /* 与 .charge-badge 完全相同（逐属性一致），改一处必须同步另一处。 */
     /* 封面右下角视频时长角标 */
     .dy-duration {
       position: absolute;
-      bottom: 14px;
+      /* 偏移 8px：与封面上的充电角标（top:8px right:8px）对称，
+         也与封面 8px 圆角匹配。原来这里写 14px，与 .sc-duration 的 6px
+         相差一倍，两种卡片并排时时长标签高度不一致。 */
+      bottom: 8px;
       right: 8px;
       background: rgba(0, 0, 0, 0.75);
       color: #fff;
       font-size: 12px;
       font-weight: 600;
-      padding: 1px 6px;
-      border-radius: 4px;
+      padding: 1px 7px;
+      border-radius: 999px;   /* 胶囊：与其它徽章/角标统一形状 */
       pointer-events: none;
       line-height: 1.5;
     }
@@ -1008,6 +1467,9 @@
       box-shadow: 0 4px 14px rgba(0,0,0,0.4);
     }
     .download-panel.collapsed .panel-body { display: none; }
+    /* 「清空已完成」只在面板展开时显示：收起状态下标题栏要尽量精简，
+       按钮挤在统计数字旁边既碍眼又容易误触。 */
+    .download-panel.collapsed .dl-clear { display: none; }
     .download-panel .panel-header {
       padding: 12px 16px;
       border-bottom: 1px solid #30363d;
@@ -1061,7 +1523,7 @@
       flex: 0 0 auto;
       font-size: 11px;
       padding: 1px 7px;
-      border-radius: 10px;
+      border-radius: 999px;
       background: #fb729930;
       color: #fb7299;
       border: 1px solid #fb729950;
@@ -1072,7 +1534,7 @@
       flex: 0 0 auto;
       font-size: 11px;
       padding: 1px 7px;
-      border-radius: 10px;
+      border-radius: 999px;
       background: #f8514930;
       color: #f85149;
       border: 1px solid #f8514960;
@@ -1183,6 +1645,26 @@
       z-index: 330;
     }
     .modal-overlay.show { display: flex; }
+    /* ===== 通用确认弹窗 =====
+       z-index 必须高于所有业务弹窗：它是在别的弹窗之上"叠加"出来的。
+       原来它和 .modal-overlay 同为 330，而它在 DOM 里排在 autoModal/liveModal
+       之前 —— 同层级下后者靠后、会盖住确认框，表现为「点了移出，弹窗看不见」
+       （只能看到底下的自动下载弹窗）。
+       提到 340（高于 .modal-overlay 的 330，低于 toast 的 400）即可。 */
+    #confirmModal { z-index: 340; }
+    .confirm-modal { width: 420px; }
+    .confirm-body { font-size: 13px; color: #c9d1d9; line-height: 1.7; }
+    .confirm-message { white-space: pre-wrap; }
+    .confirm-lines { margin: 8px 0 0; padding-left: 18px; color: #8b949e; }
+    .confirm-lines li { margin: 2px 0; }
+    .confirm-lines:empty { display: none; }
+    .confirm-foot {
+      margin-top: 10px; padding-top: 8px; border-top: 1px solid #30363d;
+      color: #6e7681; font-size: 12px;
+    }
+    .confirm-foot:empty { display: none; }
+    #confirmOkBtn.danger { background: #da3633; }
+    #confirmOkBtn.danger:hover { background: #f85149; }
     .modal {
       background: #161b22;
       border: 1px solid #30363d;
@@ -1267,8 +1749,8 @@
       gap: 8px; margin-top: 6px; margin-bottom: 4px;
     }
     #dlModal .dl-label-row .dl-form-label { margin: 0; }
-    #dlModal .auto-adv-title + .dl-label-row,
-    #dlModal .auto-adv-title + .dl-form-label { margin-top: 0; }
+    #dlModal .sync-block-head + .dl-label-row,
+    #dlModal .sync-block-head + .dl-form-label { margin-top: 0; }
     #dlModal .auto-adv-block > :last-child { margin-bottom: 0; }
     .type-check-group {
       display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px;
@@ -1288,7 +1770,9 @@
     .auto-up-item {
       display: flex; align-items: center; gap: 6px; cursor: pointer;
       padding: 6px 12px; background: #0d1117; border: 1px solid #30363d;
-      border-radius: 20px; font-size: 13px; color: #e6edf3;
+      /* 胶囊：与内部 .fav-up-badge / .au-live 的形状语言一致
+         （原来 20px 圆角是"圆角矩形"，与内部两个胶囊并排时形状不统一） */
+      border-radius: 999px; font-size: 13px; color: #e6edf3;
       transition: 0.15s; white-space: nowrap; flex: 0 0 auto;
     }
     .auto-up-item.checked { border-color: #fb7299; background: #fb729915; }
@@ -1310,7 +1794,11 @@
       gap: 10px;
       justify-content: flex-end;
     }
-    .modal .btn-secondary {
+    /* ===== 按钮基础 =====
+       主/次按钮原先只写在 .modal 作用域里，导致弹窗外的页面面板（如「下载记录」）
+       用到 .btn-secondary 时完全没有样式。这里提为全局，弹窗与面板共用同一套
+       尺寸 / 配色 / 圆角 / 悬停反馈，避免同一个应用里出现两种按钮观感。 */
+    .btn-secondary {
       padding: 8px 16px;
       line-height: 20px;
       background: #21262d;
@@ -1319,8 +1807,11 @@
       color: #e6edf3;
       cursor: pointer;
       font-size: 14px;
+      transition: border-color 0.15s, background 0.15s;
     }
-    .modal .btn-primary {
+    .btn-secondary:hover { border-color: #8b949e; background: #262c35; }
+    .btn-secondary:disabled { opacity: .6; cursor: default; }
+    .btn-primary {
       padding: 8px 16px;
       line-height: 20px;
       background: #fb7299;
@@ -1330,8 +1821,10 @@
       color: #fff;
       cursor: pointer;
       font-size: 14px;
+      transition: background 0.15s;
     }
-    .modal .btn-primary:disabled { opacity: .6; cursor: default; }
+    .btn-primary:hover { background: #fc8bab; }
+    .btn-primary:disabled { opacity: .6; cursor: default; }
 
     /* ===== 访问口令弹窗（居中卡片） ===== */
     .login-card { width: 380px; padding: 30px 30px 22px; text-align: center; }
@@ -1345,61 +1838,173 @@
     .modal input[type="text"], .modal input[type="number"], .modal input[type="password"], .modal input[type="url"] { min-height: 32px; }
     .btn-text {
       background: none; border: none; color: #58a6ff; cursor: pointer;
-      font-size: 12px; padding: 2px 4px;
-      /* 文字按钮也要能点中：32px 高，左右留 8px */
+      font-size: 12px;
+      /* 文字按钮也要能点中：32px 高，左右留 8px 热区 */
       min-height: 32px; padding: 2px 8px;
     }
     .btn-text:hover { text-decoration: underline; }
 
     /* ===== 自动化下载弹窗布局优化 ===== */
     .auto-modal { width: 560px; max-height: 92vh; overflow: hidden; display: flex; flex-direction: column; }
+    /* ===== 直播录制 =====
+       沿用「网盘同步」的既有类（sync-block / auto-section-title / sync-pill /
+       auto-check-label / auto-adv-input / auto-log），这里只补它独有的部分，
+       以免再出现一套平行的视觉语言。 */
+    .live-status-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      font-size: 11px; font-weight: 600; line-height: 1.4;
+      padding: 2px 8px; border-radius: 999px; box-sizing: border-box;
+      background: #0d1117; border: 1px solid #30363d; color: #7d8590;
+      white-space: nowrap;
+    }
+    .live-status-pill.on { color: #3fb950; border-color: #3fb95055; }
+    .live-status-pill.on .dot { background: #3fb950; }
+
+    /* 一行内混排「标签 + 数字输入框 + 单位」，窄屏自动折行 */
+    .live-cfg-row {
+      display: flex; align-items: center; flex-wrap: wrap;
+      gap: 6px 8px; margin-bottom: 8px;
+    }
+    .auto-adv-input-label { font-size: 12px; color: #8b949e; white-space: nowrap; }
+    .live-unit { font-size: 12px; color: #7d8590; white-space: nowrap; }
+    /* 保存位置：占满该行剩余宽度，与其它紧凑数字框区分开 */
+    .live-dir-input {
+      flex: 1 1 220px; min-width: 0; min-height: 32px; box-sizing: border-box;
+      padding: 4px 8px; background: #0d1117; color: #e6edf3;
+      border: 1px solid #30363d; border-radius: 6px;
+      font-size: 12px; font-family: monospace; outline: none; margin: 0;
+    }
+    .live-dir-input:focus { border-color: #fb7299; }
+    .live-dir-input::placeholder { font-family: inherit; color: #484f58; }
+    /* 日期输入：沿用原 .auto-date-row input[type="date"] 的规格。
+       这条规则在该结构被并入 sync-block 时丢失过，导致日期框退回浏览器默认样式。
+       宽度 140px 是实测值：104px 装不下「12/01/2026 + 日历图标」，安卓/窄屏会裁掉年份。 */
+    .live-date {
+      background: #161b22; color: #e6edf3;
+      border: 1px solid #30363d; border-radius: 4px;
+      padding: 4px 8px; font-size: 12px; outline: none;
+      cursor: pointer; min-height: 32px; box-sizing: border-box;
+      margin: 0; width: 140px; max-width: 100%; min-width: 0;
+    }
+    .live-date:focus { border-color: #fb7299; }
+
+    .live-sel {
+      width: auto; margin-bottom: 0; padding: 5px 8px; min-height: 32px;
+      background: #0d1117; color: #e6edf3; border: 1px solid #30363d;
+      border-radius: 6px; font-size: 12px; outline: none; cursor: pointer;
+    }
+    .live-sel:focus { border-color: #fb7299; }
+
+    /* 录制会话列表 */
+    .live-sessions { display: flex; flex-direction: column; gap: 8px; }
+    .live-empty {
+      font-size: 12px; color: #6e7681; padding: 14px 12px;
+      background: #0d1117; border: 1px dashed #30363d; border-radius: 6px;
+    }
+    .live-empty-title { color: #8b949e; margin-bottom: 6px; }
+    .live-empty-steps { margin: 0; padding-left: 18px; line-height: 1.8; }
+    .live-session {
+      padding: 9px 10px; background: #0d1117;
+      border: 1px solid #21262d; border-radius: 6px;
+    }
+    .live-session-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .live-st {
+      display: inline-flex; align-items: center; gap: 5px;
+      font-size: 11px; font-weight: 600; line-height: 1.4;
+      padding: 2px 8px; border-radius: 999px; white-space: nowrap;
+      box-sizing: border-box;
+    }
+    /* 只在这里定尺寸，不在后面的共用规则里设 background ——
+       否则会覆盖下面按状态分别定义的绿/红/灰。 */
+    .live-st .dot {
+      width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto;
+    }
+    .live-st-run { background: #3fb95022; color: #3fb950; border: 1px solid #3fb95055; }
+    .live-st-run .dot { background: #3fb950; }
+    .live-st-err { background: #f8514922; color: #f85149; border: 1px solid #f8514955; }
+    .live-st-err .dot { background: #f85149; }
+    /* 与同步胶囊的三色一致：灰(默认) / 绿(正常) / 红(异常) */
+    .live-st-off { background: #21262d; color: #8b949e; border: 1px solid #30363d; }
+    .live-st-off .dot { background: #7d8590; }
+    .live-uname { font-size: 13px; color: #e6edf3; font-weight: 500; }
+    /* 昵称后面跟一枚 UID 小字：同名 UP 不少，用 UID 才能确认录的是哪一个 */
+    .live-uid { font-size: 11px; color: #6e7681; font-family: monospace; }
+    .live-meta { font-size: 11px; color: #7d8590; }
+    .live-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+    .live-title-line {
+      font-size: 13px; color: #c9d1d9; margin-top: 5px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .live-sub { font-size: 11px; color: #6e7681; margin-top: 3px; }
+    .live-segs {
+      margin-top: 6px; display: flex; flex-direction: column; gap: 2px;
+      max-height: 104px; overflow-y: auto;
+    }
+    .live-segs span {
+      font-size: 11px; color: #8b949e;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .live-segs-more { color: #6e7681 !important; font-style: italic; }
+    .live-err { font-size: 12px; color: #f0883e; margin-top: 5px; }
+    /* 监控列表里的「录播」按钮 */
+    .auto-up-item .au-name {
+      min-width: 0; flex: 1 1 auto;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .au-live {
+      display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto;
+      padding: 2px 7px; border-radius: 999px; font-size: 11px;
+      background: transparent; border: 1px solid #30363d; color: #7d8590;
+      cursor: pointer; transition: 0.15s;
+    }
+    .au-live:hover { border-color: #fb7299; color: #fb7299; }
+    .au-live.on { border-color: #fb7299; color: #fb7299; background: #fb729915; }
+    .au-live .i { width: 10px; height: 10px; }
+
     .auto-modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px; flex-shrink: 0; }
     .auto-modal-body { flex: 1; overflow-y: auto; padding-right: 6px; margin-right: -6px; }
     .auto-log-actions { display: flex; gap: 8px; }
     .auto-modal-head h3 { margin-bottom: 0; }
     .auto-hint { font-size: 12px; color: #7d8590; line-height: 1.6; margin-bottom: 8px; }
-    .auto-date-row {
-      display: flex; align-items: center; gap: 5px;
-      width: 100%; max-width: 310px;
-      flex-wrap: wrap;
-      margin-bottom: 8px; min-height: 36px; padding: 6px 10px;
-      background: #0d1117; border: 1px solid #21262d; border-radius: 6px;
-    }
-    .auto-date-row.mt8 { margin-top: 8px; }
-    /* 排除复选框标签，避免压掉 .auto-check-label 的字号 */
-    .auto-date-row label:not(.auto-check-label) { font-size: 11px; color: #c9d1d9; white-space: nowrap; }
-    .auto-date-row input[type="date"] {
-      background: #161b22; color: #e6edf3;
-      border: 1px solid #30363d; border-radius: 4px;
-      padding: 2px 6px; font-size: 12px; outline: none;
-      cursor: pointer;
-      /* 104px 装不下「12/01/2026 + 日历图标」，安卓/窄屏会把年份裁掉 */
-      margin-bottom: 0; width: 140px; max-width: 100%; min-width: 0;
-    }
-    .auto-date-row input[type="date"] + .date-hint { margin-left: 5px; }
-    .auto-date-row input[type="date"]:focus { border-color: #fb7299; }
-    .auto-date-row .date-hint { font-size: 10px; color: #484f58; margin-left: auto; white-space: nowrap; }
-    /* 行内紧凑下拉：自动化下载的「定时检查」与网盘同步的「同名文件」共用 */
-    .auto-date-row select, .sync-inline select {
+    .sync-inline select {
       width: auto; margin-bottom: 0; padding: 2px 6px;
       background: #161b22; color: #e6edf3;
       border: 1px solid #30363d; border-radius: 4px;
       font-size: 12px; outline: none; cursor: pointer;
     }
-    .auto-date-row select:focus, .sync-inline select:focus { border-color: #fb7299; }
+    .sync-inline select:focus { border-color: #fb7299; }
     .auto-section-title { font-size: 13px; line-height: 20px; color: #c9d1d9; font-weight: 600; }
     .auto-run-pill {
       display: inline-flex; align-items: center; gap: 4px;
-      font-size: 11px; color: #7d8590; vertical-align: middle;
-      background: #0d1117; border: 1px solid #30363d; border-radius: 8px; padding: 1px 7px;
+      font-size: 11px; font-weight: 600; line-height: 1.4; color: #7d8590;
+      vertical-align: middle; box-sizing: border-box;
+      background: #0d1117; border: 1px solid #30363d; border-radius: 999px;
+      padding: 2px 8px;
       margin-left: 6px;
     }
-    .auto-run-pill .dot { width: 8px; height: 8px; border-radius: 50%; background: #30363d; }
+    /* 统一 7px：与 sync-pill/live-st/live-status-pill 的圆点同规格 */
+    .auto-run-pill .dot { width: 7px; height: 7px; border-radius: 50%; background: #7d8590; flex: 0 0 auto; }
     .auto-run-pill.running { color: #3fb950; border-color: #3fb95055; }
     .auto-run-pill.running .dot { background: #3fb950; }
+    /* ---- 网盘同步指示器四态：已关闭(灰) / 空闲(蓝) / 同步中(绿) / 出错(红) ---- */
+    .auto-run-pill.idle { color: #58a6ff; border-color: #58a6ff55; }
+    .auto-run-pill.idle .dot { background: #58a6ff; }
+    .auto-run-pill.err { color: #f85149; border-color: #f8514955; }
+    .auto-run-pill.err .dot { background: #f85149; }
+    .auto-run-pill.off { color: #7d8590; border-color: #30363d; }
+    .auto-run-pill.off .dot { background: #7d8590; }
+    /* 同步中：圆点呼吸，一眼看出在跑 */
+    @keyframes syncPulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: .35; transform: scale(.8); }
+    }
+    .auto-run-pill.running .dot { animation: syncPulse 1.2s ease-in-out infinite; }
+    @media (prefers-reduced-motion: reduce) {
+      .auto-run-pill.running .dot { animation: none; }
+    }
+    /* 进度数字部分弱化，避免胶囊过长 */
+    .auto-run-pill .run-count { font-weight: 500; opacity: .85; }
     .auto-sub { color: #7d8590; font-weight: 400; font-size: 12px; }
-    .auto-log-block, .auto-up-block { margin-bottom: 14px; }
-    .auto-log-head, .auto-up-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
     .auto-log {
       background: #0d1117; border: 1px solid #30363d; border-radius: 6px; height: 150px;
       overflow-y: auto; padding: 6px 8px; font-size: 12px; line-height: 1.5; color: #9da7b3;
@@ -1419,7 +2024,6 @@
     /* 高级设置分组（风控冷却 / 完成通知） */
     .auto-adv-block { margin: 6px 0 8px; padding: 8px 10px; background: #161b22; border: 1px solid #30363d; border-radius: 8px; }
     /* 分组卡片标题：与 .auto-section-title 同一视觉规格，保证三个弹窗的块标题一致 */
-    .auto-adv-title { font-size: 13px; line-height: 20px; color: #c9d1d9; font-weight: 600; margin-bottom: 6px; }
     .auto-adv-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
     .auto-adv-label { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 5px; white-space: nowrap; font-size: 11px; color: #c9d1d9; max-width: 100%; }
     .auto-adv-label .adv-name { width: 64px; flex-shrink: 0; text-align: right; }
@@ -1441,12 +2045,13 @@
     .auto-check-label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
       font-size: 13px; line-height: 20px; color: #c9d1d9; }
     .auto-check-label span { line-height: 1.5; }
-    .auto-check-label input[type="checkbox"] { margin: 0; width: 18px; height: 18px; accent-color: #fb7299; cursor: pointer; }
+    /* padding:0 同样是必需的：.modal input 给所有 input 加了 padding:10px 12px，
+       在 border-box 下会把 18×18 的勾选框内部挤掉，视觉上比文字小一圈且偏上。 */
+    .auto-check-label input[type="checkbox"] { margin: 0; padding: 0; width: 18px; height: 18px; accent-color: #fb7299; cursor: pointer; }
     /* 全部复选框统一 18px；label 本身是真正的点击区 */
     input[type="checkbox"] { width: 18px; height: 18px; accent-color: #fb7299; cursor: pointer; }
     label:has(> input[type="checkbox"]) { min-height: 32px; display: inline-flex; align-items: center; }
     #autoIntervalSel:disabled { opacity: .5; cursor: not-allowed; }
-    #autoStatusBar { color: #fb7299; margin-left: 6px; }
     /* 导航栏自动化运行指示胶囊 */
     #autoFloat { display: none; align-items: center; gap: 8px; background: #21262d; border: 1px solid #30363d; border-radius: 16px; padding: 0 12px; font-size: 13px; color: #e6edf3; cursor: pointer; white-space: nowrap; height: 34px; flex-shrink: 0; }
     #autoFloatDot { width: 8px; height: 8px; border-radius: 50%; background: #30363d; }
@@ -1466,9 +2071,21 @@
     .cookie-input-row input { flex: 1; margin-bottom: 0; }
     .cookie-remember {
       display: flex; align-items: center; gap: 6px;
-      font-size: 13px; color: #7d8590; cursor: pointer; margin-bottom: 14px;
+      font-size: 13px; color: #7d8590; cursor: pointer;
+      /* 间距改由下方兄弟元素 .account-row-actions 的 margin-top 控制，
+         不在自己身上留 margin-bottom —— 否则并排演示时它会比其它 label 偏上。 */
     }
-    .cookie-remember input { width: auto; }
+    /* 复选框必须清掉 .modal input 带来的表单内边距与外边距：
+       .modal input（0,1,1）给所有 input 加了 padding:10px 12px / margin-bottom:12px，
+       而这条（同优先级、源码更靠后）原先只覆盖了 width，于是 18×18 的勾选框被
+       padding 挤成内缩的小块、margin-bottom 又把文字基线往下顶，表现为勾选框
+       比「记住 SESSDATA」文字偏上偏左。这里一次性补齐尺寸与对齐。 */
+    .cookie-remember input {
+      width: 18px; height: 18px;
+      padding: 0;
+      margin: 0;
+      flex: 0 0 auto;
+    }
     #autoFloatDot.running { animation: autoPulse 1.2s infinite; background: #3fb950; }
 
     /* ===== 图标（内联 SVG 精灵，不用 emoji）===== */
@@ -1500,6 +2117,10 @@
       text-align: center;
       padding: 60px 20px;
       color: #7d8590;
+    }
+    /* 空态下方的一行灰字引导 */
+    .empty-hint {
+      margin-top: 8px; font-size: 12px; color: #6e7681; line-height: 1.6;
     }
     .empty .icon {
       font-size: 48px;
@@ -1554,7 +2175,16 @@
     /* ===== 复选框 ===== */
     /* 让原生控件（复选框 / 日期选择器 / 下拉箭头 / 滚动条）跟随深色主题。
        否则 Chrome 一律按浅色渲染，深色界面上会出现纯白色方块和看不见的日历图标。 */
-    :root { color-scheme: dark; }
+    /* 这里只补齐代码中【实际被 var() 引用】的几个变量。
+       此前 --bg / --text / --border 从未定义，引用它们的地方（历史记录的
+       跳页输入框）就会拿到空值：背景透明、无边框、文字色继承 ——
+       表现为分页栏里孤零零一个数字，看不出是输入框。 */
+    :root {
+      color-scheme: dark;
+      --bg: #0d1117;
+      --text: #e6edf3;
+      --border: #30363d;
+    }
     .check-col {
       display: flex;
       align-items: center;
@@ -1577,21 +2207,36 @@
     }
 
     /* ===== 分页控件 ===== */
+    /* 通用分页：整体尺寸收紧一档（原先 6px 内边距 + 13px 字 + 20/40 留白偏大）。
+       缩小后一屏能多露出一行内容，视觉上也更贴近卡片本身的密度。 */
     .pagination {
       display: flex;
       align-items: center;
       justify-content: center;
-      gap: 6px;
-      padding: 20px 0 40px;
+      gap: 4px;
+      padding: 14px 0 28px;
       flex-wrap: wrap;
     }
+    /* 紧凑变体：动态流分页（renderDynPagination）用。
+       动态列表上下各一份分页，出现频率高，尺寸收小一档避免喧宾夺主。 */
+    .pagination.compact { gap: 3px; padding: 10px 0 18px; }
+    .pagination.compact .page-btn {
+      padding: 3px 8px; font-size: 12px; line-height: 17px;
+      border-radius: 5px;
+    }
+    .pagination.compact .page-input {
+      width: 44px; height: 26px; padding: 2px 5px;
+      font-size: 12px; border-radius: 5px;
+    }
+    .pagination.compact .page-info { font-size: 12px; }
     .page-btn {
-      padding: 6px 12px;
+      padding: 4px 9px;
       background: #161b22;
       border: 1px solid #30363d;
       border-radius: 6px;
       color: #e6edf3;
-      font-size: 13px;
+      font-size: 12px;
+      line-height: 18px;
       cursor: pointer;
       transition: 0.2s;
       white-space: nowrap;
@@ -1606,12 +2251,13 @@
     }
     .page-ellipsis {
       color: #7d8590;
-      font-size: 13px;
-      padding: 0 4px;
+      font-size: 12px;
+      padding: 0 2px;
     }
     .page-jump { display:inline-flex; align-items:center; gap:6px; margin-left:4px; }
 .page-jump-input {
-  width: 56px; height: 32px; padding: 0 6px; text-align: center;
+  width: 52px; height: 32px; padding: 0 4px; text-align: center;
+  font-variant-numeric: tabular-nums;
   background: var(--bg); color: var(--text);
   border: 1px solid var(--border); border-radius: 6px;
   font-size: 13px; font-family: inherit;
@@ -1631,9 +2277,9 @@
       font-weight: 600;
     }
     .page-input {
-      width: 56px;
-      height: 33px;
-      padding: 6px 8px;
+      width: 46px;
+      height: 28px;
+      padding: 3px 6px;
       background: #161b22;
       border: 1px solid #30363d;
       border-radius: 6px;
@@ -1783,7 +2429,7 @@
       font-size: 12px;
       background: #21262d;
       padding: 2px 6px;
-      border-radius: 10px;
+      border-radius: 999px;
       margin-left: 4px;
     }
     /* 收藏夹子 TAB 栏（每个收藏夹一个 TAB，全部在最前） */
@@ -1876,14 +2522,16 @@
     }
     .self-card .sc-duration {
       position: absolute;
-      bottom: 6px;
-      right: 6px;
+      /* 与 .dy-duration 统一为 8px / 8px */
+      bottom: 8px;
+      right: 8px;
       background: rgba(0, 0, 0, 0.75);
       color: #fff;
       font-size: 12px;
       font-weight: 600;
-      padding: 1px 6px;
-      border-radius: 4px;
+      padding: 1px 7px;
+      border-radius: 999px;   /* 胶囊：与 .dy-duration 及其他徽章统一 */
+      line-height: 1.5;
     }
     .self-card .sc-body { padding: 10px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
     .self-card .sc-title {
@@ -1893,6 +2541,9 @@
       -webkit-line-clamp: 2;
       -webkit-box-orient: vertical;
       overflow: hidden;
+      min-width: 0;
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
     .self-card .sc-owner { font-size: 12px; color: #7d8590; }
     .self-card .dy-actions { margin-top: auto; display: flex; gap: 8px; justify-content: flex-end; }
@@ -1936,7 +2587,14 @@
       .history-type, .selected-count, .s-count, .count, .self-tab, .tab,
       .nav-settings-item, .nav-settings-btn, .help-btn, .monitor-btn,
       .back-btn, .btn-text, .dl-title, .dl-stats, .panel-header, .collapse-btn,
-      .sync-pill, .auto-check-label, #searchBtn, #autoFloat, #autoFloatText, #autoFloatDot
+      .sync-pill, .auto-check-label, #searchBtn, #autoFloat, #autoFloatText, #autoFloatDot,
+      /* 全部徽章/胶囊：文字是状态标签，不是可复制内容。
+         不锁的话长按会选中半个词、还弹出系统选择菜单，与「点一下就切换」的
+         交互预期冲突。这里一次性列全，避免以后新增徽章又漏掉。 */
+      .dy-type, .dy-pinned, .live-st, .live-status-pill, .auto-run-pill,
+      .fav-up-badge, .level-badge, .charge-badge,
+      .dl-qn, .dl-errcode, .live-uid, .live-badge, .dy-duration, .sc-duration,
+      .uid-badge
     ) {
       user-select: none;
       -webkit-user-select: none;
@@ -1944,10 +2602,45 @@
       -webkit-tap-highlight-color: transparent;
       caret-color: transparent;
     }
-    /* 纯按钮（文字本身就是标签，长按没有复制价值）：同上，但允许个别需要选中的不开 */
-    :where(.btn-primary, .btn-secondary, .btn-batch, .btn-batch-all,
-           .btn-clear-history, .dl-clear, .history-close, .img-preview-overlay) {
+    /* 全部按钮 / 可点控件：文字就是标签，长按没有复制价值。
+       原来这里只列了 8 个类且漏了 user-select:none —— 于是桌面双击按钮里的字
+       会选中半截，手机长按还会弹系统菜单。现在按「代码里实际存在的按钮类」
+       补全，并统一给足四条属性。
+       分级说明：这一类允许个别需要选中的不开（用组件自己的 user-select 覆盖即可，
+       :where 是 0 特异性，永远压不过具体类）。 */
+    :where(
+      /* 主/次/文字按钮 */
+      .btn-primary, .btn-secondary, .btn-text,
+      /* 批量与清空 */
+      .btn-batch, .btn-batch-all, .btn-clear-history, .dl-clear,
+      /* 卡片内动作 */
+      .btn-download, .btn-download-sm, .btn-direct, .btn-pages, .btn-favup,
+      /* 分页 */
+      .page-btn, .page-input, .page-jump-input,
+      /* 弹窗关闭 / 导航 / 返回 */
+      .history-close, .back-btn, .nav-settings-btn, .nav-settings-item,
+      .help-btn, .monitor-btn, .collapse-btn, .modal-close,
+      /* 下载任务面板 */
+      .dl-btn, .dl-title, .dl-stats, .panel-header,
+      /* 搜索与筛选 */
+      .dyn-filter-btn, .fav-sub-tab, .self-tab, .tab, .auto-up-quick,
+      /* 自动下载 / 直播列表内的操作 */
+      .au-live, .au-remove, .auto-adv-save, .auto-check-label,
+      /* 监控列表项本身及其内部元素（整项可点切换启用/停用） */
+      .auto-up-item, .auto-up-list, .au-avatar, .au-name, .au-uid, .auto-add-row,
+      /* 搜索候选条目（点击选中该 UP 主）、动态卡片（整卡可点/含复选框） */
+      .uc-item, .uc-name, .uc-uid, .uc-sub, .uc-sign, .uc-meta, .uc-head,
+      .dynamic-card,
+      .dyn-scope-item, .type-check-item, .history-filter-label, .cookie-remember,
+      /* 记录删除 ×、登录提交、任务重试 */
+      .history-del, .login-submit, .retry,
+      /* 其他可点整块（.live-card 整卡点击进直播间） */
+      .self-chip, .fav-up-add, .fav-up-item, .img-preview-overlay, .live-card,
+      #searchBtn, #autoFloat, #autoFloatText, #autoFloatDot
+    ) {
+      user-select: none;
       -webkit-user-select: none;
+      -webkit-touch-callout: none;
       -webkit-tap-highlight-color: transparent;
       caret-color: transparent;
     }
@@ -1977,9 +2670,9 @@
     <symbol id="ic-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
     <symbol id="ic-folder" viewBox="0 0 24 24"><path d="m6 14 1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2"/></symbol>
     <symbol id="ic-refresh" viewBox="0 0 14 14"><path stroke="none" d="M7 2.5416666666666665C4.537728333333334 2.5416666666666665 2.5416666666666665 4.537728333333334 2.5416666666666665 7C2.5416666666666665 9.462258333333335 4.537728333333334 11.458333333333334 7 11.458333333333334C8.228508333333334 11.458333333333334 9.340141666666668 10.962100000000001 10.147058333333336 10.157975000000002C10.342658333333333 9.963033333333334 10.659241666666667 9.963591666666666 10.854158333333334 10.159191666666667C11.0491 10.354775 11.048541666666669 10.671375000000001 10.852941666666666 10.866291666666669C9.866241666666667 11.8496 8.50375 12.458333333333334 7 12.458333333333334C3.985445833333334 12.458333333333334 1.5416666666666667 10.014558333333333 1.5416666666666667 7C1.5416666666666667 3.985445833333334 3.985445833333334 1.5416666666666667 7 1.5416666666666667C10.014558333333333 1.5416666666666667 12.458333333333334 3.985445833333334 12.458333333333334 7C12.458333333333334 7.2046 12.447066666666666 7.406766666666668 12.425058333333334 7.605858333333334C12.394716666666667 7.880358333333334 12.147616666666668 8.078258333333334 11.873116666666668 8.0479C11.598658333333335 8.017558333333334 11.400758333333336 7.770458333333334 11.431116666666668 7.496C11.449066666666667 7.333308333333334 11.458333333333334 7.167841666666667 11.458333333333334 7C11.458333333333334 4.537728333333334 9.462258333333335 2.5416666666666665 7 2.5416666666666665z" fill="currentColor"></path><path stroke="none" d="M10.146441666666668 6.354775000000001C10.341700000000001 6.159533333333334 10.6583 6.159533333333334 10.853558333333332 6.354775000000001L11.958333333333334 7.459566666666667L13.063108333333336 6.354775000000001C13.258366666666667 6.159533333333334 13.574966666666667 6.159533333333334 13.770225 6.354775000000001C13.965466666666668 6.550033333333333 13.965466666666668 6.8666333333333345 13.770225 7.061891666666667L12.415008333333335 8.417091666666668C12.162775 8.669325 11.753891666666668 8.669325 11.501658333333333 8.417091666666668L10.146441666666668 7.061891666666667C9.951200000000002 6.8666333333333345 9.951200000000002 6.550033333333333 10.146441666666668 6.354775000000001z" fill="currentColor"></path></symbol>
+    <symbol id="ic-live" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/></symbol>
     <symbol id="ic-gear" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
     <symbol id="ic-eraser" viewBox="0 0 24 24"><path stroke="none" fill-rule="evenodd" clip-rule="evenodd" d="M13.751 4.166c0-1.15-.932-2.083-2.083-2.083H8.335c-1.151 0-2.084.933-2.084 2.083v.417H2.293a.625.625 0 1 0 0 1.25H17.71a.625.625 0 1 0 0-1.25H13.75v-.417Zm-1.25.417h-5v-.417c0-.46.373-.833.834-.833h3.333c.46 0 .833.373.833.833v.417ZM4.585 7.708a.625.625 0 0 0-1.25 0v6.796c0 1.665 1.238 3.098 2.93 3.24 1.09.09 2.43.172 3.736.172s2.647-.082 3.736-.173c1.693-.141 2.931-1.574 2.931-3.24V7.709a.625.625 0 0 0-1.25 0v6.796c0 1.048-.772 1.91-1.785 1.994a44.89 44.89 0 0 1-3.632.168c-1.258 0-2.561-.079-3.631-.168-1.013-.085-1.785-.946-1.785-1.995V7.709ZM7.918 8.75c.345 0 .625.28.625.625v2.916a.625.625 0 1 1-1.25 0V9.375c0-.345.28-.625.625-.625Zm4.792.625a.625.625 0 1 0-1.25 0v2.916a.625.625 0 0 0 1.25 0V9.375Z" fill="currentColor"/></symbol>
-    <symbol id="ic-trash" viewBox="0 0 24 24"><path stroke="none" fill-rule="evenodd" clip-rule="evenodd" d="M13.75 4.167c0-1.15-.933-2.084-2.083-2.084H8.333c-1.15 0-2.083.933-2.083 2.084v.416H2.292a.625.625 0 0 0 0 1.25h15.417a.625.625 0 0 0 0-1.25H13.75v-.416Zm-1.25.416h-5v-.416c0-.46.373-.834.833-.834h3.334c.46 0 .833.373.833.834v.416ZM4.583 7.708a.625.625 0 0 0-1.25 0v6.796c0 1.666 1.239 3.098 2.931 3.24 1.09.09 2.43.173 3.736.173s2.647-.082 3.736-.173c1.693-.142 2.93-1.574 2.93-3.24V7.708a.625.625 0 1 0-1.25 0v6.796c0 1.049-.772 1.91-1.784 1.994-1.07.09-2.374.169-3.632.169a44.89 44.89 0 0 1-3.631-.169c-1.013-.085-1.786-.945-1.786-1.994V7.708ZM7.917 8.75c.345 0 .625.28.625.625v2.917a.625.625 0 0 1-1.25 0V9.375c0-.345.28-.625.625-.625Zm4.792.625a.625.625 0 0 0-1.25 0v2.917a.625.625 0 0 0 1.25 0V9.375Z" fill="currentColor"/></symbol>
     <symbol id="ic-frown" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M16 16s-1.5-2-4-2-4 2-4 2"/><line x1="9" x2="9.01" y1="9" y2="9"/><line x1="15" x2="15.01" y1="9" y2="9"/></symbol>
     <symbol id="ic-chevron-up" viewBox="0 0 10 10"><path stroke="none" d="M4.838 6.184808333333335C4.927425 6.095383333333334 5.0725750000000005 6.095383333333334 5.162 6.184808333333335L2.0928358333333335 3.115621666666667C1.7999283333333338 2.8227274999999996 1.325058333333333 2.8227274999999996 1.0321641666666668 3.115621666666667C0.7392741666666667 3.408511666666668 0.7392741666666667 3.8833858333333335 1.0321641666666668 4.176275833333334L4.101350000000001 7.2454583333333344C4.597675 7.741783333333338 5.402325 7.741783333333338 5.89865 7.2454583333333344L8.96779166666667 4.176275833333334C9.2607 3.8833858333333335 9.2607 3.408511666666668 8.96779166666667 3.115621666666667C8.674950000000004 2.8227274999999996 8.200049999999997 2.8227274999999996 7.9072083333333305 3.115621666666667L4.838 6.184808333333335z" fill="currentColor"></path></symbol>
     <symbol id="ic-back" viewBox="0 0 16 16"><path stroke="none" d="M5.636343333333333 1.9696666666666665C5.343443333333333 2.262563333333333 5.343443333333333 2.7374333333333336 5.636343333333333 3.0303333333333335L10.547066666666668 7.941049999999999C10.579583333333332 7.973649999999999 10.579583333333332 8.02635 10.547066666666668 8.05895L5.636343333333333 12.96968333333333C5.343443333333333 13.26255 5.343443333333333 13.737449999999999 5.636343333333333 14.030316666666668C5.929229999999999 14.3232 6.4041066666666655 14.3232 6.696996666666665 14.030316666666668L11.607716666666665 9.119599999999998C12.226066666666664 8.50125 12.226066666666664 7.4987499999999985 11.607716666666665 6.8804L6.696996666666665 1.9696666666666665C6.4041066666666655 1.6767766666666664 5.929229999999999 1.6767766666666664 5.636343333333333 1.9696666666666665z" fill="currentColor"></path></symbol>
@@ -2013,6 +2706,7 @@
       <div class="nav-settings-item" onclick="openDlModal(); toggleNavSettings()">下载设置</div>
       <div class="nav-settings-item" onclick="openSyncModal(); toggleNavSettings()">网盘同步</div>
       <div class="nav-settings-item" onclick="openAutoModal(); toggleNavSettings()">自动下载</div>
+      <div class="nav-settings-item" onclick="openLiveModal(); toggleNavSettings()">直播录制</div>
       <button class="nav-settings-item nav-settings-item--logout" onclick="logout(); toggleNavSettings()">登出</button>
       </div>
     </div>
@@ -2028,9 +2722,6 @@
         onkeydown="if(event.key==='Enter') doSearch()"
       >
       <button id="searchBtn" onclick="doSearch()">搜索</button>
-    </div>
-    <div class="search-hint">
-      支持纯数字UID、主页链接、space.bilibili.com/xxx 格式
     </div>
     <div class="fav-up-section">
       <div class="fav-up-head">
@@ -2053,7 +2744,7 @@
           <span class="name" id="userName"></span>
           <span class="uid-badge" id="userUid"></span>
           <span class="level-badge" id="userLevel"></span>
-          <button type="button" class="monitor-btn" id="userMonitorBtn" onclick="toggleMonitorCurrentUp()" title="把当前UP主加入/移出自动下载监控列表">+ 监控此UP主</button>
+          <button type="button" class="monitor-btn" id="userMonitorBtn" onclick="toggleMonitorCurrentUp()" title="把当前UP主加入/移出自动下载监控列表">+ 监控</button>
         </div>
         <div class="sign" id="userSign"></div>
         <div class="stats">
@@ -2061,6 +2752,18 @@
           <span class="stat"><b>图文</b><span id="userAlbumCount" class="uc-date">-</span></span>
           <span class="stat"><b>最新投稿</b><span id="userLastPost" class="uc-date">-</span><span id="userLastPostTitle" class="uc-sub"></span></span>
         </div>
+      </div>
+    </div>
+    <!-- 直播状态卡：该 UP 正在直播时显示，点击进直播间 -->
+    <div class="live-card hidden" id="userLiveCard" onclick="openLiveRoom()">
+      <div class="live-cover-wrap">
+        <img class="live-cover" id="userLiveCover" src="" alt="" loading="lazy"
+             onerror="this.style.display='none'">
+      </div>
+      <div class="live-body">
+        <span class="live-badge"><i class="live-dot"></i>直播中</span>
+        <div class="live-title" id="userLiveTitle"></div>
+        <div class="live-hint">点击进入直播间</div>
       </div>
     </div>
   </div>
@@ -2075,12 +2778,15 @@
     <!-- 右侧操作：已选 / 全选 / 批量下载 -->
     <div class="tab-actions">
       <span id="selectedCount" class="selected-count"></span>
-      <label id="selectAllArea" style="display:none;align-items:center;gap:6px;font-size:13px;color:#7d8590;cursor:pointer;white-space:nowrap;">
-        <input type="checkbox" id="selectAllCheckbox" onchange="toggleSelectAll(this.checked)" style="cursor:pointer;width:15px;height:15px;accent-color:#fb7299;">
+      <label id="selectAllArea" style="display:none;">
+        <input type="checkbox" id="selectAllCheckbox" onchange="toggleSelectAll(this.checked)">
         全选
       </label>
-      <button class="btn-batch-all" id="downloadAllBtn" onclick="downloadAllDynamics()">下载全部</button>
-      <button class="btn-batch" id="batchBtn" onclick="batchDownload()">批量下载</button>
+      <button class="btn-batch-all" id="downloadAllBtn" onclick="downloadAllDynamics()">下载 UP 全部</button>
+      <!-- 默认禁用：没有勾选就没有可批量的内容。勾选后由 updateSelectedCount() 解禁。
+           写成 HTML 属性而不是等 JS 设置，避免首屏脚本执行前出现"看起来能点、
+           点了才发现没勾选"的空窗。 -->
+      <button class="btn-batch" id="batchBtn" onclick="batchDownload()" disabled>批量下载</button>
     </div>
   </div>
 
@@ -2130,8 +2836,7 @@
       <span class="dl-title">下载任务</span>
       <span class="dl-stats" id="dlStats"></span>
       <span class="dl-actions">
-        <button class="dl-clear" title="清空已完成" aria-label="清空已完成" onclick="event.stopPropagation();clearTasks('finished')"><svg class="i"><use href="#ic-eraser"/></svg></button>
-        <button class="dl-clear" title="清空全部" aria-label="清空全部" onclick="event.stopPropagation();clearTasks('all')"><svg class="i"><use href="#ic-trash"/></svg></button>
+        <button class="dl-clear" title="清空已完成" aria-label="清空已完成" onclick="event.stopPropagation();clearTasks()"><svg class="i"><use href="#ic-eraser"/></svg></button>
         <span class="collapse-btn" id="dlCollapseBtn"><svg class="i"><use href="#ic-chevron-up"/></svg></span>
       </span>
     </div>
@@ -2145,25 +2850,66 @@
         <span class="history-title">已下载记录</span>
         <button class="history-close" onclick="closeHistoryView()" title="关闭" aria-label="关闭"><svg class="i"><use href="#ic-x"/></svg></button>
       </div>
-      <div class="history-filter hidden" id="historyFilter">
-        <label class="history-filter-label">
-          <input type="checkbox" id="historyOnlyCurrent" onchange="toggleHistoryFilter(this.checked)">
-          仅看当前 UP主：<span id="historyFilterName"></span>
-        </label>
+      <!-- 工具栏：筛选（可选）+ 搜索。与 header/body/footer 一起构成
+           面板的四层结构，避免筛选、搜索各自当成平级兄弟散落在外面。 -->
+      <div class="history-toolbar">
+        <div class="history-filter hidden" id="historyFilter">
+          <label class="history-filter-label">
+            <input type="checkbox" id="historyOnlyCurrent" onchange="toggleHistoryFilter(this.checked)">
+            仅看当前 UP主：<span id="historyFilterName"></span>
+          </label>
+        </div>
+        <div class="history-search">
+          <div class="history-search-box">
+            <svg class="i"><use href="#ic-search"/></svg>
+            <input type="search" id="historySearchInput" placeholder="搜索标题 / UP主 / UID / BV号"
+                   onkeydown="if(event.key==='Enter')doHistorySearch()">
+          </div>
+          <button class="btn-secondary" onclick="doHistorySearch()">搜索</button>
+          <button class="btn-text" onclick="clearHistorySearch()">清除</button>
+        </div>
       </div>
       <div class="history-body" id="historyBody">
         <div class="empty"><div class="icon"><svg class="i"><use href="#ic-inbox"/></svg></div><div>加载中…</div></div>
       </div>
+      <!-- 页脚：统计 + 清空 + 分页统一收在一个容器里 -->
       <div class="history-footer">
-        <span class="history-stat" id="historyStat"></span>
-        <div class="spacer"></div>
-        <span id="historyPagination" class="page-nav"></span>
-        <button class="btn-clear-history" id="historyClearBtn" onclick="confirmClearHistory()">清空全部记录</button>
+        <div class="history-footer-top">
+          <span class="history-stat" id="historyStat"></span>
+          <button class="btn-clear-history" id="historyClearBtn" onclick="confirmClearHistory()">清空全部记录</button>
+        </div>
+        <div class="history-footer-pager">
+          <div id="historyPagination" class="page-nav"></div>
+        </div>
       </div>
     </div>
   </div>
 
   <!-- 账号设置弹窗：B站 Cookie/扫码登录 + 面板登录账号密码 -->
+  <!-- 通用确认弹窗：替代浏览器原生 confirm()
+       原生 confirm 是浏览器级阻塞对话框，样式与主题完全无关、无法定制、
+       在部分移动端浏览器还会被拦截或显示得很难看。
+       用法：const ok = await askConfirm({title, message, lines, okText, danger});
+       - lines：逐条列出的影响说明（数组）
+       - danger：危险操作时按钮改为红色 -->
+  <div class="modal-overlay" id="confirmModal" onclick="if(event.target===this)resolveConfirm(false)">
+    <div class="modal confirm-modal">
+      <div class="modal-header" style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
+        <h3 id="confirmTitle" style="margin-bottom:0;">确认</h3>
+        <button class="history-close" onclick="resolveConfirm(false)" title="关闭">&times;</button>
+      </div>
+      <div class="confirm-body">
+        <div class="confirm-message" id="confirmMessage"></div>
+        <ul class="confirm-lines" id="confirmLines"></ul>
+        <div class="confirm-foot" id="confirmFoot"></div>
+      </div>
+      <div class="account-row-actions" style="margin-top:16px;">
+        <button class="btn-primary" id="confirmOkBtn" onclick="resolveConfirm(true)">确定</button>
+        <button class="btn-secondary" id="confirmCancelBtn" onclick="resolveConfirm(false)">取消</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-overlay" id="accountModal" onclick="if(event.target===this)closeAccountModal()">
     <div class="modal auto-modal account-modal">
       <div class="auto-modal-head">
@@ -2172,7 +2918,7 @@
       </div>
       <div class="auto-modal-body">
         <div class="auto-adv-block">
-          <div class="auto-adv-title">B站 Cookie（SESSDATA）</div>
+          <div class="sync-block-head"><span class="auto-section-title">B站 Cookie（SESSDATA）</span></div>
           <p class="cookie-hint">
             浏览器登录 B站 → F12 → Application → Cookies → SESSDATA → 复制值粘贴到下方输入框
           </p>
@@ -2191,7 +2937,7 @@
         </div>
 
         <div class="auto-adv-block" style="margin-top:10px;">
-          <div class="auto-adv-title">账号与密码</div>
+          <div class="sync-block-head"><span class="auto-section-title">账号与密码</span></div>
           <label class="dl-form-label">账号</label>
           <input type="text" id="pwdUser" class="pwd-input" autocomplete="username" placeholder="admin">
           <label class="dl-form-label">原密码</label>
@@ -2201,8 +2947,8 @@
           <div class="auto-adv-foot" style="margin-top:8px;">
             改完立即生效，当前浏览器会自动换成新令牌；其它已登录的设备需用新账号密码重新登录。
           </div>
-          <div id="pwdErr" class="login-error"></div>
-          <button class="btn-primary" style="width:100%;margin-top:8px;" id="pwdSubmitBtn" onclick="submitPwd()">保存账号密码</button>
+          <div id="pwdErr" class="login-error" style="min-height:0;margin-top:6px;"></div>
+          <button class="btn-primary" style="display:block;margin:6px auto 0;" id="pwdSubmitBtn" onclick="submitPwd()">保存账号密码</button>
         </div>
       </div>
       <div class="modal-actions" style="margin-top:10px;">
@@ -2251,8 +2997,7 @@
       <div class="auto-modal-body">
 
         <div class="auto-adv-block">
-          <div class="auto-adv-title">画质与类型</div>
-          <label class="dl-form-label">下载画质</label>
+          <div class="sync-block-head"><span class="auto-section-title">画质与类型</span></div>
           <select id="qnSelectModal" class="qn-select-modal">
             <option value="127">最高画质</option>
             <option value="120">4K</option>
@@ -2273,7 +3018,7 @@
         </div>
 
         <div class="auto-adv-block">
-          <div class="auto-adv-title">下载行为</div>
+          <div class="sync-block-head"><span class="auto-section-title">下载行为</span></div>
           <div class="auto-adv-row">
             <label class="auto-adv-label">
               <span class="adv-name">下载线程</span>
@@ -2314,7 +3059,7 @@
         </div>
 
         <div class="auto-adv-block">
-          <div class="auto-adv-title">保存与命名</div>
+          <div class="sync-block-head"><span class="auto-section-title">保存与命名</span></div>
           <label class="dl-form-label">下载保存位置</label>
           <input type="text" id="downloadDirInput" placeholder="默认：程序目录下 downloads">
           <div class="dl-label-row">
@@ -2365,13 +3110,24 @@
     .sync-modal { width: 560px; }
     .sync-status { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 12px; }
     .sync-pill {
-      display: inline-flex; align-items: center; gap: 4px;
-      font-size: 11px; color: #7d8590;
+      display: inline-flex; align-items: center; gap: 5px;
+      font-size: 11px; font-weight: 600; line-height: 1.4; color: #7d8590;
       background: #0d1117; border: 1px solid #30363d;
-      border-radius: 8px; padding: 1px 7px;
+      border-radius: 999px; padding: 2px 8px; box-sizing: border-box;
+    }
+    /* 状态圆点：与 .auto-run-pill 同规格，跟随各自状态色。
+       注意：这里【不要】把 .live-st .dot 混进共用规则 ——
+       它和 .live-st-err .dot 特异性相同（都是两个类），而本段在后面，
+       会把前面定义的绿/红/灰状态色全部覆盖成灰色。
+       .live-st 的尺寸已在它自己的规则块里定义，这里只管另外两类。 */
+    .sync-pill .dot, .live-status-pill .dot {
+      width: 7px; height: 7px; border-radius: 50%;
+      background: #7d8590; flex: 0 0 auto;
     }
     .sync-pill.ok { color: #3fb950; border-color: #3fb95055; }
+    .sync-pill.ok .dot { background: #3fb950; }
     .sync-pill.bad { color: #f85149; border-color: #f8514955; }
+    .sync-pill.bad .dot { background: #f85149; }
     .sync-block { margin: 6px 0 8px; padding: 8px 10px; background: #161b22; border: 1px solid #30363d; border-radius: 8px; }
     .sync-block-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
     .sync-auth-form { display: flex; gap: 6px; align-items: center; }
@@ -2379,7 +3135,7 @@
     .sync-auth.done .sync-auth-form { display: none; }
     .sync-auth.done .sync-auth-done { display: inline-flex; }
     .sync-auth-done { display: none; align-items: center; gap: 8px; font-size: 13px; color: #3fb950; }
-    /* 与 .auto-date-row 完全同规格（宽度/间距/内边距/配色一致） */
+    /* 与 .auto-date-row（已并入 sync-block 布局）保持同规格的窄条容器 */
     .sync-inline {
       display: flex; align-items: center; gap: 5px;
       width: 100%; max-width: 310px; flex-wrap: wrap;
@@ -2467,13 +3223,15 @@
           <div class="auto-adv-foot" style="margin-top:0;">只删下载子目录；downloads 根目录和有其他文件的目录不动。默认关闭。<br>保留天数按「上传完成时间」算，不是文件创建时间；期间你手动改过的文件会跳过不删。</div>
         </div>
 
-        <div class="auto-log-head" style="margin-top:12px;">
-          <span class="auto-section-title">最近同步</span>
+        <div class="sync-block">
+          <div class="sync-block-head">
+            <span class="auto-section-title">最近同步</span>
+          </div>
+          <div class="auto-log sync-recent" id="syncRecent"></div>
         </div>
-        <div class="auto-log sync-recent" id="syncRecent"></div>
 
-        <div class="auto-log-block" style="margin-top:12px;">
-          <div class="auto-log-head">
+        <div class="sync-block">
+          <div class="sync-block-head">
             <span class="auto-section-title">实时日志 <span class="auto-run-pill" id="syncRunPill"><i class="dot"></i><span id="syncRunText">空闲</span></span></span>
             <span class="auto-log-actions">
               <button class="btn-text" onclick="exportSyncLog()">导出</button>
@@ -2496,8 +3254,25 @@
     .account-modal { width: 440px; }
     .account-modal .pwd-input { margin-bottom: 6px; }
     .account-modal #pwdErr { margin: 6px 0 0; }
-    .account-row-actions { display: flex; gap: 8px; margin-top: 10px; }
+    /* margin-top 承担「记住 SESSDATA」与按钮行的间距（原来靠 label 的 margin-bottom:14px） */
+    .account-row-actions { display: flex; gap: 8px; margin-top: 14px; }
     .account-row-actions > button { flex: 1; }
+
+    /* 「下载 UP 全部」范围选择：一行一个单选，整行可点，和卡片风格一致 */
+    .dyn-scope-group { display: flex; flex-direction: column; gap: 6px; }
+    .dyn-scope-item {
+      display: flex; align-items: center; gap: 8px;
+      padding: 9px 12px; min-height: 36px; box-sizing: border-box;
+      background: #0d1117; border: 1px solid #30363d; border-radius: 8px;
+      font-size: 13px; color: #c9d1d9; cursor: pointer; transition: 0.15s;
+    }
+    .dyn-scope-item:hover { border-color: #484f58; }
+    .dyn-scope-item input[type="radio"] {
+      width: 16px; height: 16px; margin: 0; padding: 0; flex: 0 0 auto;
+      accent-color: #fb7299; cursor: pointer;
+    }
+    .dyn-scope-item .dyn-scope-count { margin-left: auto; color: #7d8590; font-size: 12px; }
+    .dyn-scope-item.active { border-color: #fb7299; background: #fb729915; color: #e6edf3; }
   </style>
 
   <!-- 自动化下载弹窗 -->
@@ -2508,43 +3283,56 @@
         <button class="history-close" onclick="closeAutoModal()" title="关闭">&times;</button>
       </div>
       <div class="auto-modal-body">
-        <p class="auto-hint">选择要监控的 UP 主，点击「立即检查」即可下载最新内容。</p>
-        <div class="auto-up-block">
-          <div class="auto-up-head">
-            <span class="auto-section-title">监控 UP 主 <span class="auto-sub">(点击切换启用/停用，点右侧叉号移出列表)</span> <span id="autoStatusBar"></span></span>
-            <span class="auto-up-quick"><a onclick="enableAllAutoUp()">全选</a></span>
+        <div class="sync-status" id="autoStatusBox"></div>
+
+        <div class="sync-block">
+          <div class="sync-block-head">
+            <span class="auto-section-title">监控 UP 主</span>
+            <span class="auto-up-quick">
+              <button class="btn-text" onclick="enableAllAutoUp()">全选/反选</button>
+            </span>
           </div>
           <div class="auto-up-list" id="autoUpList"></div>
           <div class="auto-add-row">
             <input type="text" id="autoUidInput" placeholder="输入 UID 或主页链接手动添加">
-            <button class="btn-primary" onclick="addAutoUpManually()">添加</button>
+            <button class="btn-secondary" onclick="addAutoUpManually()">添加</button>
             <button id="autoCheckBtn" class="btn-primary" onclick="manualAutoCheck()">立即检查</button>
           </div>
+          <div class="auto-adv-foot">点击 UP 主切换启用/停用；右侧「录播」可让其开播时自动录制；点 × 移出列表。</div>
         </div>
-        <div class="auto-date-row">
-          <label>起始日期：</label>
-          <input type="date" id="autoCutoffDate" onchange="saveAutoCutoffDate()">
-          <span class="date-hint">只下载该日期之后的投稿</span>
+
+        <div class="sync-block">
+          <div class="sync-block-head">
+            <span class="auto-section-title">检查范围与频率</span>
+          </div>
+          <div class="live-cfg-row">
+            <label class="auto-adv-input-label" for="autoCutoffDate">起始日期</label>
+            <input type="date" id="autoCutoffDate" class="live-date" onchange="saveAutoCutoffDate()">
+            <span class="live-unit">只下载该日期之后的内容</span>
+          </div>
+          <div class="live-cfg-row">
+            <label class="auto-check-label">
+              <input type="checkbox" id="autoScheduleToggle" onchange="toggleAutoSchedule()">
+              <span>定时检查</span>
+            </label>
+            <select id="autoIntervalSel" class="live-sel" onchange="saveAutoInterval()" disabled>
+              <option value="300">5 分钟</option>
+              <option value="600">10 分钟</option>
+              <option value="900">15 分钟</option>
+              <option value="1800" selected>30 分钟</option>
+              <option value="3600">1 小时</option>
+              <option value="7200">2 小时</option>
+              <option value="21600">6 小时</option>
+            </select>
+          </div>
         </div>
-        <div class="auto-date-row mt8">
-          <label class="auto-check-label">
-            <input type="checkbox" id="autoScheduleToggle" onchange="toggleAutoSchedule()">
-            <span>定时检查</span>
-          </label>
-          <select id="autoIntervalSel" onchange="saveAutoInterval()" disabled>
-            <option value="300">5 分钟</option>
-            <option value="600">10 分钟</option>
-            <option value="900">15 分钟</option>
-            <option value="1800" selected>30 分钟</option>
-            <option value="3600">1 小时</option>
-            <option value="7200">2 小时</option>
-            <option value="21600">6 小时</option>
-          </select>
-        </div>
+
         <!-- 高级设置（分P集数上限已统一到下载设置） -->
-        <div class="auto-adv-block">
-          <div class="auto-adv-title">高级设置</div>
-          <div class="auto-adv-row">
+        <div class="sync-block">
+          <div class="sync-block-head">
+            <span class="auto-section-title">高级设置</span>
+          </div>
+          <div class="live-cfg-row">
             <label class="auto-adv-label">
               <span class="adv-name">风控冷却</span>
               <input type="number" id="autoCooldown" class="auto-adv-input" min="0" placeholder="30">
@@ -2559,8 +3347,8 @@
           <div class="auto-adv-foot">完成通知：webhook/Server酱，逗号分隔，留空关闭</div>
         </div>
         <!-- 实时日志面板 -->
-        <div class="auto-log-block">
-          <div class="auto-log-head">
+        <div class="sync-block">
+          <div class="sync-block-head">
             <span class="auto-section-title">实时日志 <span class="auto-run-pill" id="autoRunPill"><i class="dot"></i><span id="autoRunText">空闲</span></span></span>
             <span class="auto-log-actions">
               <button class="btn-text" onclick="exportAutoLog()">导出</button>
@@ -2581,6 +3369,115 @@
         <button class="history-close" onclick="closePagesModal()" title="关闭">&times;</button>
       </div>
       <div id="pagesModalBody"></div>
+    </div>
+  </div>
+
+  <!-- 下载 UP 全部：范围选择弹窗
+       按钮文案固定为「下载 UP 全部」，具体下载哪些类型在这里选。
+       这样按钮名不会与 Tab 名「全部动态」里的"全部"撞语义。 -->
+  <!-- 直播录制弹窗 -->
+  <!-- 直播录制弹窗：结构与样式对齐「网盘同步」—— sync-block 卡片 +
+       auto-section-title 小标题 + sync-pill 状态胶囊 + auto-check-label 开关，
+       避免与本项目其它模块出现两套视觉语言。 -->
+  <div class="modal-overlay" id="liveModal" onclick="if(event.target===this)closeLiveModal()">
+    <div class="modal sync-modal">
+      <div class="auto-modal-head">
+        <h3>直播录制</h3>
+        <button class="history-close" onclick="closeLiveModal()" title="关闭">&times;</button>
+      </div>
+      <div class="auto-modal-body">
+        <div class="sync-status" id="liveStatusBox"></div>
+
+        <div class="sync-block">
+          <div class="sync-block-head">
+            <span class="auto-section-title">录制设置</span>
+            <span class="live-status-pill" id="liveCfgState"></span>
+          </div>
+          <label class="auto-check-label">
+            <input type="checkbox" id="liveEnabled">
+            <span>开启自动录播（监控 UP 开播即录）</span>
+          </label>
+          <div class="live-cfg-row">
+            <label class="auto-adv-input-label" for="liveQn">画质</label>
+            <select id="liveQn" class="live-sel">
+              <option value="10000">原画</option>
+              <option value="400">蓝光</option>
+              <option value="250">超清</option>
+              <option value="150">高清</option>
+              <option value="80">流畅</option>
+            </select>
+            <label class="auto-adv-input-label" for="liveSegment">分段</label>
+            <input type="number" id="liveSegment" class="auto-adv-input" min="0" max="360" step="5" value="30">
+            <span class="live-unit">分钟</span>
+          </div>
+          <div class="live-cfg-row">
+            <label class="auto-adv-input-label" for="liveDelay">断流重连</label>
+            <input type="number" id="liveDelay" class="auto-adv-input" min="5" max="600" step="5" value="30">
+            <span class="live-unit">秒</span>
+            <label class="auto-adv-input-label" for="liveMaxRetry">最多重连</label>
+            <input type="number" id="liveMaxRetry" class="auto-adv-input" min="0" max="100" value="10">
+            <span class="live-unit">次</span>
+          </div>
+          <div class="live-cfg-row" style="margin-top:4px;">
+            <label class="auto-adv-input-label" for="liveRecordDir">保存位置</label>
+            <input type="text" id="liveRecordDir" class="live-dir-input"
+                   placeholder="留空 = 下载目录/live">
+          </div>
+          <div class="auto-adv-foot" id="liveRecordDirHint"></div>
+          <div class="auto-adv-foot">
+            分段填 0 表示整场一个文件；断流重连仅针对「流中断但人还在播」的情况。
+          </div>
+          <div class="account-row-actions" style="margin-top:8px;">
+            <button class="btn-primary" onclick="saveLiveConfig()">保存设置</button>
+          </div>
+        </div>
+
+        <div class="sync-block">
+          <div class="sync-block-head">
+            <span class="auto-section-title">手动录制</span>
+          </div>
+          <div class="sync-auth-form">
+            <input type="text" id="liveManualMid" placeholder="输入 UP 主 UID（纯数字）">
+            <button class="btn-secondary" onclick="liveStartManual()">开始录制</button>
+          </div>
+          <div class="auto-adv-foot">录到「下载目录/live/UP名/」下，原流直录 .flv 不转码。</div>
+        </div>
+
+        <div class="sync-block">
+          <div class="sync-block-head">
+            <span class="auto-section-title">录制任务</span>
+          </div>
+          <div id="liveSessions" class="live-sessions"></div>
+        </div>
+
+        <div class="sync-block">
+          <div class="sync-block-head">
+            <span class="auto-section-title">实时日志</span>
+            <button class="btn-text" onclick="clearLiveLog()">清空显示</button>
+          </div>
+          <div id="liveLog" class="auto-log"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="dlAllModal" onclick="if(event.target===this)closeDlAllModal()">
+    <div class="modal" style="width:440px;">
+      <div class="modal-header" style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
+        <h3 style="margin-bottom:0;"><svg class="i"><use href="#ic-folder"/></svg>下载 UP 全部</h3>
+        <button class="history-close" onclick="closeDlAllModal()" title="关闭">&times;</button>
+      </div>
+      <p class="cookie-hint" style="margin-bottom:10px;">
+        选择要下载的内容范围。每批最多汇总 100 条未下载内容，可重复点击继续向后翻。
+      </p>
+      <div class="dyn-scope-group" id="dlAllScopeGroup"></div>
+      <div class="auto-adv-foot" style="margin-top:10px;">
+        受「下载设置 → 下载类型」限制：那里被禁用的类型不会出现在此列表中。
+      </div>
+      <div class="account-row-actions" style="margin-top:14px;">
+        <button class="btn-primary" onclick="confirmDlAllScope()">开始下载</button>
+        <button class="btn-secondary" onclick="closeDlAllModal()">取消</button>
+      </div>
     </div>
   </div>
 
@@ -2614,6 +3511,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261210-icons1"></script>
+  <script src="/static/app.js?v=20261211-fixes1"></script>
 </body>
 </html>

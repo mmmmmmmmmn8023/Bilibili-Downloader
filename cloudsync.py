@@ -6,47 +6,54 @@ cloudsync.py - 下载目录 → 百度网盘 自动同步
 实现方式（刻意做得「笨」但可靠）：
   1. 后台线程定时【扫描】下载目录，找出新文件，而不是在下载代码里
      逐个埋钩子 —— 这样历史文件、手动放进目录的文件、同步失败重试都能覆盖到。
-  2. 用 bypy（百度网盘的第三方命令行客户端）上传，子进程调用，失败不影响主服务。
+  2. 传输层用本项目自研的 blblbdy（见 blblbdy.py），失败不影响主服务。
   3. 每个文件的同步状态落 SQLite（sync_files 表）：已完成的不会重复上传，
      失败的按次数退避重试；服务重启后状态不丢。
   4. 只上传"稳定"的文件：mtime 距今不足 settle_seconds 的先跳过，避免把
      正在写入的文件传上去（下载本身有临时目录，这里只是双保险）。
 
-bypy 的路径语义（容易踩坑，务必注意）：
-  bypy 只能操作 /apps/bypy 这一个应用目录，命令行里写 `bilibili` 实际就是
-  /apps/bypy/bilibili；写 `/apps/bypy/bilibili` 会变成
-  /apps/bypy/apps/bypy/bilibili。所以配置里 remote_dir 一律存【相对路径】。
+传输层为什么从 bypy 换成 blblbdy：
+  bypy 的分片上传调的是已废弃的 /rest/2.0/pcs/file 且缺 uploadid，百度一律回
+  31064 "file is not authorized"，被 bypy 误报成 "Slice MD5 mismatch"，导致
+  大于 20MB 的视频永远传不上去。曾经的绕过办法是把 --slice 调大到 300MB 让
+  所有文件走整文件上传，但那样速度只有 0.47MB/s 且 >300MB 仍失败。
+  blblbdy 按百度现行 xpan 协议重写（precreate → superfile2 → create），
+  实测 4–6MB/s，任意大小都能传。本文件已不含 bypy 代码。
 
-授权：百度网盘走 OAuth 设备码（redirect_uri=oob）。
+路径语义：
+  远端根目录是 /apps/<app_dir_name>，默认 app_dir_name="bypy" 以沿用已有数据。
+  配置里 remote_dir 存【相对路径】（如 bilibili），代码负责拼成
+  /apps/bypy/bilibili/...。
+
+授权：百度网盘 OAuth。
   - `auth_url()` 生成授权链接，用户在浏览器里打开、登录、复制授权码；
-  - `authorize(code)` 把授权码喂给 `bypy info`，成功后 token 落在
-    <config_dir>/bypy.json，之后所有命令都免授权。
+  - `authorize(code)` 用应用自己的 SecretKey 直接向百度官方 token 端点兑换
+    （bypy 当年没有 SecretKey，只能靠它的中转服务器，而那些早已下线）。
 """
 
 import json
 import os
-import subprocess
-import sys
 import threading
 import time
 import uuid
 
 import db  # 同步配置读写全部走 db 存储层（原 sync.json 已移除，仅启动时一次性导入）
 
-# 页面里展示/校验用的常量
-APPS_ROOT = "/apps/bypy"
-REMOTE_DEFAULT = "bilibili"
+# blblbdy 是本项目自带的百度网盘客户端（见 blblbdy.py），已彻底取代 bypy：
+# 项目不再依赖 bypy 这个第三方包，也不再以子进程方式调用它。
+try:
+    import blblbdy as _blblbdy
+except Exception:                                    # pragma: no cover
+    _blblbdy = None
 
-# bypy 内嵌的应用 key（1.8.9）。可用环境变量覆盖，便于换成自己的应用。
-_DEFAULT_API_KEY = "q8WE4EpCsau1oS0MplgMKNBn"
-_MADE_DIRS_TTL = 1800  # 远端目录缓存半小时，过期后重新 mkdir（外部删除可恢复）
-AUTH_URL = ("https://openapi.baidu.com/oauth/2.0/authorize"
-            "?client_id={key}&response_type=code&redirect_uri=oob&scope=basic+netdisk")
+# 页面里展示/校验用的常量
+APPS_ROOT = "/apps/bypy"     # 默认应用目录（沿用历史数据；可用 app_dir_name 覆盖）
+REMOTE_DEFAULT = "bilibili"
 
 DEFAULT_CONFIG = {
     "enabled": False,               # 总开关：默认关闭，避免刚部署就刷网盘
-    "remote_dir": REMOTE_DEFAULT,   # 相对 /apps/bypy 的目标目录
-    "bypy_config_dir": "",          # 空 = <程序目录>/.bypy
+    "remote_dir": REMOTE_DEFAULT,   # 相对应用根目录的目标目录
+    "app_dir_name": "bypy",         # 应用目录名：远端路径为 /apps/<app_dir_name>
     "interval_seconds": 60,         # 扫描间隔
     "settle_seconds": 300,          # 文件最后修改后至少等这么久才上传
     "on_dup": "overwrite",           # 远端已存在同名文件时：overwrite（内容变了要覆盖）/ skip
@@ -115,7 +122,9 @@ def normalize_config(cfg):
     out["remote_dir"] = sm or REMOTE_DEFAULT
     out["exclude_suffixes"] = [str(x).strip().lower() for x in (out.get("exclude_suffixes") or [])
                                if str(x).strip()]
-    out["bypy_config_dir"] = str(out.get("bypy_config_dir") or "").strip()
+    # 应用目录名：只允许单层目录名，避免拼出 /apps/a/b 这种非法路径
+    ad = str(out.get("app_dir_name") or "").strip().strip("/")
+    out["app_dir_name"] = (ad.split("/")[0] if ad else "") or DEFAULT_CONFIG["app_dir_name"]
     return out
 
 
@@ -150,10 +159,11 @@ class CloudSync:
         self._wake = threading.Event()
         self._thread = None
         self._busy = False
-        self._made_dirs = {}         # 远端目录 -> 上次 mkdir 时间（带 TTL）
-        self._made_dirs_at = 0.0
         self._last = {"ts": 0, "found": 0, "uploaded": 0, "failed": 0, "skipped": 0,
                       "error": ""}
+        # 本轮实时进度（供前端状态指示器显示「同步中 3/9」）。
+        # 与 _last 的区别：_last 是「上一轮跑完的结果」，这个是「正在进行到哪」。
+        self._progress = {"done": 0, "total": 0, "name": "", "err": ""}
         self._logs = []              # [(id, ts, level, text)] 最近 50 条
         self._log_seq = 0            # 日志自增 id，供前端增量轮询
         self._fresh = {}             # path|dir -> 标记时间（下载完成后跳过 settle 等待）
@@ -207,14 +217,14 @@ class CloudSync:
 
     def _public_config(self, cfg):
         out = dict(cfg)
-        out["config_dir"] = self.config_dir(cfg)
-        out["remote_display"] = APPS_ROOT + "/" + (cfg.get("remote_dir") or REMOTE_DEFAULT)
+        out["token_file"] = self.token_file(cfg)
+        out["remote_display"] = ("/apps/" + self.app_dir_name(cfg) + "/"
+                                 + (cfg.get("remote_dir") or REMOTE_DEFAULT))
         return out
 
-    def config_dir(self, cfg=None):
-        cfg = cfg or self._load()
-        d = (cfg.get("bypy_config_dir") or "").strip()
-        return os.path.abspath(d) if d else os.path.join(self.base_dir, ".bypy")
+    def token_file(self, cfg=None):
+        """授权 token 的落盘位置（blblbdy 管理，权限 600）。"""
+        return os.path.join(self.base_dir, ".blblbdy_token.json")
 
     # ---------------------------- 状态 ----------------------------
     def _log(self, level, text):
@@ -231,23 +241,14 @@ class CloudSync:
             return []
 
     def installed(self):
-        try:
-            import importlib.util
-            return importlib.util.find_spec("bypy") is not None
-        except Exception:
-            return False
+        """是否具备同步能力。blblbdy 随代码分发，模块在即视为就绪。"""
+        return _blblbdy is not None
 
     def authorized(self, cfg=None):
-        """凭据文件存在且非空、能被解析成 JSON 才算已授权。"""
-        token = os.path.join(self.config_dir(cfg), "bypy.json")
-        try:
-            if os.path.getsize(token) < 32:
-                return False
-            with open(token, "r", encoding="utf-8-sig") as f:
-                data = json.load(f)
-            return isinstance(data, dict) and bool(data)
-        except Exception:
-            return False
+        """凭据文件里能取到 access_token 才算已授权。"""
+        cfg = cfg or self._load()
+        cli = self._client(cfg)
+        return bool(cli is not None and cli.authorized)
 
     def status(self):
         cfg = self._load()
@@ -265,8 +266,10 @@ class CloudSync:
             "ok": True,
             "enabled": bool(cfg.get("enabled")),
             "config": self._public_config(cfg),
-            "config_dir": self.config_dir(cfg),
-            "bypy_installed": self.installed(),
+            "token_file": self.token_file(cfg),
+            # 同步引擎就绪状态（blblbdy 随代码分发，模块在即视为就绪）
+            "engine": "blblbdy",
+            "engine_ready": self.installed(),
             "authorized": self.authorized(cfg),
             "running": bool(self.is_running()),
             "busy": bool(self._busy),
@@ -274,6 +277,9 @@ class CloudSync:
             "counts": db_counts,
             "recent": recent,
             "last_scan": dict(self._last),
+            # 状态指示器：实时进度 + 上一轮错误（凭据失效等）
+            "progress": dict(self._progress),
+            "last_error": (self._last.get("error") or "")[:200],
             "logs": [{"id": i, "ts": int(t), "level": lv, "text": tx} for i, t, lv, tx in self._logs[-20:]],
         }
 
@@ -297,7 +303,10 @@ class CloudSync:
                 # busy = 本轮真的在扫描/上传。前端「同步中/空闲」必须用 busy，
                 # 用 running 会永远显示「同步中」。
                 "running": bool(self.is_running()),
-                "busy": bool(self._busy)}
+                "busy": bool(self._busy),
+                # 状态指示器所需：实时进度 + 上一轮错误（凭据失效等）
+                "progress": dict(self._progress),
+                "last_error": (self._last.get("error") or "")[:200]}
 
     def export_logs(self):
         """导出内存环形缓冲中的全部日志（不是当前 DOM 的 300 行）。"""
@@ -323,7 +332,7 @@ class CloudSync:
         t = threading.Thread(target=self._loop, name="cloudsync", daemon=True)
         t.start()
         self._thread = t
-        self._log("info", f"同步线程已启动，配置目录 {self.config_dir()}")
+        self._log("info", f"同步线程已启动，凭据 {self.token_file()}")
 
     def stop(self):
         self._stop.set()
@@ -368,7 +377,7 @@ class CloudSync:
     def scan_now(self):
         """「立即扫描」：强制跑一轮，不受 enabled 总开关影响（一次性）。"""
         if not self.installed():
-            return {"ok": False, "error": "服务器未安装 bypy，先执行 pip install bypy"}
+            return {"ok": False, "error": "同步引擎不可用：缺少 blblbdy 模块"}
         if not self.authorized():
             return {"ok": False, "error": "尚未授权百度网盘，请先在弹窗里完成授权"}
         with self._lock:
@@ -430,7 +439,7 @@ class CloudSync:
             if not cfg.get("enabled") and not force:
                 return
             if not self.installed():
-                stat["error"] = "未安装 bypy"
+                stat["error"] = "同步引擎不可用：缺少 blblbdy 模块"
                 return
             if not self.authorized(cfg):
                 stat["error"] = "尚未授权百度网盘（先在设置里完成授权）"
@@ -492,10 +501,25 @@ class CloudSync:
                     self._log("info", "本轮同步达到 %ds 时限，剩余 %d 个文件下轮继续"
                               % (_SCAN_TIME_BUDGET, _MAX_UPLOADS_PER_SCAN))
                     break
-                if self._upload_one(cfg, root, path, st, state):
-                    stat["uploaded"] += 1
-                else:
+                # 实时进度：前端据此显示「同步中 3/9 · 文件名」
+                todo_len = len(todo[:_MAX_UPLOADS_PER_SCAN])
+                self._progress = {"done": stat["uploaded"] + stat["failed"],
+                                  "total": todo_len,
+                                  "name": os.path.basename(path)[:60], "err": ""}
+                try:
+                    if self._upload_one(cfg, root, path, st, state):
+                        stat["uploaded"] += 1
+                    else:
+                        stat["failed"] += 1
+                except RuntimeError as e:
+                    # 凭据在扫描途中失效：立即中止本轮，不再逐个文件重复失败。
+                    msg = str(e) or "上传异常"
+                    if "重新授权" in msg:
+                        stat["error"] = msg
+                        self._log("error", f"同步中止：{msg}")
+                        break
                     stat["failed"] += 1
+                    self._log("warn", f"上传失败：{msg}")
 
             # 按「保留天数」清理已上传的本地文件（delete_local=true 且天数>0 时才做）
             try:
@@ -510,6 +534,10 @@ class CloudSync:
             with self._lock:
                 self._busy = False
                 self._last = stat
+                # 本轮结束：保留最终计数，name 清空；err 留上一轮的错误供指示器显示
+                self._progress = {"done": stat["uploaded"] + stat["failed"],
+                                  "total": stat["found"],
+                                  "name": "", "err": stat.get("error") or ""}
 
     @staticmethod
     def _prune_empty_dirs(start, base, keep_last=False):
@@ -580,17 +608,11 @@ class CloudSync:
         try:
             if not self._ensure_remote_dir(cfg, os.path.dirname(remote_file)):
                 raise RuntimeError("创建远端目录失败")
-            # 文件 previously 上传过且内容变了（size/mtime 与记录不符）时强制覆盖，
-            # 否则 on_dup=skip 会让 bypy 跳过实际传输却返回成功 → 云端永远停在旧版本。
-            changed = (prev_state.get("status") in ("done", "failed", "pending")
-                       and (int(prev_state.get("size") or -1) != st.st_size
-                            or abs(float(prev_state.get("mtime") or 0) - st.st_mtime) >= 1.0))
-            on_dup = "overwrite" if changed else (cfg.get("on_dup") or "overwrite")
-            rc, out = self._run_bypy(cfg, ["--on-dup", on_dup,
-                                           "upload", path, remote_file],
-                                     timeout=int(cfg.get("upload_timeout") or 600))
-            if rc != 0:
-                raise RuntimeError(_tail(out) or f"bypy 退出码 {rc}")
+            ok, err = self._upload_file(
+                cfg, path, remote_file,
+                timeout=int(cfg.get("upload_timeout") or 600))
+            if not ok:
+                raise RuntimeError(err or "上传失败")
             self._db.sync_upsert(path, st.st_size, st.st_mtime, "done",
                                  remote_file, "", 0)  # 成功后清零失败计数
             self._log("info", f"已上传 {rel} → {APPS_ROOT}/{remote_file}")
@@ -688,120 +710,146 @@ class CloudSync:
             self._log("info", "按保留 %d 天清理本地文件 %d 个" % (retention, removed))
         return removed
 
-    def _ensure_remote_dir(self, cfg, remote_dir):
-        """递归创建远端目录（bypy mkdir 只建一级），进程内缓存已建过的。"""
-        parts = [p for p in (remote_dir or "").split("/") if p]
-        cur = ""
-        for p in parts:
-            cur = f"{cur}/{p}" if cur else p
-            key = (self.config_dir(cfg), cur)
-            now = time.time()
-            if now - self._made_dirs_at > _MADE_DIRS_TTL:
-                self._made_dirs.clear()
-                self._made_dirs_at = now
-            if self._made_dirs.get(key, 0) > now - _MADE_DIRS_TTL:
-                continue
-            rc, out = self._run_bypy(cfg, ["mkdir", cur], timeout=120)
-            # 目录已存在时 bypy 返回非 0，视为成功
-            if rc != 0 and "exist" not in (out or "").lower():
-                self._log("warn", f"mkdir {cur} 失败：{_tail(out)}")
-                return False
-            self._made_dirs[key] = now
-        return True
+    # ---------------- 上传（经 blblbdy）----------------
+    # blblbdy 按百度现行 xpan 协议实现分片上传，实测 4–6MB/s，任意大小都支持。
 
-    # ---------------------------- bypy 调用 ----------------------------
-    def _bypy_cmd(self):
-        return [sys.executable, "-m", "bypy"]
+    def _app_credentials(self):
+        """读取百度应用凭据（自己的应用，不再用 bypy 内嵌的第三方 key）。
 
-    def _prepare_config_dir(self, cfg):
-        cdir = self.config_dir(cfg)
-        os.makedirs(cdir, exist_ok=True)
-        # 预置 lastUpdateCheck，跳过 bypy 联网检查更新（国内会卡住很久）
-        path = os.path.join(cdir, "bypy.setting.json")
-        data = {}
-        if os.path.exists(path):
-            try:
-                with open(path, "r", encoding="utf-8-sig") as f:
-                    data = json.load(f)
-            except Exception:
-                data = {}
-        if not isinstance(data, dict):
-            data = {}
-        if not data.get("lastUpdateCheck"):
-            data["lastUpdateCheck"] = int(time.time())
-            try:
-                with open(path, "w", encoding="utf-8") as f:
-                    json.dump(data, f)
-            except OSError:
-                pass
-        return cdir
-
-    def _run_bypy(self, cfg, args, timeout=600, stdin_text=None):
-        cdir = self._prepare_config_dir(cfg)
-        cmd = [*self._bypy_cmd(), "--config-dir", cdir, *args]
-        env = os.environ.copy()
-        env.setdefault("PYTHONIOENCODING", "utf-8")
-        env.setdefault("PYTHONUNBUFFERED", "1")
+        优先级：环境变量 > <程序目录>/.baidu_app.json。
+        """
+        key = os.environ.get("BILI_DL_BAIDU_KEY") or ""
+        sec = os.environ.get("BILI_DL_BAIDU_SECRET") or ""
+        if key and sec:
+            return key, sec
+        p = os.path.join(self.base_dir, ".baidu_app.json")
         try:
-            proc = subprocess.run(cmd, input=stdin_text, capture_output=True,
-                                  text=True, encoding="utf-8", errors="replace",
-                                  timeout=timeout, env=env, cwd=self.base_dir)
-            out = (proc.stdout or "") + (proc.stderr or "")
-            return proc.returncode, out
-        except subprocess.TimeoutExpired:
-            return 124, f"bypy 超时（{timeout}s）：{' '.join(args[:3])}"
-        except FileNotFoundError:
-            return 127, "找不到 Python 解释器或 bypy 模块"
+            with open(p, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            return str(d.get("api_key") or ""), str(d.get("secret_key") or "")
+        except Exception:
+            return "", ""
+
+    def _client(self, cfg=None):
+        """构造（并缓存）blblbdy 客户端。凭据未配置时返回 None。"""
+        if _blblbdy is None:
+            return None
+        cfg = cfg or self._load()
+        ck = (self.base_dir, self.app_dir_name(cfg))
+        cached = getattr(self, "_client_cache", None)
+        if cached and cached[0] == ck and cached[1] is not None:
+            return cached[1]
+        key, sec = self._app_credentials()
+        cli = None
+        if key and sec:
+            token_file = os.path.join(self.base_dir, ".blblbdy_token.json")
+            try:
+                cli = _blblbdy.Blblbdy(
+                    key, sec, token_file=token_file,
+                    app_dir_name=self.app_dir_name(cfg),
+                    timeout=int(cfg.get("upload_timeout") or 120),
+                    log=lambda lv, m: self._log(lv if lv in ("info", "warn", "error") else "info", m))
+            except Exception as e:
+                self._log("warn", f"blblbdy 初始化失败：{e}")
+                cli = None
+        self._client_cache = (ck, cli)
+        return cli
+
+    def app_dir_name(self, cfg=None):
+        """应用目录名（远端路径为 /apps/<name>）。默认 bypy 以沿用历史数据。"""
+        cfg = cfg or self._load()
+        v = str(cfg.get("app_dir_name") or "").strip().strip("/")
+        return v or "bypy"
+
+    def _ensure_remote_dir(self, cfg, remote_dir):
+        """创建远端目录（相对应用根目录，如 bilibili/好chi）。
+
+        交给 blblbdy：它内部逐级检查存在性后再 create。
+        百度对已存在目录不会报错而是自动改名加时间戳，不检查会堆垃圾目录。
+        """
+        cli = self._client(cfg)
+        if cli is None:
+            self._log("error", "blblbdy 模块不可用，无法创建远端目录")
+            return False
+        try:
+            cli.mkdir(cli.app_root.rstrip("/") + "/" + (remote_dir or "").strip("/"))
+            return True
         except Exception as e:
-            return 1, str(e)
+            self._log("warn", f"mkdir {remote_dir} 失败：{e}")
+            return False
+
+    def _upload_file(self, cfg, local_path, remote_file, timeout=600):
+        """上传单个文件到远端 <应用根>/<remote_file>，返回 (ok, 错误信息)。
+
+        全部交给 blblbdy：它按百度现行 xpan 协议分片上传
+        （precreate → superfile2 → create），自动处理分片域名故障切换与秒传。
+        """
+        cli = self._client(cfg)
+        if cli is None:
+            return False, "blblbdy 模块不可用，无法上传"
+
+        def _progress(done, total, name):
+            self._progress = {"done": done, "total": total, "name": name, "err": ""}
+
+        try:
+            cli.upload(local_path, remote_file, timeout=timeout,
+                       on_progress=_progress)
+            return True, ""
+        except Exception as e:
+            return False, str(e)[:300] or "上传失败"
 
     # ---------------------------- 授权 ----------------------------
     def auth_url(self):
-        key = os.environ.get("BAIDU_API_KEY") or _DEFAULT_API_KEY
-        return AUTH_URL.format(key=key)
+        """授权页地址（用本项目自己的应用凭据生成）。"""
+        cli = self._client()
+        if cli is None:
+            raise RuntimeError("blblbdy 模块不可用，无法生成授权链接")
+        return cli.authorize_url()
 
     def authorize(self, code):
-        """用用户粘贴的授权码换取 token。授权码长度约 32 字符。"""
+        """用用户粘贴的授权码换取 token。
+
+        blblbdy 直接用应用自己的 SecretKey 向百度官方 token 端点兑换，
+        不依赖任何第三方中转服务器。
+        """
         code = (code or "").strip()
         if len(code) < 16:
             return {"ok": False, "error": "授权码看起来不完整，请重新复制"}
         cfg = self._load()
-        if not self.installed():
-            return {"ok": False, "error": "服务器未安装 bypy"}
-        rc, out = self._run_bypy(cfg, ["info"], timeout=120, stdin_text=code + "\n")
-        ok = self.authorized(cfg)
-        if rc != 0 or not ok:
-            self._log("error", f"授权失败：{_tail(out)}")
-            return {"ok": False, "error": _tail(out) or "授权失败，请检查授权码是否过期"}
+        cli = self._client(cfg)
+        if cli is None:
+            return {"ok": False, "error": "blblbdy 模块不可用，无法授权"}
+        try:
+            cli.authorize_code(code)
+        except Exception as e:
+            self._log("error", f"授权失败：{e}")
+            return {"ok": False, "error": str(e) or "授权失败，请检查授权码是否过期"}
         self._log("info", "百度网盘授权成功")
+        # 授权成功即清掉上一轮「需要授权」的错误，否则指示器会一直红着。
+        with self._lock:
+            if self._last.get("error"):
+                self._last["error"] = ""
+                self._progress["err"] = ""
         self.kick()
         return {"ok": True, "message": "授权成功，已保存凭据"}
 
     def reset_auth(self):
-        """取消百度网盘授权（删除 bypy.json 凭据）。
-
-        以前这个方法没有任何调用点，等于死代码：用户想换账号只能ssh上去手工
-        删文件。现已接到 POST /api/sync/reset_auth。
-        """
-        cfg = self._load()
-        token = os.path.join(self.config_dir(cfg), "bypy.json")
+        """取消百度网盘授权（删除本地 token 文件），用于更换账号。"""
+        cli = self._client()
         removed = False
-        try:
-            if os.path.exists(token):
-                os.remove(token)
-                removed = True
-        except OSError as e:
-            self._log("error", f"删除网盘凭据失败：{e}")
-            return {"ok": False, "error": f"删除凭据失败：{e}"}
+        # 优先走 blblbdy 的 token 路径；同时清掉历史 bypy 残留，避免误判为已授权
+        for token in (self.token_file(),
+                      os.path.join(self.base_dir, ".bypy", "bypy.json")):
+            try:
+                if os.path.exists(token):
+                    os.remove(token)
+                    removed = True
+            except OSError as e:
+                self._log("error", f"删除网盘凭据失败：{e}")
+                return {"ok": False, "error": f"删除凭据失败：{e}"}
+        if cli is not None:
+            cli._token = None
+            cli._token_loaded = True
+        self._client_cache = (None, None)   # 让下次重新读 token
         self._log("info", "已取消百度网盘授权" + ("（凭据已删除）" if removed else "（原本就未授权）"))
         return {"ok": True, "removed": removed}
-
-
-def _tail(text, limit=400):
-    """取输出最后一段有效内容，用于错误提示。"""
-    if not text:
-        return ""
-    lines = [ln.strip() for ln in str(text).replace("\r", "\n").split("\n") if ln.strip()]
-    if not lines:
-        return ""
-    return " | ".join(lines[-3:])[:limit]
