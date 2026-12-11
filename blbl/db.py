@@ -50,7 +50,10 @@ import sqlite3
 
 SCHEMA_VERSION = 3
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+# 本文件在 blbl/ 包内，程序根目录是它的上一层。
+# data/、config.json、bili_history.db 等运行时产物都相对程序根目录，
+# 不能因为模块搬家而跟着挪进 blbl/。
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _resolve_data_dir():

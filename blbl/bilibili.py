@@ -108,7 +108,10 @@ MIXIN_KEY_ENC_TAB = [
 # ========================================================
 # 项目内置 ffmpeg 目录（Windows 单机版自带）；本分支没有该目录时，
 # 由下面的 find_ffmpeg() 经 PATH 回退到系统 ffmpeg，功能不受影响。
-_FFMPEG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ffmpeg")
+# 服务器版走 PATH 里的 ffmpeg；这里的回退目录相对【程序根目录】，
+# 因为本文件已在 blbl/ 包内，直接取 __file__ 会少算一层。
+_FFMPEG_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ffmpeg")
 _FFMPEG_PATH = os.path.join(_FFMPEG_DIR, "ffmpeg.exe")
 
 

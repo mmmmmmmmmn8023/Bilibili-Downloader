@@ -1,20 +1,29 @@
 # 白名单模式：默认忽略一切，只放行项目文件。
-# 新增文件若未入库，必须在这里加一行 !/文件名，否则 git 看不见它。
+# 新增文件若未入库，必须在这里加一行 !/路径，否则 git 看不见它。
 
 /*
 !/.gitignore
 !/LICENSE
 !/README.md
-!/bilibili.py
-!/cloudsync.py
-!/blblbdy.py
-!/liverecord.py
-!/db.py
-!/server.py
+!/server.py            # 唯一入口，留在根目录
 !/requirements.lock.txt
-!/static/
+!/blbl/                # 业务模块包（按类型归拢）
+
+# blbl/ 内部同样白名单
+/blbl/*
+!/blbl/__init__.py
+!/blbl/bilibili.py
+!/blbl/db.py
+!/blbl/cloudsync.py
+!/blbl/blblbdy.py
+!/blbl/liverecord.py
+
+!/static/              # 前端静态资源（URL 仍为 /static/）
 
 # static/ 内部同样白名单
 /static/*
 !/static/app.js
 !/static/index.html
+
+# tools/ 是本地开发辅助脚本（gen_styleguide.py / check_styleguide.py），
+# 故意不入库：它们只用于本地生成样式总览页，不随代码分发。

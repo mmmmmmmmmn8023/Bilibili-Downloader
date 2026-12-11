@@ -37,12 +37,12 @@ import threading
 import time
 import uuid
 
-import db  # 同步配置读写全部走 db 存储层（原 sync.json 已移除，仅启动时一次性导入）
+from . import db  # 同步配置读写全部走 db 存储层（原 sync.json 已移除，仅启动时一次性导入）
 
 # blblbdy 是本项目自带的百度网盘客户端（见 blblbdy.py），已彻底取代 bypy：
 # 项目不再依赖 bypy 这个第三方包，也不再以子进程方式调用它。
 try:
-    import blblbdy as _blblbdy
+    from . import blblbdy as _blblbdy
 except Exception:                                    # pragma: no cover
     _blblbdy = None
 

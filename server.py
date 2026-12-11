@@ -26,11 +26,13 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 import urllib.request
 
-import bilibili
-import db
-import cloudsync
-import liverecord
-from bilibili import (
+# 业务模块统一放在 blbl/ 包内（按类型归拢），入口 server.py 留在根目录。
+# 宝塔/命令行启动指向的仍是 <程序目录>/server.py，故 BASE_DIR 语义不变。
+from blbl import bilibili
+from blbl import db
+from blbl import cloudsync
+from blbl import liverecord
+from blbl.bilibili import (
     BilibiliAPI, download_tasks, update_task, sanitize_filename, dyn_folder_type_from_dynamic,
     DownloadCancelled, cancel_task, is_cancelled, clear_cancel, _classify_error, tasks_lock,
     get_task, snapshot_tasks, TASK_ACTIVE_STATUS,

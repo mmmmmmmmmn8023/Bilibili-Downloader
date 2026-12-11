@@ -9,17 +9,32 @@ B站 视频 / 动态下载工具。搜索 UP主即可批量下载投稿视频与
 
 ## 文件
 
+按类型分目录：入口留在根目录，业务模块收进 `blbl/` 包，前端在 `static/`，
+本地开发脚本在 `tools/`（不入库）。
+
 ```
-server.py             HTTP 服务 / 路由 / 历史与配置 API / 下载调度
-bilibili.py           B站 API 调用与下载、合并逻辑
-db.py                 SQLite 存储层（下载历史、配置、任务队列、同步状态）
-cloudsync.py          百度网盘同步调度（扫描 / 状态 / 重试）
-blblbdy.py            百度网盘客户端（分片上传 / 文件管理，替代 bypy）
-liverecord.py         直播录制（开播检测、ffmpeg 录制、分段落盘）
-static/index.html     前端页面
-static/app.js         前端逻辑
-requirements.lock.txt 全部依赖锁版本，装依赖只用这个
+server.py              入口：HTTP 服务 / 路由 / API / 下载调度
+requirements.lock.txt  全部依赖锁版本，装依赖只用这个
+
+blbl/                  业务模块包（import 时用 from blbl import ...）
+  __init__.py
+  bilibili.py          B站 API 调用与下载、合并逻辑
+  db.py                SQLite 存储层（下载历史、配置、任务队列、同步状态）
+  cloudsync.py         百度网盘同步调度（扫描 / 状态 / 重试）
+  blblbdy.py           百度网盘客户端（分片上传 / 文件管理，替代 bypy）
+  liverecord.py        直播录制（开播检测、ffmpeg 录制、分段落盘）
+
+static/                前端（HTTP 路径仍是 /static/...）
+  index.html
+  app.js
+
+tools/                 本地开发脚本，故意不入库
+  gen_styleguide.py    从 index.html 抽取样式生成 styleguide.html
+  check_styleguide.py  校验 styleguide.html 是否与源码同步
 ```
+
+运行时自动生成 `data/`（数据库）、`logs/`（日志）、`downloads/`（下载文件）、
+`live/`（直播录制）与 `.blblbdy_token.json`（网盘授权令牌）。
 
 运行时自动生成 `data/`（数据库）、`logs/`（日志）、`downloads/`（下载文件）。
 
@@ -239,7 +254,7 @@ file_template   = (:pubdate 未知日期)-avTitle
 
 ## 网盘同步
 
-下载完成后自动同步到百度网盘，由本项目自带的 `blblbdy`（见 `blblbdy.py`）上传，
+下载完成后自动同步到百度网盘，由本项目自带的 `blblbdy`（见 `blbl/blblbdy.py`）上传，
 失败不影响主服务。
 
 > **传输层不是 bypy。** bypy 的分片上传调用的是已废弃的 `/rest/2.0/pcs/file` 端点且缺

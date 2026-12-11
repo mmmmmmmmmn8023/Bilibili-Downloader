@@ -33,7 +33,7 @@ import shutil
 import threading
 import subprocess
 
-import bilibili
+from . import bilibili
 
 
 # 默认配置（存在 app_config 的 live_* 键里）
