@@ -1,0 +1,26 @@
+# 自动生成，请勿手改。用途：锁死全部传递依赖，保证换机器/重装后版本一致。
+# 生成方式： pip install --dry-run --ignore-installed --report 解析直接依赖的完整闭包
+# 生成时间： 2026-12-09 09:14:39 CST ｜ 目标 Python 3.13/3.14 ｜ linux x86_64
+#
+#   pip install -r requirements.lock.txt
+#
+# 依赖闭包只有 14 个包：4 个直接依赖（curl_cffi / qrcode / Pillow / bypy）+ 10 个传递依赖。
+# 注：托管平台可能额外往虚拟环境里装 uWSGI/uvicorn/hypercorn 等 WSGI/ASGI 服务器，
+#     那些不是本项目依赖，故意不写进这里。
+#
+# 安全审计：pip-audit --path <site-packages> → No known vulnerabilities found
+#
+bypy==1.7.0
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.3
+curl_cffi==0.17.0
+dill==0.4.1
+idna==3.21
+multiprocess==0.70.19
+pillow==13.0.0
+pycparser==3.12
+qrcode==8.2
+requests==2.34.2
+requests-toolbelt==1.0.0
+urllib3==2.8.0

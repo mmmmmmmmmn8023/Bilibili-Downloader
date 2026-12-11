@@ -1,0 +1,18 @@
+# 白名单模式：默认忽略一切，只放行项目文件。
+# 新增文件若未入库，必须在这里加一行 !/文件名，否则 git 看不见它。
+
+/*
+!/.gitignore
+!/LICENSE
+!/README.md
+!/bilibili.py
+!/cloudsync.py
+!/db.py
+!/server.py
+!/requirements.lock.txt
+!/static/
+
+# static/ 内部同样白名单
+/static/*
+!/static/app.js
+!/static/index.html
