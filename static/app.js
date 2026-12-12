@@ -212,7 +212,7 @@ async function doSearch() {
   const input = document.getElementById("searchInput");
   const query = input.value.trim();
   if (!query) {
-    alert("请输入 UP 主 UID、主页链接或昵称");
+    await askNotice({ message: "请输入 UP 主 UID、主页链接或昵称" });
     return;
   }
   // 不再强制要求 UID / 链接格式：不是这两种就按「昵称」搜索。
@@ -560,7 +560,7 @@ function renderFavUps() {
     box.innerHTML = `<span class="fav-up-empty">还没有收藏的UP主，搜索后点「收藏当前」即可加入</span>`;
     return;
   }
-  box.innerHTML = favUps.map((u) => {
+  const items = favUps.map((u) => {
     const uid = String(u.uid);
     const init = (u.name || "?").slice(0, 1);
     const placeholder = `<span class="fav-up-avatar" style="display:${u.face ? "none" : "flex"};align-items:center;justify-content:center;background:#fb7299;color:#fff;font-size:12px;">${escapeHtml(init)}</span>`;
@@ -573,16 +573,53 @@ function renderFavUps() {
       <span class="fav-up-name">${name}</span>
       <span class="fav-up-del" onclick='event.stopPropagation();removeFavUp(${jsAttr(uid)})' title="移除"><svg class="i"><use href="#ic-x"/></svg></span>
     </div>`;
-  }).join("");
+  });
+  box.innerHTML = items.join("");
+  // 判断是否超过两行：折叠态下 scrollHeight > clientHeight 说明内容溢出，
+  // 需要显示「更多」按钮；否则隐藏。展开态下始终显示「收起」。
+  const moreBtn = document.getElementById("favUpMore");
+  if (moreBtn) {
+    if (box.classList.contains("expanded")) {
+      moreBtn.classList.add("visible");
+      moreBtn.textContent = "收起";
+    } else {
+      const overflow = box.scrollHeight > box.clientHeight + 1;
+      moreBtn.classList.toggle("visible", overflow);
+      moreBtn.textContent = "更多";
+    }
+  }
+}
+
+function toggleFavUpExpand() {
+  const box = document.getElementById("favUpList");
+  if (!box) return;
+  box.classList.toggle("expanded");
+  // 重算「更多/收起」按钮显隐
+  const moreBtn = document.getElementById("favUpMore");
+  if (box.classList.contains("expanded")) {
+    if (moreBtn) { moreBtn.classList.add("visible"); moreBtn.textContent = "收起"; }
+  } else {
+    const overflow = box.scrollHeight > box.clientHeight + 1;
+    if (moreBtn) {
+      moreBtn.classList.toggle("visible", overflow);
+      moreBtn.textContent = "更多";
+    }
+  }
 }
 
 function addUp(uid, name, face) {
   uid = String(uid || "").trim();
   if (!uid) return;
   const existed = favUps.some((x) => String(x.uid) === uid);
-  // 去重（按 uid）后置底
+  // 去重（按 uid）
   favUps = favUps.filter((x) => String(x.uid) !== uid);
-  favUps.push({ uid, name: name || ("UID:" + uid), face: face || "" });
+  // 已收藏过 → 置顶（放到数组开头，列表顶部）；新收藏 → 置底（数组末尾）
+  const entry = { uid, name: name || ("UID:" + uid), face: face || "" };
+  if (existed) {
+    favUps.unshift(entry);
+  } else {
+    favUps.push(entry);
+  }
   // 超出上限时裁掉最旧的。以前这里是纯静默截断：用户看到「收藏成功」，
   // 却不知道列表顶部某个 UP 被挤掉了（也是一种"移除"，同样需要告知）。
   let evicted = "";
@@ -596,13 +633,13 @@ function addUp(uid, name, face) {
   if (evicted) {
     showToast(`已收藏 ${name || uid}；超出 ${FAV_UP_LIMIT} 个上限，已移出最早收藏的 ${evicted}`);
   } else {
-    showToast(existed ? "已收藏过该UP主（已置底）" : "收藏成功 · " + (name || ("UID:" + uid)));
+    showToast(existed ? "已置顶 · " + (name || ("UID:" + uid)) : "收藏成功 · " + (name || ("UID:" + uid)));
   }
 }
 
 function addCurrentUp() {
   if (!currentData || !currentData.user || !currentData.user.uid) {
-    alert("请先搜索一个UP主");
+    askNotice({ message: "请先搜索一个UP主" });
     return;
   }
   const u = currentData.user;
@@ -1471,19 +1508,31 @@ async function loadVideoPage(page) {
 
 // ==================== 下载 ====================
 
-function checkDownloadType(label, isCharge, silent) {
-  // 下载类型过滤：权威来自服务端配置（dlPrefs），localStorage 只作离线兜底
+function checkDownloadType(label, isCharge, silent, force) {
+  // 下载类型过滤：权威来自服务端配置（dlPrefs），localStorage 只作离线兜底。
+  // force=true 表示用户已在确认框里选了「仍要下载」，直接放行。
+  // 注意：本函数必须保持同步（13 处调用依赖返回值），所以这里不弹确认框，
+  // 「是否仍要下载」的询问由调用方（downloadVideo / downloadDynamic）负责。
+  if (force) return true;
   const types = _dlTypes();
-  if (isCharge && !types.includes("充电专属")) {
-    if (!silent) alert("充电专属已被禁止下载（可在下载设置里修改）");
-    return false;
-  }
+  if (isCharge && !types.includes("充电专属")) return false;
   if (isCharge) return true;
-  if (!types.includes(label)) {
-    if (!silent) alert(`"${label}" 已被禁止下载（可在下载设置里修改）`);
-    return false;
-  }
+  if (!types.includes(label)) return false;
   return true;
+}
+
+// 类型被禁止时的询问框：允许用户「仍要下载」绕过本次限制。
+// 返回 true = 用户选择仍要下载；false = 放弃。
+// 服务端的手动下载接口不校验 download_types（只有自动下载才校验），
+// 所以这里放行后确实能下下来。
+async function askForceDownload(label) {
+  return await askConfirm({
+    title: "该类型已被禁止下载",
+    message: `"${label}" 当前不在允许下载的类型里。`,
+    foot: "选择「仍要下载」只对这一次生效；想永久启用请到「下载设置 → 下载类型」勾选。",
+    okText: "仍要下载",
+    danger: true,
+  });
 }
 
 // 动态视频下载时，folder 命名模板的 dynType 取值（与 dy-type 显示一致）
@@ -1500,7 +1549,11 @@ async function downloadVideo(bvid, title, username, silent, page, dynType, sourc
     const v = currentData.videos.find(x => x.bvid === bvid);
     if (v) isCharge = v.charge_only;
   }
-  if (!checkDownloadType("投稿视频", isCharge, silent)) return false;
+  if (!checkDownloadType("投稿视频", isCharge, silent)) {
+    // 静默模式（批量/自动）直接拒绝；用户手动点下载时给「仍要下载」的机会
+    if (silent) return false;
+    if (!(await askForceDownload(isCharge ? "充电专属" : "投稿视频"))) return false;
+  }
   username = username || (currentData ? currentData.user.name : "未知UP主");
   try {
     const payload = { bvid, title, username, cookie, uid: currentData ? currentData.user.uid : "", qn: getVideoQn(), self_name: (typeof selfInfo !== "undefined" && selfInfo.name) ? selfInfo.name : "" };
@@ -1516,7 +1569,7 @@ async function downloadVideo(bvid, title, username, silent, page, dynType, sourc
     if (!resp.ok) throw new Error("HTTP " + resp.status);
     const data = await resp.json();
     if (data.error) {
-      alert(data.error);
+      await askNotice({ message: data.error });
       return false;
     }
     if (data.already_downloaded) {
@@ -1533,7 +1586,7 @@ async function downloadVideo(bvid, title, username, silent, page, dynType, sourc
     startPolling();
     return true;
   } catch (e) {
-    alert("下载请求失败: " + e.message);
+    await askNotice({ message: "下载请求失败: " + e.message });
     return false;
   }
 }
@@ -1544,18 +1597,21 @@ async function downloadDynamic(dynamic, silent, page) {
   if (typeof dynamic === "string") {
     const resolved = dynById[dynamic];
     if (!resolved) {
-      alert("动态数据已失效，请刷新后重试");
+      await askNotice({ message: "动态数据已失效，请刷新后重试" });
       return false;
     }
     dynamic = resolved;
   }
   if (!dynamic || typeof dynamic !== "object") {
-    alert("动态数据已失效，请刷新后重试");
+    await askNotice({ message: "动态数据已失效，请刷新后重试" });
     return false;
   }
   // 映射到下载类型标签（联合投稿为独立下载分类，和 TAB 栏筛选胶囊一致）
   const label = getDynDownloadLabel(dynamic);
-  if (!checkDownloadType(label, dynamic.charge_only, silent)) return false;
+  if (!checkDownloadType(label, dynamic.charge_only, silent)) {
+    if (silent) return false;
+    if (!(await askForceDownload(dynamic.charge_only ? "充电专属" : label))) return false;
+  }
   const username = currentData ? currentData.user.name : "未知UP主";
   try {
     const payload = { dynamic, username, cookie, uid: currentData ? currentData.user.uid : "", qn: getVideoQn(), self_name: (typeof selfInfo !== "undefined" && selfInfo.name) ? selfInfo.name : "" };
@@ -1568,7 +1624,7 @@ async function downloadDynamic(dynamic, silent, page) {
     if (!resp.ok) throw new Error("HTTP " + resp.status);
     const data = await resp.json();
     if (data.error) {
-      alert(data.error);
+      await askNotice({ message: data.error });
       return false;
     }
     if (data.already_downloaded) {
@@ -1584,7 +1640,7 @@ async function downloadDynamic(dynamic, silent, page) {
     startPolling();
     return true;
   } catch (e) {
-    alert("下载请求失败: " + e.message);
+    await askNotice({ message: "下载请求失败: " + e.message });
     return false;
   }
 }
@@ -1695,7 +1751,7 @@ async function revealMultiP() {
 
 async function downloadDynamicPage(dynId, page) {
   const d = dynById[dynId];
-  if (!d) { alert("动态数据已失效，请刷新列表后再试"); return; }
+  if (!d) { await askNotice({ message: "动态数据已失效，请刷新列表后再试" }); return; }
   await downloadDynamic(d, false, page || null);
 }
 
@@ -1825,7 +1881,7 @@ async function batchDownload() {
     // 获取勾选的视频
     let videos = (currentData.videos || []).filter(v => selectedVideos.has(v.bvid));
     if (videos.length === 0) {
-      alert("请先勾选要下载的视频！");
+      await askNotice({ message: "请先勾选要下载的视频！" });
       return;
     }
     // 按下载设置预过滤，被禁止的静默跳过并计数（避免逐条弹窗）
@@ -1835,7 +1891,7 @@ async function batchDownload() {
       skipped++; return false;
     });
     if (videos.length === 0) {
-      alert(`勾选的视频均被下载设置禁止下载（共 ${skipped} 条，可在下载设置里修改）`);
+      await askNotice({ message: `勾选的视频均被下载设置禁止下载（共 ${skipped} 条，可在下载设置里修改）` });
       return;
     }
     btn.dataset.submitting = "1";   // 提交期间锁定，避免 updateSelectedCount 把它解禁
@@ -1860,7 +1916,7 @@ async function batchDownload() {
     // 获取勾选的动态
     let dynamics = (currentData.dynamics || []).filter(d => selectedDynamics.has(d.id));
     if (dynamics.length === 0) {
-      alert("请先勾选要下载的动态！");
+      await askNotice({ message: "请先勾选要下载的动态！" });
       return;
     }
     // 按下载设置预过滤，被禁止的静默跳过并计数（避免逐条弹窗）
@@ -1871,7 +1927,7 @@ async function batchDownload() {
       skipped++; return false;
     });
     if (dynamics.length === 0) {
-      alert(`勾选的动态均被下载设置禁止下载（共 ${skipped} 条，可在下载设置里修改）`);
+      await askNotice({ message: `勾选的动态均被下载设置禁止下载（共 ${skipped} 条，可在下载设置里修改）` });
       return;
     }
     btn.dataset.submitting = "1";   // 提交期间锁定，避免 updateSelectedCount 把它解禁
@@ -1909,7 +1965,7 @@ async function batchDownload() {
 // 打开范围选择弹窗：只列出「下载设置里允许的类型」+「全部」。
 function downloadAllDynamics() {
   if (!currentUid) {
-    alert("请先搜索一个UP主");
+    askNotice({ message: "请先搜索一个UP主" });
     return;
   }
   const group = document.getElementById("dlAllScopeGroup");
@@ -1961,7 +2017,7 @@ function confirmDlAllScope() {
 // 判定复用 dynMatchesFilter —— 与 TAB 筛选胶囊、服务端 dtype 过滤同一套逻辑。
 async function downloadAllByScope(scope) {
   if (!currentUid) {
-    alert("请先搜索一个UP主");
+    await askNotice({ message: "请先搜索一个UP主" });
     return;
   }
   const btn = document.getElementById("downloadAllBtn");
@@ -2002,7 +2058,7 @@ async function downloadAllByScope(scope) {
       page++;
     }
   } catch (e) {
-    alert("获取动态列表失败: " + e.message);
+    await askNotice({ message: "获取动态列表失败: " + e.message });
     btn.disabled = false; delete btn.dataset.busy; btn.textContent = "下载 UP 全部";
     return;
   }
@@ -2010,11 +2066,11 @@ async function downloadAllByScope(scope) {
   if (todo.length === 0) {
     const scopePrefix = scopeFilter === "全部" ? "该UP的全部内容" : `该UP的${scopeText}内容`;
     if (exhausted) {
-      if (skipped > 0) alert(`${scopePrefix}均已被下载或被下载设置跳过（${skipped} 条）`);
-      else if (outOfScope > 0 && scopeFilter !== "全部") alert(`该UP没有可下载的${scopeText}内容（其余 ${outOfScope} 条不在所选范围内）`);
-      else alert(`${scopePrefix}均已下载`);
+      if (skipped > 0) await askNotice({ message: `${scopePrefix}均已被下载或被下载设置跳过（${skipped} 条）` });
+      else if (outOfScope > 0 && scopeFilter !== "全部") await askNotice({ message: `该UP没有可下载的${scopeText}内容（其余 ${outOfScope} 条不在所选范围内）` });
+      else await askNotice({ message: `${scopePrefix}均已下载` });
     } else {
-      alert(`未找到未下载的${scopeText}（已搜 ${page} 页，${skipped} 条被跳过）`);
+      await askNotice({ message: `未找到未下载的${scopeText}（已搜 ${page} 页，${skipped} 条被跳过）` });
     }
     btn.disabled = false; delete btn.dataset.busy; btn.textContent = "下载 UP 全部";
     return;
@@ -2175,7 +2231,7 @@ function renderHistory() {
   const total = historyTotal || pageItems.length;
   const totalPages = Math.max(1, Math.ceil(total / HISTORY_PER_PAGE));
   document.getElementById("historyStat").textContent =
-    total > 0 ? `共 ${total} 条` : (historyKeyword ? "没有匹配的记录" : "暂无已下载记录");
+    total > 0 ? `共 ${total} 条` : (historyKeyword ? "没有匹配的记录" : "暂无下载记录");
   if (total === 0) {
     const tip = historyKeyword ? `没有找到与「${escapeHtml(historyKeyword)}」匹配的记录`
       : (uid ? "当前 UP主还没有下载记录" : "还没有下载记录");
@@ -2235,15 +2291,15 @@ function historyItemHtml(item) {
   const titleRaw = String(item.title || "(无标题)");
   const title = escapeHtml(titleRaw);
   const upName = String(item.up_name || "");
-  // UP 名移到类型徽章下方（与徽章同列）
+  // UP 名放在第一行、标题左侧（与标题同行）
   const upHtml = upName
     ? `<b class="history-upname" title="${escapeAttr(upName)}">${escapeHtml(upName)}</b>`
     : "";
-  // ID 带前缀显示：动态 ID / BV 号。值为 0 的项不显示（无意义）
-  const idParts = [];
-  if (dyid && dyid !== "0") idParts.push("动态ID：" + escapeHtml(dyid));
-  if (bvid && bvid !== "0") idParts.push("BV号：" + escapeHtml(bvid));
-  const idsHtml = idParts.length ? `<span class="history-ids">${idParts.join(" · ")}</span>` : "";
+  // 动态号 / bv号 各自独立成项，值为 0 的不显示（无意义）
+  const dyidHtml = (dyid && dyid !== "0")
+    ? `<span class="history-ids">动态号 ${escapeHtml(dyid)}</span>` : "";
+  const bvidHtml = (bvid && bvid !== "0")
+    ? `<span class="history-ids">bv号 ${escapeHtml(bvid)}</span>` : "";
 
   // 类型徽章：.history-type 的样式早就定义了却从未用上。
   // 判定依据是历史行的去重键：
@@ -2266,29 +2322,45 @@ function historyItemHtml(item) {
   const rowClick = target
     ? `onclick='window.open(${jsAttr(target)}, "_blank", "noopener")' style="cursor:pointer"`
     : "";
-  const delBtn = `<button class="history-del" onclick='event.stopPropagation();removeHistoryItem(${jsAttr(dyid)}, ${jsAttr(bvid)})'
+  const delBtn = `<button class="history-del" onclick='event.stopPropagation();confirmRemoveHistory(${jsAttr(dyid)}, ${jsAttr(bvid)}, ${jsAttr(titleRaw)})'
       title="从记录中移除" aria-label="移除">
       <svg class="i"><use href="#ic-x"/></svg></button>`;
 
-  // 版式：左列只放类型徽章；中列第一行「标题 + 时间」，第二行「UP主 · ID」。
-  // 这样 UP 名与 ID 落在同一行、读起来是一条完整的"这是谁、哪一条"，
-  // 时间靠右贴标题行，不再单独占第三行。
+  // 版式（左右各一个垂直居中的元素，中间两行内容）：
+  //   左：类型徽章（垂直居中）
+  //   中-行1：UP名称 + 标题
+  //   中-行2：动态号 + bv号 + 日期
+  //   右：移除按钮（垂直居中）
   return `<div class="history-item" ${rowClick} title="${escapeAttr(target ? "点击打开原页面：" + titleRaw : titleRaw)}">
     <div class="history-badge-col">
       ${typeHtml}
     </div>
     <div class="history-info">
       <div class="history-head">
+        ${upHtml}
         <div class="history-name">${title}</div>
-        <span class="history-time">${escapeHtml(String(item.time || ""))}</span>
       </div>
       <div class="history-meta">
-        ${upHtml}
-        ${idsHtml}
+        ${dyidHtml}
+        ${bvidHtml}
+        <span class="history-time">${escapeHtml(String(item.time || ""))}</span>
       </div>
     </div>
     ${delBtn}
   </div>`;
+}
+
+async function confirmRemoveHistory(dyid, bvid, title) {
+  const ok = await askConfirm({
+    title: "从下载记录中移除",
+    message: `确定要把这条记录从「下载记录」中移除吗？`,
+    lines: title ? [`标题：${title}`] : [],
+    foot: "已下载的文件不会被删除，只是从下载记录列表中移除这条记录。",
+    okText: "移除",
+    danger: true,
+  });
+  if (!ok) return;
+  await removeHistoryItem(dyid, bvid);
 }
 
 async function removeHistoryItem(dyid, bvid) {
@@ -2302,7 +2374,7 @@ async function removeHistoryItem(dyid, bvid) {
     // 当前页由服务端提供，删完重新取这一页（末页删空时 loadHistoryPage 会自动回退）
     await loadHistoryPage();
   } catch (e) {
-    alert("移除失败: " + e.message);
+    await askNotice({ message: "移除失败: " + e.message });
   }
 }
 
@@ -2336,7 +2408,7 @@ async function confirmClearHistory() {
     await loadHistoryPage();
     if (currentData) rerenderCurrentTab();
   } catch (e) {
-    alert("清除失败: " + e.message);
+    await askNotice({ message: "清除失败: " + e.message });
   }
 }
 
@@ -2462,6 +2534,8 @@ async function pollStatus() {
 function formatTimeAgo(ts) {
   if (!ts) return "";
   const d = Math.floor(Date.now() / 1000 - ts);
+  // 服务器时钟可能比客户端略快，d 会短暂为负；负值一律按「刚刚」处理，避免显示「-N秒前」
+  if (d < 0) return "刚刚";
   if (d < 60) return d + "秒前";
   if (d < 3600) return Math.floor(d / 60) + "分前";
   if (d < 86400) return Math.floor(d / 3600) + "小时前";
@@ -2478,6 +2552,8 @@ function tickRelativeTimes() {
 if (typeof setInterval !== "undefined") setInterval(tickRelativeTimes, 1000);
 
 function statusText(t) {
+  // 录播任务（type=live）：downloading 显示「录制中」
+  if (t.type === "live" && t.status === "downloading") return "录制中";
   const map = {
     queued: "排队中", downloading: "下载中", merging: "合并中",
     cancelling: "取消中", done: "已完成", error: "失败", cancelled: "已取消",
@@ -2546,7 +2622,10 @@ function renderDownloadPanel() {
     }
 
     let barHtml = "";
-    if (["downloading", "merging", "cancelling", "retrying"].includes(t.status)) {
+    if (t.type === "live" && t.status === "downloading") {
+      // 录播没有百分比，用满宽呼吸动画表示「正在录制」，时长在 message 里
+      barHtml = `<div class="dl-bar"><div class="dl-bar-fill live-recording" style="width:100%"></div></div>`;
+    } else if (["downloading", "merging", "cancelling", "retrying"].includes(t.status)) {
       barHtml = `<div class="dl-bar"><div class="dl-bar-fill ${t.status}" style="width:${pct}%"></div></div>`;
     }
     let action = "";
@@ -2598,7 +2677,7 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.add("show");
   clearTimeout(el._timer);
-  el._timer = setTimeout(() => el.classList.remove("show"), 4000);
+  el._timer = setTimeout(() => el.classList.remove("show"), 6000);
 }
 
 async function cancelTask(taskId) {
@@ -3125,8 +3204,10 @@ async function loadSyncStatus(fillForm) {
       if (g("syncRemoteDir")) g("syncRemoteDir").value = cfg.remote_dir || "bilibili";
       if (g("syncSettle")) g("syncSettle").value = cfg.settle_seconds || 300;
       if (g("syncInterval")) g("syncInterval").value = cfg.interval_seconds || 60;
+      if (g("syncSpeedLimit")) g("syncSpeedLimit").value = (cfg.upload_speed_limit === undefined || cfg.upload_speed_limit === null) ? 0 : cfg.upload_speed_limit;
       if (g("syncDeleteLocal")) g("syncDeleteLocal").checked = !!cfg.delete_local;
       if (g("syncRetention")) g("syncRetention").value = (cfg.local_retention_days === undefined || cfg.local_retention_days === null) ? 7 : cfg.local_retention_days;
+      if (g("syncRecordRetention")) g("syncRecordRetention").value = (cfg.record_retention_days === undefined || cfg.record_retention_days === null) ? 7 : cfg.record_retention_days;
       if (typeof syncRetentionToggle === "function") syncRetentionToggle();
       if (g("syncOnDup")) g("syncOnDup").value = cfg.on_dup || "overwrite";
       if (g("syncRemoteHint")) g("syncRemoteHint").textContent = cfg.remote_dir || "bilibili";
@@ -3136,8 +3217,8 @@ async function loadSyncStatus(fillForm) {
       box.textContent = "";
       const pill = (text, cls) => {
         const sp = document.createElement("span");
-        sp.className = "sync-pill" + (cls ? " " + cls : "");
-        // 与其它状态胶囊一致：前面带状态圆点（灰/绿/红由 .sync-pill 的修饰类决定）
+        sp.className = "status-pill" + (cls ? " " + cls : "");
+        // 与其它状态胶囊一致：前面带状态圆点（颜色由 .status-pill 的修饰类决定）
         const dot = document.createElement("i");
         dot.className = "dot";
         sp.appendChild(dot);
@@ -3151,10 +3232,28 @@ async function loadSyncStatus(fillForm) {
       box.appendChild(pill(s.authorized ? "网盘已连接" : "网盘未连接", s.authorized ? "ok" : "bad"));
       box.appendChild(pill(cfg.enabled ? "自动同步已开启" : "自动同步已关闭", cfg.enabled ? "ok" : ""));
       const c = s.counts || {};
-      box.appendChild(pill(`已同步 ${c.done || 0} · 失败 ${c.failed || 0} · 待传 ${c.pending || 0}`));
+      // 失败 / 待传 只有大于 0 才显示；已同步始终显示
+      {
+        const parts = [`已同步 ${c.done || 0}`];
+        const failed = Number(c.failed || 0);
+        const pending = Number(c.pending || 0);
+        if (failed > 0) parts.push(`失败 ${failed}`);
+        if (pending > 0) parts.push(`待传 ${pending}`);
+        box.appendChild(pill(parts.join(" · ")));
+      }
       const last = s.last_scan || {};
       if (last.ts) {
-        box.appendChild(pill(`上次扫描 ${new Date(last.ts * 1000).toLocaleString()}：+${last.uploaded || 0}`, last.error ? "bad" : ""));
+        // 时间简写为「月-日 时:分」，不显示年份和秒
+        const dt = new Date(last.ts * 1000);
+        const mm = String(dt.getMonth() + 1).padStart(2, "0");
+        const dd = String(dt.getDate()).padStart(2, "0");
+        const hh = String(dt.getHours()).padStart(2, "0");
+        const mi = String(dt.getMinutes()).padStart(2, "0");
+        const timeTxt = `${mm}-${dd} ${hh}:${mi}`;
+        // 上传数加量词「个」；无上传但本轮扫过时显示「无新文件」
+        const up = Number(last.uploaded || 0);
+        const statTxt = up > 0 ? `+${up} 个` : "无新文件";
+        box.appendChild(pill(`上次扫描 ${timeTxt}：${statTxt}`, last.error ? "bad" : ""));
       }
     }
     const authSec = document.getElementById("syncAuthSection");
@@ -3195,12 +3294,17 @@ async function syncResetFailed() {
 /* 「上传后删本地」勾选时才显示保留天数，未勾选时整行禁用并置灰 */
 function syncRetentionToggle() {
   const cb = document.getElementById("syncDeleteLocal");
-  const row = document.getElementById("syncRetentionRow");
-  const inp = document.getElementById("syncRetention");
-  if (!row || !inp) return;
+  const rows = [
+    document.getElementById("syncRetentionRow"),
+    document.getElementById("syncRecordRetentionRow"),
+  ];
+  const inps = [
+    document.getElementById("syncRetention"),
+    document.getElementById("syncRecordRetention"),
+  ];
   const on = !!(cb && cb.checked);
-  row.style.opacity = on ? "1" : "0.45";
-  inp.disabled = !on;
+  rows.forEach((row) => { if (row) row.style.opacity = on ? "1" : "0.45"; });
+  inps.forEach((inp) => { if (inp) inp.disabled = !on; });
 }
 
 async function saveSyncConfig() {
@@ -3210,8 +3314,10 @@ async function saveSyncConfig() {
     remote_dir: g("syncRemoteDir") ? g("syncRemoteDir").value.trim() : "",
     settle_seconds: g("syncSettle") ? (parseInt(g("syncSettle").value, 10) || 300) : 300,
     interval_seconds: g("syncInterval") ? (parseInt(g("syncInterval").value, 10) || 60) : 60,
+    upload_speed_limit: g("syncSpeedLimit") ? Math.max(0, Math.min(102400, parseInt(g("syncSpeedLimit").value, 10) || 0)) : 0,
     delete_local: !!(g("syncDeleteLocal") && g("syncDeleteLocal").checked),
     local_retention_days: g("syncRetention") ? Math.max(0, Math.min(365, parseInt(g("syncRetention").value, 10) || 0)) : 7,
+    record_retention_days: g("syncRecordRetention") ? Math.max(0, Math.min(365, parseInt(g("syncRecordRetention").value, 10) || 0)) : 7,
     on_dup: g("syncOnDup") ? g("syncOnDup").value : "overwrite",
   };
   try {
@@ -3600,8 +3706,8 @@ function renderLivePanel() {
       if (!endedAt && active) endedAt = Math.floor(Date.now() / 1000);
       const durTxt = (s.started_at && endedAt > s.started_at)
         ? ` · 已录 ${fmtDuration(endedAt - s.started_at)}` : "";
-      const stTxt = { recording: "录制中", reconnecting: "断流重连中", stopped: "已停止", error: "异常结束" }[s.status] || s.status;
-      const stCls = active ? "live-st-run" : (s.status === "error" ? "live-st-err" : "live-st-off");
+      const stTxt = { recording: "录制中", reconnecting: "断流重连中", stopped: "已停止", cancelled: "已停止", error: "异常结束" }[s.status] || s.status;
+      const stCls = active ? "running" : (s.status === "error" ? "err" : "off");
       const stopBtn = active
         ? `<button class="btn-text" onclick='liveStop(${jsAttr(s.mid)})'>停止</button>` : "";
 
@@ -3619,7 +3725,7 @@ function renderLivePanel() {
       }
       return `<div class="live-session">
         <div class="live-session-head">
-          <span class="live-st ${stCls}"><i class="dot"></i>${stTxt}</span>
+          <span class="status-pill ${stCls}"><i class="dot"></i>${stTxt}</span>
           <span class="live-uname">${escapeHtml(s.uname || ("UID:" + s.mid))}</span>
           ${s.uname ? `<span class="live-uid">UID ${escapeHtml(String(s.mid))}</span>` : ""}
           <span class="live-meta">${sizeTxt}${s.retry ? ` · 重连 ${s.retry} 次` : ""}</span>
@@ -3654,7 +3760,7 @@ function fmtDuration(sec) {
   return "<1 分钟";
 }
 
-// 顶部状态栏：与「网盘同步」的 syncStatusBox 同一套 sync-pill 样式。
+// 顶部状态栏：与「网盘同步」的 syncStatusBox 同一套 status-pill 样式。
 // 只放「需要一眼看到」的汇总信息，详细字段在下方卡片里。
 function renderLiveStatusBox(d) {
   const box = document.getElementById("liveStatusBox");
@@ -3663,7 +3769,7 @@ function renderLiveStatusBox(d) {
   const sessions = d.sessions || [];
   const running = sessions.filter((x) => x.status === "recording" || x.status === "reconnecting").length;
   const totalSize = sessions.reduce((a, x) => a + (x.total_size || 0), 0);
-  const pill = (text, cls) => `<span class="sync-pill${cls ? " " + cls : ""}"><i class="dot"></i>${escapeHtml(text)}</span>`;
+  const pill = (text, cls) => `<span class="status-pill${cls ? " " + cls : ""}"><i class="dot"></i>${escapeHtml(text)}</span>`;
   box.innerHTML = [
     pill(cfg.live_record_enabled ? "自动录播已开启" : "自动录播已关闭", cfg.live_record_enabled ? "ok" : ""),
     running ? pill(`录制中 ${running}`, "ok") : pill("空闲"),
@@ -3711,23 +3817,8 @@ function loadLiveConfigForm() {
   if (g("liveSegment")) g("liveSegment").value = String(c.live_segment_minutes ?? 30);
   if (g("liveDelay")) g("liveDelay").value = String(c.live_reconnect_delay ?? 30);
   if (g("liveMaxRetry")) g("liveMaxRetry").value = String(c.live_max_retry ?? 10);
-  if (g("liveRecordDir")) g("liveRecordDir").value = c.live_record_dir || "";
-  renderLiveDirHint(c);
 }
 
-// 在输入框下方显示「实际会存到哪」。
-// 留空时后端默认是 <下载目录>/live，这个默认值用户看不到，容易以为文件丢了，
-// 所以这里把最终路径回显出来。
-function renderLiveDirHint(cfg) {
-  const el = document.getElementById("liveRecordDirHint");
-  if (!el) return;
-  const custom = (cfg && cfg.live_record_dir) || "";
-  if (custom) {
-    el.textContent = `实际保存到：${custom}/UP昵称/`;
-  } else {
-    el.textContent = "留空时保存到：下载目录/live/UP昵称/（可在下载设置里查看下载目录）";
-  }
-}
 
 async function saveLiveConfig() {
   const g = (id) => document.getElementById(id);
@@ -3737,7 +3828,6 @@ async function saveLiveConfig() {
     live_segment_minutes: Math.max(0, Math.min(360, parseInt((g("liveSegment") || {}).value, 10) || 0)),
     live_reconnect_delay: Math.max(5, Math.min(600, parseInt((g("liveDelay") || {}).value, 10) || 30)),
     live_max_retry: Math.max(0, Math.min(100, parseInt((g("liveMaxRetry") || {}).value, 10) || 10)),
-    live_record_dir: ((g("liveRecordDir") || {}).value || "").trim(),
   };
   try {
     const r = await fetch("/api/live/config", {
@@ -3747,7 +3837,6 @@ async function saveLiveConfig() {
     const d = await r.json();
     if (!d.ok) { showToast(d.error || "保存失败"); return; }
     showToast("直播设置已保存");
-    if (d.config) renderLiveDirHint(d.config);
     kickLivePoll();
   } catch (e) { showToast("保存失败: " + e.message); }
 }
@@ -3786,7 +3875,7 @@ async function loadAutoData() {
     const cd = document.getElementById("autoCooldown");
     if (cd) cd.value = cfg.auto_cooldown_minutes && String(cfg.auto_cooldown_minutes) !== "0" ? cfg.auto_cooldown_minutes : "";
     const nu = document.getElementById("autoNotifyUrls");
-    if (nu) nu.value = cfg.notify_urls || "";
+    if (nu) nu.value = cfg.wecom_webhook || "";
     // 查询最新状态
     if (autoUpList.length) {
       const sr = await fetch("/api/auto/status", {
@@ -3811,9 +3900,9 @@ async function addAutoUpManually() {
   const raw = inp.value.trim();
   if (!raw) return;
   const m = raw.match(/space\.bilibili\.com\/(\d+)/) || raw.match(/^(\d+)$/);
-  if (!m) { alert("请输入有效的UID或UP主主页链接"); return; }
+  if (!m) { await askNotice({ message: "请输入有效的UID或UP主主页链接" }); return; }
   const uid = m[1];
-  if (autoUpList.some(u => String(u.uid) === uid)) { alert("该UP主已在列表中"); return; }
+  if (autoUpList.some(u => String(u.uid) === uid)) { await askNotice({ message: "该UP主已在列表中" }); return; }
   inp.value = "";
   inp.placeholder = "正在获取UP主名...";
   let name = "";
@@ -3967,15 +4056,15 @@ async function refillAutoFaces() {
   if (changed) { renderAutoList(); persistAutoUids(); }
 }
 
-// 自动下载顶部状态胶囊：与网盘同步/直播录制同一套 sync-pill 规格。
+// 自动下载顶部状态胶囊：与网盘同步/直播录制同一套 status-pill 规格。
 function renderAutoStatusBox(upCount, newTotal) {
   const box = document.getElementById("autoStatusBox");
   if (!box) return;
   const cfg = (typeof dlPrefs === "object" && dlPrefs) ? dlPrefs : null;
-  const pill = (text, cls) => `<span class="sync-pill${cls ? " " + cls : ""}"><i class="dot"></i>${escapeHtml(text)}</span>`;
+  const pill = (text, cls) => `<span class="status-pill${cls ? " " + cls : ""}"><i class="dot"></i>${escapeHtml(text)}</span>`;
   const autoOn = !!document.getElementById("autoScheduleToggle")?.checked;
   box.innerHTML = [
-    pill(`监控 ${upCount} 个`),
+    pill(`监控 ${upCount} 个`, "idle"),
     autoOn ? pill("定时检查已开启", "ok") : pill("定时检查已关闭"),
     newTotal > 0 ? pill(`${newTotal} 个待下载`, "ok") : pill("暂无新内容"),
   ].join("");
@@ -4028,6 +4117,34 @@ function renderAutoList() {
   }).join("");
   // 汇总信息统一放到顶部 sync-status 胶囊区（与网盘同步/直播录制同一个展示位置）
   renderAutoStatusBox(autoUpList.length, newTotal);
+  // 折叠/展开：判断是否超过两行，决定「更多」按钮显隐
+  const moreBtn = document.getElementById("autoUpMore");
+  if (moreBtn) {
+    if (el.classList.contains("expanded")) {
+      moreBtn.classList.add("visible");
+      moreBtn.textContent = "收起";
+    } else {
+      const overflow = el.scrollHeight > el.clientHeight + 1;
+      moreBtn.classList.toggle("visible", overflow);
+      moreBtn.textContent = "更多";
+    }
+  }
+}
+
+function toggleAutoUpExpand() {
+  const el = document.getElementById("autoUpList");
+  if (!el) return;
+  el.classList.toggle("expanded");
+  const moreBtn = document.getElementById("autoUpMore");
+  if (!moreBtn) return;
+  if (el.classList.contains("expanded")) {
+    moreBtn.classList.add("visible");
+    moreBtn.textContent = "收起";
+  } else {
+    const overflow = el.scrollHeight > el.clientHeight + 1;
+    moreBtn.classList.toggle("visible", overflow);
+    moreBtn.textContent = "更多";
+  }
 }
 async function persistAutoUids() {
   try {
@@ -4075,17 +4192,17 @@ async function saveAutoInterval() {
     });
   } catch (e) { /* 忽略 */ }
 }
-// 保存自动化高级设置：风控冷却 / 完成通知 webhook（分P集数上限已统一到下载设置）
+// 保存自动化高级设置：风控冷却 / 完成通知 企业微信 webhook（分P集数上限已统一到下载设置）
 async function saveAutoAdvanced() {
   const cdEl = document.getElementById("autoCooldown");
   const nuEl = document.getElementById("autoNotifyUrls");
   const cooldown = cdEl && cdEl.value ? Math.max(0, parseInt(cdEl.value, 10) || 0) : 0;
-  const notify_urls = nuEl ? (nuEl.value || "").trim() : "";
+  const wecom_webhook = nuEl ? (nuEl.value || "").trim() : "";
   try {
     const r = await fetch("/api/config", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ auto_cooldown_minutes: cooldown, notify_urls }),
+      body: JSON.stringify({ auto_cooldown_minutes: cooldown, wecom_webhook }),
     });
     if (r.ok) {
       const btn = document.querySelector("#autoModal .btn-primary[onclick='saveAutoAdvanced()']");
@@ -4170,7 +4287,7 @@ function autoOpenCookieOnProblem() {
 }
 async function verifyCookieModal() {
   const val = document.getElementById("cookieInput").value.trim();
-  if (!val) { alert("请先填入 SESSDATA"); return; }
+  if (!val) { await askNotice({ message: "请先填入 SESSDATA" }); return; }
   const btn = document.getElementById("cookieVerifyBtn");
   if (btn) { btn.textContent = "验证中..."; btn.disabled = true; }
   try {
@@ -4606,7 +4723,7 @@ function selfChipAvatarError() {
 function openSelfView() {
   // 服务端有 SESSDATA（cookie 留空）也应允许进入，请求由后端兜底
   if (!cookie && !serverHasCookie) {
-    alert("请先在右上角「设置 → 账号设置」中填入 SESSDATA 或扫码登录后再查看「我的」");
+    askNotice({ message: "请先在右上角「设置 → 账号设置」中填入 SESSDATA 或扫码登录后再查看「我的」" });
     openAccountModal();
     return;
   }
@@ -4991,6 +5108,107 @@ document.addEventListener("keydown", function (e) {
   const hv = document.getElementById('historyView');
   if (hv) obs.observe(hv, { attributes: true, attributeFilter: ['class', 'style'] });
   sync();
+})();
+
+/* ===== 手机系统返回键 / 浏览器后退：关弹窗而不是退出网页 =====
+   原先没有接管 history，手机上按返回手势会直接离开整个页面（看起来像"退不回去"）。
+   做法：有弹层打开时往 history 压一条守卫状态；用户按返回触发 popstate 时，
+   关掉最顶层弹层并留在原页面。用户主动点关闭按钮时，把守卫状态回收掉，
+   避免下次返回"空转"一次。
+
+   用「守卫层数」而不是布尔值：嵌套弹层（如确认框盖在设置弹窗上）需要多层守卫，
+   每关一层消费一条。back() 触发的 popstate 用 _selfPopping 标记区分，
+   避免与"用户主动关闭 → 回收守卫"互相触发成死循环。 */
+(function handleBackButton() {
+  // 与 ESC 处理共用同一份关闭器与开合判断，避免两处逻辑漂移
+  const closers = () => ([
+    ["accountModal", closeAccountModal], ["dlModal", closeDlModal],
+    ["syncModal", closeSyncModal], ["autoModal", closeAutoModal],
+    ["qrModal", closeQrModal], ["pagesModal", closePagesModal],
+    ["dlAllModal", closeDlAllModal], ["liveModal", closeLiveModal],
+    ["confirmModal", () => resolveConfirm(false)],
+    ["historyView", closeHistoryView],
+    // 「我的」页面（稍后再看 / 收藏夹）也是全屏层，返回键同样要先关它回主页
+    ["selfView", closeSelfView]
+  ]);
+  const isOpen = (el) => {
+    if (!el) return false;
+    if (el.classList.contains("show")) return true;
+    const d = el.style.display;
+    return !!d && d !== "none";
+  };
+  // 记录每个弹层"变成打开"的时刻，用于判断谁在最上层（后开的先关）。
+  // 只靠 closers 的固定顺序会错：selfView 排在 historyView 后面，
+  // 用户在「我的」里打开下载记录后按返回，会先关掉「我的」而不是下载记录。
+  const openedAt = new Map();
+  const openList = () => {
+    const now = Date.now();
+    const opened = [];
+    for (const [id, fn] of closers()) {
+      const el = document.getElementById(id);
+      const open = isOpen(el);
+      if (open) {
+        if (!openedAt.has(id)) openedAt.set(id, now);   // 首次观测到打开，记时刻
+        opened.push([id, fn, openedAt.get(id)]);
+      } else if (openedAt.has(id)) {
+        openedAt.delete(id);                            // 已关闭，清记录
+      }
+    }
+    // 按打开时刻升序：越晚打开越靠后 → 返回时取最后一个 = 最上层
+    opened.sort((a, b) => a[2] - b[2]);
+    return opened;
+  };
+
+  let guardDepth = 0;      // 已压入的守卫层数
+  let selfPopping = false; // true = 本次 popstate 由我们主动 back() 触发
+
+  // 弹层数量变化时，补齐/回收守卫层
+  const syncGuard = () => {
+    const want = openList().length;
+    if (want > guardDepth) {
+      // 新开弹层：补压守卫
+      for (let k = guardDepth; k < want; k++) {
+        try { history.pushState({ __modalGuard: 1 }, ""); } catch (e) {}
+        guardDepth++;
+      }
+    } else if (want < guardDepth) {
+      // 弹层被主动关闭：回收多余的守卫（标记为自身触发，popstate 里不再处理）
+      const drop = guardDepth - want;
+      guardDepth = want;
+      selfPopping = true;
+      try { history.go(-drop); } catch (e) { selfPopping = false; }
+    }
+  };
+
+  window.addEventListener("popstate", () => {
+    if (selfPopping) {
+      // 这是我们自己 back()/go() 造成的，守卫已同步，忽略
+      selfPopping = false;
+      return;
+    }
+    const opened = openList();
+    if (!opened.length) return;   // 无弹层：正常后退，不干预
+    // 有关闭中的弹层：关掉最顶层，并消费一层守卫
+    const [, fn] = opened[opened.length - 1];
+    guardDepth = Math.max(0, guardDepth - 1);
+    try { fn(); } catch (err) {}
+    // 若还有其它弹层，补回守卫，保证下一次返回继续关下一个
+    if (openList().length > guardDepth) {
+      try { history.pushState({ __modalGuard: 1 }, ""); } catch (err) {}
+      guardDepth++;
+    }
+  });
+
+  // 监听弹层开合，自动维护守卫
+  const obs = new MutationObserver(syncGuard);
+  document.querySelectorAll('.modal-overlay').forEach((el) => {
+    obs.observe(el, { attributes: true, attributeFilter: ['class'] });
+  });
+  ['historyView', 'selfView'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) obs.observe(el, { attributes: true, attributeFilter: ['class', 'style'] });
+  });
+  syncGuard();
 })();
 
 boot();

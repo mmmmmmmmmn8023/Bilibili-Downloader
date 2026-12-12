@@ -59,8 +59,10 @@ DEFAULT_CONFIG = {
     "on_dup": "overwrite",           # 远端已存在同名文件时：overwrite（内容变了要覆盖）/ skip
     "delete_local": False,          # 上传成功后删除本地文件并清理变空的目录（默认保留）
     "local_retention_days": 7,      # delete_local 生效时，上传完成后再保留几天才删（0=传完立即删）
+    "record_retention_days": 7,     # 录播文件上传后的保留天数（共享 delete_local 开关，独立于普通文件）
     "exclude_suffixes": [".m4s", ".part", ".tmp", ".download", ".crdownload", ".log"],
     "upload_timeout": 600,          # 单个文件上传超时（秒，上限 600）
+    "upload_speed_limit": 0,        # 上传限速（KB/s），0=不限速
 }
 
 _MAX_ATTEMPTS = 5                    # 失败次数上限（仅用于退避时长，不再永久封杀）
@@ -72,6 +74,7 @@ _MAX_UPLOAD_TIMEOUT = 600            # 单文件上传超时上限（原 7200s �
 _SCAN_TIME_BUDGET = 1800             # 单轮扫描总时限 30 分钟，超时余量下轮再传
 _FRESH_TTL = 600                     # 下载完成后"刚落盘"标记的存活期，用于跳过 settle 等待
 _MAX_RETENTION_DAYS = 365           # 保留天数上限
+_MAX_SPEED_LIMIT = 102400            # 上传限速上限（KB/s，即 100MB/s）
 _MAX_CLEANUP_PER_SCAN = 200         # 单轮最多清理多少个本地文件，避免一轮删太久
 
 
@@ -113,6 +116,14 @@ def normalize_config(cfg):
         out["local_retention_days"] = max(0, min(_MAX_RETENTION_DAYS, int(out.get("local_retention_days") or 0)))
     except Exception:
         out["local_retention_days"] = DEFAULT_CONFIG["local_retention_days"]
+    try:
+        out["record_retention_days"] = max(0, min(_MAX_RETENTION_DAYS, int(out.get("record_retention_days") or 0)))
+    except Exception:
+        out["record_retention_days"] = DEFAULT_CONFIG["record_retention_days"]
+    try:
+        out["upload_speed_limit"] = max(0, min(_MAX_SPEED_LIMIT, int(out.get("upload_speed_limit") or 0)))
+    except Exception:
+        out["upload_speed_limit"] = DEFAULT_CONFIG["upload_speed_limit"]
     if out.get("on_dup") not in ("skip", "overwrite"):
         out["on_dup"] = DEFAULT_CONFIG["on_dup"]
     sm = out.get("remote_dir")
@@ -527,6 +538,12 @@ class CloudSync:
             except Exception as e:
                 self._log("warn", "按保留天数清理失败：%s" % str(e)[:200])
 
+            # 清理「本地文件已消失」的孤儿同步记录（pending/done 残留）
+            try:
+                self._prune_missing_records()
+            except Exception as e:
+                self._log("warn", "清理孤儿同步记录失败：%s" % str(e)[:200])
+
         except Exception as e:
             stat["error"] = str(e)[:300]
             self._log("error", f"同步失败：{e}")
@@ -616,9 +633,14 @@ class CloudSync:
             self._db.sync_upsert(path, st.st_size, st.st_mtime, "done",
                                  remote_file, "", 0)  # 成功后清零失败计数
             self._log("info", f"已上传 {rel} → {APPS_ROOT}/{remote_file}")
-            # 保留 0 天 = 传完立即删（旧行为）；>0 交给本轮末尾的清理阶段按时间裁
-            if cfg.get("delete_local") and int(cfg.get("local_retention_days") or 0) <= 0:
-                self._try_delete_local(cfg, [root], path, st, rel)
+            # 保留 0 天 = 传完立即删（旧行为）；>0 交给本轮末尾的清理阶段按时间裁。
+            # 录播文件按 record_retention_days 判断是否立即删。
+            if cfg.get("delete_local"):
+                _is_rec = self._is_record_path(path)
+                _limit = int(cfg.get("record_retention_days") if _is_rec
+                             else cfg.get("local_retention_days") or 0)
+                if _limit <= 0:
+                    self._try_delete_local(cfg, [root], path, st, rel)
             return True
         except Exception as e:
             msg = str(e)[:300]
@@ -671,20 +693,48 @@ class CloudSync:
             return False
         _why = f"（{why}）" if why else ""
         self._log("info", f"已删除本地文件 {rel}{_why}")
-        # 清理变空的父目录（逐级向上，保留下载根目录本身）
-        self._prune_empty_dirs(os.path.dirname(path), _base, keep_last=True)
+        # 清理变空的父目录，但只清到「B站昵称」这一层（相对 _base 的第一段）为止：
+        #   结构 <下载根>/<昵称>/<UP主或收藏夹>/<dynType>/<日期-标题>/<文件>
+        #   删文件后向上清空目录，删掉 UP主 及其下所有空目录，保留 <下载根>/<昵称>/。
+        # keep_last=False：连文件所在的最内层「日期-标题」空目录也一起删。
+        _stop_base = _base
+        try:
+            _base_rel = os.path.relpath(path, _base).replace("\\", "/")
+            _nick = _base_rel.split("/")[0]
+            if _nick and _nick not in (".", ".."):
+                _stop_base = os.path.join(_base, _nick)
+        except ValueError:
+            pass
+        self._prune_empty_dirs(os.path.dirname(path), _stop_base, keep_last=False)
         return True
 
+    def _is_record_path(self, path):
+        """判断路径是否属于「录播」目录（<下载根>/<昵称>/录播/...）。"""
+        try:
+            norm = (path or "").replace("\\", "/")
+            return "/录播/" in norm
+        except Exception:
+            return False
+
     def _cleanup_expired_local(self, cfg, roots):
-        """按 local_retention_days 清理「上传完成已满 N 天」的本地文件，返回删除个数。
+        """按保留天数清理「上传完成已满 N 天」的本地文件，返回删除个数。
 
         以 sync_files.ts（最后一次成功上传的时间戳）为准，不用文件 mtime ——
         文件可能是很久以前创建的、今天才传上去，按 mtime 会立刻被删。
+
+        录播文件（路径含 /录播/）用 record_retention_days，其余用 local_retention_days。
+        两者共享 delete_local 开关。
         """
-        retention = int(cfg.get("local_retention_days") or 0)
-        if not cfg.get("delete_local") or retention <= 0:
+        if not cfg.get("delete_local"):
             return 0
-        cutoff = time.time() - retention * 86400
+        retention = int(cfg.get("local_retention_days") or 0)
+        rec_retention = int(cfg.get("record_retention_days") or 0)
+        # 两种保留天数都为 0（立即删已在 _upload_one 处理）时，这里无事可做
+        if retention <= 0 and rec_retention <= 0:
+            return 0
+        # 取较宽松的 cutoff 查一次，再按路径细分（避免漏掉录播 vs 普通各自的天数）
+        max_retention = max(retention, rec_retention)
+        cutoff = time.time() - max_retention * 86400
         try:
             rows = self._db.sync_done_before(cutoff)
         except Exception as e:
@@ -695,6 +745,14 @@ class CloudSync:
             path = r.get("path") or ""
             if not path or not os.path.isfile(path):
                 continue          # 本地已经没了，无需处理
+            is_record = self._is_record_path(path)
+            day_limit = rec_retention if is_record else retention
+            if day_limit <= 0:
+                continue          # 该类型不启用按天数清理
+            # 该文件的实际上传时间是否已满它对应类型的天数
+            ts = float(r.get("ts") or 0)
+            if ts > time.time() - day_limit * 86400:
+                continue          # 还没满对应类型的天数
             try:
                 st = os.stat(path)
             except OSError:
@@ -703,11 +761,43 @@ class CloudSync:
             if (int(st.st_size) != int(r.get("size") or 0)
                     or abs(st.st_mtime - float(r.get("mtime") or 0)) >= 1.0):
                 continue
+            kind = "录播" if is_record else "普通"
             if self._try_delete_local(cfg, roots, path, st, os.path.basename(path),
-                                      why="上传完成已满 %d 天" % retention):
+                                      why=f"{kind}上传完成已满 {day_limit} 天"):
                 removed += 1
         if removed:
-            self._log("info", "按保留 %d 天清理本地文件 %d 个" % (retention, removed))
+            self._log("info", "按保留天数清理本地文件 %d 个（普通 %d 天 / 录播 %d 天）"
+                      % (removed, retention, rec_retention))
+        return removed
+
+    def _prune_missing_records(self):
+        """清理 sync_files 里的「孤儿记录」：本地文件已不存在，记录却还留着。
+
+        典型场景：用户手动删了下载目录里的文件（比如录播），sync_files 里
+        仍是 pending/done，导致前端「同步中」指示器永远不熄灭、表越积越脏。
+        同步扫描只遍历本地存在的文件，永远碰不到这些孤儿，所以必须主动全表
+        核对。每轮限量，避免表很大时拖慢扫描。
+        """
+        try:
+            paths = self._db.sync_all_paths(limit=_MAX_CLEANUP_PER_SCAN)
+        except Exception as e:
+            self._log("warn", "查询同步记录失败：%s" % str(e)[:200])
+            return 0
+        missing = []
+        for p in paths:
+            if not p:
+                continue
+            if not os.path.isfile(p):
+                missing.append(p)
+        if not missing:
+            return 0
+        try:
+            removed = self._db.sync_delete_paths(missing)
+        except Exception as e:
+            self._log("warn", "清理孤儿同步记录失败：%s" % str(e)[:200])
+            return 0
+        if removed:
+            self._log("info", "清理已消失的本地文件同步记录 %d 条" % removed)
         return removed
 
     # ---------------- 上传（经 blblbdy）----------------
@@ -735,7 +825,8 @@ class CloudSync:
         if _blblbdy is None:
             return None
         cfg = cfg or self._load()
-        ck = (self.base_dir, self.app_dir_name(cfg))
+        ck = (self.base_dir, self.app_dir_name(cfg),
+              int(cfg.get("upload_speed_limit") or 0))
         cached = getattr(self, "_client_cache", None)
         if cached and cached[0] == ck and cached[1] is not None:
             return cached[1]
@@ -748,6 +839,7 @@ class CloudSync:
                     key, sec, token_file=token_file,
                     app_dir_name=self.app_dir_name(cfg),
                     timeout=int(cfg.get("upload_timeout") or 120),
+                    speed_limit=int(cfg.get("upload_speed_limit") or 0),
                     log=lambda lv, m: self._log(lv if lv in ("info", "warn", "error") else "info", m))
             except Exception as e:
                 self._log("warn", f"blblbdy 初始化失败：{e}")

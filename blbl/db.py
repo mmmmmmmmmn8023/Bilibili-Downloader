@@ -1077,6 +1077,46 @@ def sync_reset_failed():
             conn.close()
 
 
+def sync_all_paths(limit=0):
+    """返回 sync_files 里所有记录的 path（按 ts 倒序，新的在前）。
+
+    limit>0 时只取前 N 条；用于扫描后清理「本地文件已消失」的孤儿记录，
+    避免一次性把超大表全拉进内存。
+    """
+    with _db_lock:
+        conn = _connect()
+        try:
+            if limit and limit > 0:
+                rows = conn.execute(
+                    "SELECT path FROM sync_files ORDER BY ts DESC LIMIT ?",
+                    (int(limit),)).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT path FROM sync_files ORDER BY ts DESC").fetchall()
+        finally:
+            conn.close()
+    return [r[0] for r in rows]
+
+
+def sync_delete_paths(paths):
+    """删除指定 path 的同步记录（本地文件已消失的孤儿记录）。返回删除条数。"""
+    paths = [str(p or "") for p in (paths or []) if p]
+    if not paths:
+        return 0
+    removed = 0
+    with _db_lock:
+        conn = _connect()
+        try:
+            for chunk in _chunks(paths, 400):
+                ph = ",".join("?" * len(chunk))
+                cur = conn.execute(f"DELETE FROM sync_files WHERE path IN ({ph})", chunk)
+                removed += cur.rowcount or 0
+            conn.commit()
+        finally:
+            conn.close()
+    return removed
+
+
 def sync_counts():
     """按状态汇总同步条数。"""
     counts = {"done": 0, "failed": 0, "pending": 0, "total": 0}

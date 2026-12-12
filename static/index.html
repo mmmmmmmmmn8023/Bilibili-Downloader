@@ -259,10 +259,23 @@
     .fav-up-add:hover { background: #fb7299; color: #fff; }
     .fav-up-add:disabled { opacity: 0.4; cursor: not-allowed; }
     .fav-up-list {
-      display: flex;
-      flex-wrap: wrap;
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
       gap: 8px;
+      /* 默认折叠：只显示约两行，超出的用「更多」按钮展开 */
+      max-height: 80px;
+      overflow: hidden;
+      transition: max-height 0.25s ease;
     }
+    .fav-up-list.expanded {
+      max-height: none;
+      overflow: visible;
+    }
+    .fav-up-more {
+      display: none;
+      flex: 0 0 auto;
+    }
+    .fav-up-more.visible { display: inline-block; }
     .fav-up-empty {
       font-size: 12px;
       color: #484f58;
@@ -270,21 +283,20 @@
     .fav-up-item {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
       /* 整体高度 36px：头像 28 + 上下 padding 4×2，与 .fav-up-add（32px）接近，
          一行混排时不至于一高一矮。右侧留 4px 让移除按钮热区更宽。 */
-      padding: 3px 4px 3px 4px;
+      padding: 3px 6px 3px 6px;
       background: #161b22;
       border: 1px solid #30363d;
       border-radius: 999px;
       cursor: pointer;
       transition: 0.2s;
-      max-width: 220px;
+      /* 每行固定 6 个（grid 布局），胶囊填满所在列，宽度均匀一致 */
+      width: 100%;
+      max-width: 100%;
       box-sizing: border-box;
-      /* 允许在 flex 列表中收缩；min-width:0 让内部名称真正能出现省略号，
-         否则长名字会把胶囊顶到 max-width 之外（与网格卡片同一个坑）。 */
       min-width: 0;
-      flex: 0 1 auto;
     }
     .fav-up-item:hover { border-color: #fb7299; background: #1c2128; }
     .fav-up-item.checked { border-color: #fb7299; background: #fb729915; }
@@ -302,6 +314,7 @@
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+      text-align: center;
       /* 名称是唯一可压缩项：给足最小宽度，避免被右侧移除按钮挤到只剩一两个字符。 */
       min-width: 0;
       flex: 1 1 auto;
@@ -695,13 +708,9 @@
       overflow: hidden;
     }
     /* 四层结构：header / toolbar / body / footer。
-       header 不再自带分隔线 —— 由 toolbar 的 border-bottom 承担，
-       避免出现「标题下有两条线」的层级错觉。 */
-    .history-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-shrink: 0;
+       header 复用 .settings-modal-head（与其它设置弹窗同构），
+       下载记录面板没有容器内边距，所以头部自己带 padding。 */
+    .history-panel .settings-modal-head {
       padding: 16px 20px 10px;
     }
     .history-title { font-size: 16px; font-weight: 600; color: #e6edf3; }
@@ -716,30 +725,38 @@
     .history-close .i { width: 16px; height: 16px; }
     /* 水平内边距 12 + 条目自身 8 = 20，与 header/toolbar/footer 的 20px 对齐，
        标题、条目、页脚文字落在同一条竖线上。 */
-    .history-body { flex: 1; overflow-y: auto; padding: 6px 12px 8px; }
-    /* 条目之间用细分隔线替代"只在 hover 时才看得见"的块，长列表更易扫描 */
+    /* min-height:0 必须显式给：flex 子项默认 min-height:auto，
+       内容很长时会拒绝收缩，把面板撑得超过 max-height（电脑端大幅度拉长）。 */
+    .history-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px 12px; }
+    /* 每条记录是一张独立卡片：有边框/背景/圆角，靠 margin 分隔。
+       原来是靠 border-bottom 贴边分隔的"列表行"，加卡片容器后与其它模块的
+       .sync-block / .history-panel 视觉语言一致。 */
     .history-item {
       display: flex; align-items: stretch; gap: 12px;
-      padding: 11px 8px; border-radius: 8px;
-      border-bottom: 1px solid #1c2128;
-      transition: background 0.15s;
+      padding: 12px 12px 5px;
+      margin-bottom: 8px;
+      /* 与 .sync-block 同一套卡片语言：底色同面板(#161b22)、靠边框区分，
+         不用更深的 #0d1117 —— 那样会形成"凹陷"观感，与其它模块不一致。 */
+      background: #161b22;
+      border: 1px solid #21262d;
+      border-radius: 8px;
+      transition: background 0.15s, border-color 0.15s;
     }
-    .history-item:last-child { border-bottom: none; }
-    .history-item:hover { background: #1a1f27; }
+    /* 最后一张卡片不留底部外边距，避免和面板底边叠出多余空白 */
+    .history-item:last-child { margin-bottom: 0; }
+    .history-item:hover { background: #1a1f27; border-color: #30363d; }
     /* hover 时标题提亮，强化"整行可点"的暗示 */
     .history-item:hover .history-name { color: #e6edf3; }
-    /* 徽章列：只放类型徽章。UP 名移入信息区的元信息行，
-       不再挤在这条 108px 窄列里被截断。 */
+    /* 徽章列：只放类型徽章，整行垂直居中 */
     .history-badge-col {
       flex: 0 0 auto;
-      display: flex; align-items: flex-start;
-      padding-top: 1px;
+      display: flex; align-items: center;
     }
     /* 类型徽章：宽度随内容，避免 视频/分P/动态 三列错位 */
     .history-type {
       display: inline-flex; align-items: center; justify-content: center;
       flex: 0 0 auto; font-size: 11px; font-weight: 600; line-height: 1.4;
-      padding: 2px 8px; border-radius: 999px; margin-top: 1px;
+      padding: 2px 8px; border-radius: 999px;
       /* 与 .dy-type 一致：宽度随内容，不用固定 width ——
          固定 40px 只够装 2 字（视频/动态），将来加「专栏」这类 4 字会截断。 */
       white-space: nowrap; text-align: center; box-sizing: border-box;
@@ -750,46 +767,45 @@
     .history-info {
       flex: 1; min-width: 0;
       display: flex; flex-direction: column; align-items: stretch;
-      gap: 4px;
+      /* 第二行（动态号/bv号/日期）再往下移一档，与第一行拉开层次 */
+      gap: 11px;
     }
-    /* 标题行：标题占满，时间贴右，顶部对齐（标题两行时仍与首行齐平） */
+    /* 第一行：UP 名称 + 标题。UP 名不换行，标题占余下空间 */
     .history-head {
-      display: flex; align-items: flex-start; gap: 10px; min-width: 0;
+      display: flex; align-items: baseline; gap: 8px; min-width: 0;
     }
     .history-name {
-      font-size: 12.5px; color: #c9d1d9; line-height: 1.45;
+      font-size: 13px; color: #c9d1d9; line-height: 1.45;
       overflow: hidden; text-overflow: ellipsis; display: -webkit-box;
       -webkit-line-clamp: 2; -webkit-box-orient: vertical;
       transition: color 0.15s;
+      /* 占满第一行余下宽度：UP 名在前、标题吃掉剩余空间，UP 名为空时标题整行 */
+      flex: 1 1 auto; min-width: 0;
     }
-    /* 元信息行：UP 主 · 动态ID / BV号，同一条线上左对齐。
-       间距由「·」分隔符统一控制，不再额外叠加 flex gap。 */
+    /* 第二行：动态号 + bv号（左） + 日期（贴右） */
     .history-meta {
-      display: flex; align-items: center;
+      /* baseline 对齐：动态号 / bv号 / 日期 落在同一水平面上 */
+      display: flex; align-items: baseline; gap: 10px;
       min-width: 0;
     }
     .history-upname {
-      font-size: 11px; color: #8b949e; font-weight: 500;
+      font-size: 12px; color: #8b949e; font-weight: 500;
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-      flex: 0 1 auto; min-width: 0; max-width: 45%;
-    }
-    /* UP 名与 ID 之间用分隔点，避免两个字段贴在一起看不出边界 */
-    .history-upname + .history-ids::before {
-      content: "·"; margin: 0 7px; color: #484f58;
+      flex: 0 1 auto; min-width: 0; max-width: 40%;
     }
     /* ID：动态ID / BV号 */
     .history-ids {
-      font-size: 10px; color: #5c6470;
+      font-size: 10px; color: #7d8590;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
       flex: 0 1 auto; min-width: 0;
     }
-    /* 时间：标题行右侧，顶部对齐 */
+    /* 日期：第二行最右 */
     .history-time {
-      font-size: 11px; color: #7d8590; white-space: nowrap;
+      /* 与动态号/bv号 同为 10px，三者 baseline 对齐后才在同一水平面上 */
+      font-size: 10px; color: #7d8590; white-space: nowrap;
       flex: 0 0 auto; margin-left: auto;
       font-variant-numeric: tabular-nums;
-      padding-top: 1px;
     }
     .history-del {
       flex: 0 0 auto; background: none; border: none; color: #6e7681;
@@ -811,19 +827,21 @@
       padding: 10px 20px 12px;
       border-top: 1px solid #30363d;
     }
-    /* 第一行：统计最左、清空按钮最右 */
+    /* 第一行（上方）：分页居中 */
+    .history-footer-pager {
+      display: flex; justify-content: center; min-width: 0;
+    }
+    /* 第二行（下方）：统计最左（margin-right:auto 推走），
+       清空 + 关闭按钮紧挨着靠右。
+       不用 space-between —— 那会把「清空」顶到 stat 和 close 的正中间，
+       看起来清空按钮悬在中间而不是贴着关闭。 */
     .history-footer-top {
-      display: flex; align-items: center; justify-content: space-between;
-      gap: 10px;
+      display: flex; align-items: center; gap: 10px;
     }
     .history-stat {
       font-size: 12px; color: #8b949e; white-space: nowrap;
-      flex: 0 0 auto;
+      flex: 0 0 auto; margin-right: auto;
       font-variant-numeric: tabular-nums;
-    }
-    /* 第二行：分页居中 */
-    .history-footer-pager {
-      display: flex; justify-content: center; min-width: 0;
     }
     .history-footer .page-nav {
       display: flex; flex-wrap: wrap; justify-content: center;
@@ -1505,6 +1523,7 @@
     .download-panel .panel-body {
       overflow-y: auto;
       flex: 1;
+      min-width: 0;
       padding: 8px;
     }
 .dl-item {
@@ -1601,6 +1620,15 @@
     .dl-item.queued { border-left: 3px solid #58a6ff; }
     .dl-item.downloading, .dl-item.merging, .dl-item.cancelling, .dl-item.retrying { border-left: 3px solid #fb7299; }
     .dl-item .dl-bar-fill.downloading { background: #fb7299; }
+    /* 录播任务：满宽呼吸进度条，表示「正在录制」（无百分比概念） */
+    .dl-item .dl-bar-fill.live-recording {
+      background: #fb7299;
+      animation: liveRecBar 1.6s ease-in-out infinite;
+    }
+    @keyframes liveRecBar {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.4; }
+    }
     .dl-item .dl-bar-fill.merging { background: #a371f7; }
     .dl-item .dl-bar-fill.cancelling { background: #6e7681; }
     .dl-item .dl-bar-fill.retrying { background: #f0883e; }
@@ -1616,20 +1644,20 @@
     .dl-btn.retry:hover { background: #58a6ff; color: #fff; }
     /* 完成提示 toast */
     .dl-toast {
-      position: fixed; right: 18px; bottom: 120px; z-index: 400;
+      position: fixed; top: 70px; right: 24px; z-index: 400;
       background: #1f6f43; color: #fff; padding: 10px 16px; border-radius: 8px;
       font-size: 13px; box-shadow: 0 4px 16px rgba(0,0,0,0.4);
-      opacity: 0; transform: translateY(8px); pointer-events: none;
+      opacity: 0; transform: translateY(-8px); pointer-events: none;
       transition: opacity 0.3s, transform 0.3s;
+      max-width: 90vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
     .dl-toast.show { opacity: 1; transform: translateY(0); }
 
     /* 弹窗打开时（body.modal-open，由 app.js 的观察器同步）：
-       1) 锁住背景滚动 —— 否则移动端在遮罩上滑动会把底下的页面一起滚走；
-       2) 提示条挪到顶部 —— 它在 z-index:400 高于弹窗，停在右下会盖住弹窗底部的
-          主按钮（实测移动端会盖掉「保存账号密码」）。 */
+       锁住背景滚动 —— 否则移动端在遮罩上滑动会把底下的页面一起滚走。
+       提示条固定在顶部靠右（设置按钮下方），弹窗打开时保持原位。 */
     body.modal-open { overflow: hidden; }
-    body.modal-open .dl-toast { top: 18px; bottom: auto; transform: translateY(-8px); }
+    body.modal-open .dl-toast { top: 70px; }
     body.modal-open .dl-toast.show { transform: translateY(0); }
     /* 登录框未关时藏掉底栏与设置按钮：它们会从登录卡下面/右边露出来 */
     body.logged-out .app-footer, body.logged-out .nav-settings { display: none; }
@@ -1652,7 +1680,7 @@
        （只能看到底下的自动下载弹窗）。
        提到 340（高于 .modal-overlay 的 330，低于 toast 的 400）即可。 */
     #confirmModal { z-index: 340; }
-    .confirm-modal { width: 420px; }
+    .confirm-modal { width: 420px; max-width: 92vw; }
     .confirm-body { font-size: 13px; color: #c9d1d9; line-height: 1.7; }
     .confirm-message { white-space: pre-wrap; }
     .confirm-lines { margin: 8px 0 0; padding-left: 18px; color: #8b949e; }
@@ -1660,7 +1688,7 @@
     .confirm-lines:empty { display: none; }
     .confirm-foot {
       margin-top: 10px; padding-top: 8px; border-top: 1px solid #30363d;
-      color: #6e7681; font-size: 12px;
+      color: #6e7681; font-size: 12px; word-break: break-word;
     }
     .confirm-foot:empty { display: none; }
     #confirmOkBtn.danger { background: #da3633; }
@@ -1730,6 +1758,7 @@
       line-height: 1.7;
       margin: 4px 0 8px;
       padding: 8px 10px;
+      word-break: break-word;
       background: #0d1117;
       border: 1px solid #21262d;
       border-radius: 6px;
@@ -1766,7 +1795,12 @@
       accent-color: #fb7299; width: 15px; height: 15px;
       margin: 0; padding: 0; flex: none; cursor: pointer;
     }
-    .auto-up-list { max-height: 200px; overflow-y: auto; margin-bottom: 12px; display: flex; flex-wrap: wrap; gap: 6px; align-content: flex-start; }
+    .auto-up-list { max-height: 80px; overflow: hidden; margin-bottom: 4px; display: flex; flex-wrap: wrap; gap: 6px; align-content: flex-start; transition: max-height 0.25s ease; }
+    .auto-up-list.expanded { max-height: none; overflow: visible; }
+    .auto-up-more {
+      display: none;
+    }
+    .auto-up-more.visible { display: inline-block; }
     .auto-up-item {
       display: flex; align-items: center; gap: 6px; cursor: pointer;
       padding: 6px 12px; background: #0d1117; border: 1px solid #30363d;
@@ -1781,7 +1815,7 @@
       width: 22px; height: 22px; border-radius: 50%;
       border: 1px solid #30363d; flex-shrink: 0; object-fit: cover;
     }
-    .auto-up-item .au-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .auto-up-item .au-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .auto-up-item .au-uid { color: #7d8590; font-size: 12px; }
     .auto-up-item .au-remove {
       background: none; border: none; color: #f85149; cursor: pointer; font-size: 16px;
@@ -1791,6 +1825,7 @@
     }
     .modal .modal-actions {
       display: flex;
+      flex-wrap: wrap;        /* 手机端按钮多时换行，不横向溢出 */
       gap: 10px;
       justify-content: flex-end;
     }
@@ -1827,7 +1862,7 @@
     .btn-primary:disabled { opacity: .6; cursor: default; }
 
     /* ===== 访问口令弹窗（居中卡片） ===== */
-    .login-card { width: 380px; padding: 30px 30px 22px; text-align: center; }
+    .login-card { width: 380px; max-width: 92vw; padding: 30px 30px 22px; text-align: center; }
     .login-card h3 { font-size: 19px; font-weight: 600; text-align: center; margin: 0 0 24px; }
     .login-card input { text-align: left; box-sizing: border-box; padding: 12px; margin-bottom: 14px; }
     .login-card .login-submit { width: 100%; padding: 12px; font-size: 15px; font-weight: 500; margin-top: 4px; }
@@ -1844,21 +1879,21 @@
     }
     .btn-text:hover { text-decoration: underline; }
 
-    /* ===== 自动化下载弹窗布局优化 ===== */
-    .auto-modal { width: 560px; max-height: 92vh; overflow: hidden; display: flex; flex-direction: column; }
+    /* ===== 设置弹窗骨架（5 个设置类弹窗共用）=====
+       账号设置 / 下载设置 / 自动下载 / 网盘同步 / 直播录制。
+       容器类 .settings-modal 只声明与 .modal 基类的差异：
+         - width 560px（比基类 460px 宽，容纳表单）
+         - overflow hidden（内容由 body 滚动，弹窗自身不溢出圆角）
+       其余 max-height / display / flex-direction 都继承 .modal 基类，
+       不再像旧 .auto-modal 那样冗余重复。 */
+    /* max-width 保险：680px 以上媒体查询不覆盖，窗口缩到 700px 时
+       560px 固定宽 + 两侧留白仍可能贴边，加 max-width 兜住。 */
+    .settings-modal { width: 560px; max-width: 92vw; overflow: hidden; }
     /* ===== 直播录制 =====
        沿用「网盘同步」的既有类（sync-block / auto-section-title / sync-pill /
        auto-check-label / auto-adv-input / auto-log），这里只补它独有的部分，
        以免再出现一套平行的视觉语言。 */
-    .live-status-pill {
-      display: inline-flex; align-items: center; gap: 5px;
-      font-size: 11px; font-weight: 600; line-height: 1.4;
-      padding: 2px 8px; border-radius: 999px; box-sizing: border-box;
-      background: #0d1117; border: 1px solid #30363d; color: #7d8590;
-      white-space: nowrap;
-    }
-    .live-status-pill.on { color: #3fb950; border-color: #3fb95055; }
-    .live-status-pill.on .dot { background: #3fb950; }
+    /* 旧 .live-status-pill 已并入统一基类 .status-pill，此处删除。 */
 
     /* 一行内混排「标签 + 数字输入框 + 单位」，窄屏自动折行 */
     .live-cfg-row {
@@ -1867,15 +1902,6 @@
     }
     .auto-adv-input-label { font-size: 12px; color: #8b949e; white-space: nowrap; }
     .live-unit { font-size: 12px; color: #7d8590; white-space: nowrap; }
-    /* 保存位置：占满该行剩余宽度，与其它紧凑数字框区分开 */
-    .live-dir-input {
-      flex: 1 1 220px; min-width: 0; min-height: 32px; box-sizing: border-box;
-      padding: 4px 8px; background: #0d1117; color: #e6edf3;
-      border: 1px solid #30363d; border-radius: 6px;
-      font-size: 12px; font-family: monospace; outline: none; margin: 0;
-    }
-    .live-dir-input:focus { border-color: #fb7299; }
-    .live-dir-input::placeholder { font-family: inherit; color: #484f58; }
     /* 日期输入：沿用原 .auto-date-row input[type="date"] 的规格。
        这条规则在该结构被并入 sync-block 时丢失过，导致日期框退回浏览器默认样式。
        宽度 140px 是实测值：104px 装不下「12/01/2026 + 日历图标」，安卓/窄屏会裁掉年份。 */
@@ -1908,24 +1934,9 @@
       border: 1px solid #21262d; border-radius: 6px;
     }
     .live-session-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .live-st {
-      display: inline-flex; align-items: center; gap: 5px;
-      font-size: 11px; font-weight: 600; line-height: 1.4;
-      padding: 2px 8px; border-radius: 999px; white-space: nowrap;
-      box-sizing: border-box;
-    }
-    /* 只在这里定尺寸，不在后面的共用规则里设 background ——
-       否则会覆盖下面按状态分别定义的绿/红/灰。 */
-    .live-st .dot {
-      width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto;
-    }
-    .live-st-run { background: #3fb95022; color: #3fb950; border: 1px solid #3fb95055; }
-    .live-st-run .dot { background: #3fb950; }
-    .live-st-err { background: #f8514922; color: #f85149; border: 1px solid #f8514955; }
-    .live-st-err .dot { background: #f85149; }
-    /* 与同步胶囊的三色一致：灰(默认) / 绿(正常) / 红(异常) */
-    .live-st-off { background: #21262d; color: #8b949e; border: 1px solid #30363d; }
-    .live-st-off .dot { background: #7d8590; }
+    /* 旧 .live-st 已并入统一基类 .status-pill：
+       live-st-run → status-pill.running、live-st-err → status-pill.err、
+       live-st-off → status-pill.off。视觉从「彩色透明底」统一为实色底。 */
     .live-uname { font-size: 13px; color: #e6edf3; font-weight: 500; }
     /* 昵称后面跟一枚 UID 小字：同名 UP 不少，用 UID 才能确认录的是哪一个 */
     .live-uid { font-size: 11px; color: #6e7681; font-family: monospace; }
@@ -1945,7 +1956,7 @@
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
     .live-segs-more { color: #6e7681 !important; font-style: italic; }
-    .live-err { font-size: 12px; color: #f0883e; margin-top: 5px; }
+    .live-err { font-size: 12px; color: #f0883e; margin-top: 5px; word-break: break-word; }
     /* 监控列表里的「录播」按钮 */
     .auto-up-item .au-name {
       min-width: 0; flex: 1 1 auto;
@@ -1961,10 +1972,10 @@
     .au-live.on { border-color: #fb7299; color: #fb7299; background: #fb729915; }
     .au-live .i { width: 10px; height: 10px; }
 
-    .auto-modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px; flex-shrink: 0; }
-    .auto-modal-body { flex: 1; overflow-y: auto; padding-right: 6px; margin-right: -6px; }
+    .settings-modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px; flex-shrink: 0; }
+    .settings-modal-body { flex: 1; min-width: 0; overflow-y: auto; padding-right: 6px; margin-right: -6px; }
     .auto-log-actions { display: flex; gap: 8px; }
-    .auto-modal-head h3 { margin-bottom: 0; }
+    .settings-modal-head h3 { margin-bottom: 0; }
     .auto-hint { font-size: 12px; color: #7d8590; line-height: 1.6; margin-bottom: 8px; }
     .sync-inline select {
       width: auto; margin-bottom: 0; padding: 2px 6px;
@@ -1974,43 +1985,16 @@
     }
     .sync-inline select:focus { border-color: #fb7299; }
     .auto-section-title { font-size: 13px; line-height: 20px; color: #c9d1d9; font-weight: 600; }
-    .auto-run-pill {
-      display: inline-flex; align-items: center; gap: 4px;
-      font-size: 11px; font-weight: 600; line-height: 1.4; color: #7d8590;
-      vertical-align: middle; box-sizing: border-box;
-      background: #0d1117; border: 1px solid #30363d; border-radius: 999px;
-      padding: 2px 8px;
-      margin-left: 6px;
-    }
-    /* 统一 7px：与 sync-pill/live-st/live-status-pill 的圆点同规格 */
-    .auto-run-pill .dot { width: 7px; height: 7px; border-radius: 50%; background: #7d8590; flex: 0 0 auto; }
-    .auto-run-pill.running { color: #3fb950; border-color: #3fb95055; }
-    .auto-run-pill.running .dot { background: #3fb950; }
-    /* ---- 网盘同步指示器四态：已关闭(灰) / 空闲(蓝) / 同步中(绿) / 出错(红) ---- */
-    .auto-run-pill.idle { color: #58a6ff; border-color: #58a6ff55; }
-    .auto-run-pill.idle .dot { background: #58a6ff; }
-    .auto-run-pill.err { color: #f85149; border-color: #f8514955; }
-    .auto-run-pill.err .dot { background: #f85149; }
-    .auto-run-pill.off { color: #7d8590; border-color: #30363d; }
-    .auto-run-pill.off .dot { background: #7d8590; }
-    /* 同步中：圆点呼吸，一眼看出在跑 */
-    @keyframes syncPulse {
-      0%, 100% { opacity: 1; transform: scale(1); }
-      50% { opacity: .35; transform: scale(.8); }
-    }
-    .auto-run-pill.running .dot { animation: syncPulse 1.2s ease-in-out infinite; }
-    @media (prefers-reduced-motion: reduce) {
-      .auto-run-pill.running .dot { animation: none; }
-    }
-    /* 进度数字部分弱化，避免胶囊过长 */
-    .auto-run-pill .run-count { font-weight: 500; opacity: .85; }
+    /* 标题内嵌的状态胶囊：与前面的标题文字保持间距。
+       （原先叫 .auto-run-pill 的 margin-left:6px，现并入 .status-pill 的 inline 修饰类） */
+    .status-pill.inline { margin-left: 6px; }
     .auto-sub { color: #7d8590; font-weight: 400; font-size: 12px; }
     .auto-log {
       background: #0d1117; border: 1px solid #30363d; border-radius: 6px; height: 150px;
       overflow-y: auto; padding: 6px 8px; font-size: 12px; line-height: 1.5; color: #9da7b3;
       font-family: monospace; white-space: pre-wrap;
     }
-    .auto-up-quick { font-size: 12px; color: #7d8590; }
+    .auto-up-quick { font-size: 12px; color: #7d8590; display: inline-flex; align-items: center; gap: 4px; }
     /* 全选/全不选是 12px 小字链接，原来只有 24×14，手指很难点中。
        内边距把热区撑大、负外边距抵消，视觉位置不变；
        min-width 是补窄屏漏洞：320px 下标题文案换行后「全选」只剩 30px 宽。 */
@@ -2068,7 +2052,7 @@
       border-radius: 6px; margin: -4px 0 10px;
     }
     .cookie-input-row { display: flex; gap: 8px; margin-bottom: 10px; }
-    .cookie-input-row input { flex: 1; margin-bottom: 0; }
+    .cookie-input-row input { flex: 1; min-width: 0; margin-bottom: 0; }
     .cookie-remember {
       display: flex; align-items: center; gap: 6px;
       font-size: 13px; color: #7d8590; cursor: pointer;
@@ -2480,27 +2464,136 @@
       grid-template-columns: repeat(4, 1fr);
       gap: 14px;
     }
-    /* 窄屏优雅降级：dyn/video/self 三种网格统一（默认 4 列 → 3 → 2 → 1） */
-    @media (max-width: 900px) {
+    /* ===== 响应式断点体系 =====
+       1100px 平板横屏/小笔记本 → 4 列收 3 列
+        900px 平板竖屏         → 3 列收 2 列
+        680px 手机横屏/大手机  → 2 列，导航压缩，弹窗改卡片
+        400px 小屏手机         → 1 列，控件进一步压缩
+       网格类（.dyn-grid / .video-grid / .self-grid）列数统一，避免各模块不一致。 */
+    @media (max-width: 1100px) {
       .dyn-grid, .video-grid, .self-grid { grid-template-columns: repeat(3, 1fr); }
+      .fav-up-list { grid-template-columns: repeat(5, 1fr); }
+    }
+    @media (max-width: 900px) {
+      .dyn-grid, .video-grid, .self-grid { grid-template-columns: repeat(2, 1fr); }
+      .fav-up-list { grid-template-columns: repeat(4, 1fr); }
+      .content, .tabs, .user-card, .uc-list, .live-list { padding-left: 14px; padding-right: 14px; }
     }
     /* 移动端顶部导航：锁高，避免自动下载指示器出现时 logo 换行撑高 */
     @media (max-width: 680px) {
       .dyn-grid, .video-grid, .self-grid { grid-template-columns: repeat(2, 1fr); }
+      .fav-up-list { grid-template-columns: repeat(2, 1fr); }
       .navbar { padding: 10px 14px; gap: 10px; }
       .navbar .logo { font-size: 16px; white-space: nowrap; flex-shrink: 0; }
       .self-chip-name { display: none; }
       .self-chip { padding: 3px; }
+      /* 导航右侧控件在手机上容易挤爆：浮动胶囊只留圆点+短文案，
+         并允许整体收缩（min-width:0 + overflow hidden）。 */
+      #autoFloat { padding: 0 9px; gap: 6px; font-size: 12px; }
+      #autoFloatText { max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .nav-settings-menu { min-width: 190px; right: 0; }
     }
-    @media (max-width: 440px) {
+    @media (max-width: 400px) {
       .dyn-grid, .video-grid, .self-grid { grid-template-columns: 1fr; }
+      .fav-up-list { grid-template-columns: repeat(2, 1fr); }
+      .navbar { padding: 8px 10px; gap: 8px; }
       .navbar .logo { font-size: 15px; }
+      .content, .tabs, .user-card, .uc-list, .live-list { padding-left: 10px; padding-right: 10px; }
+      /* 超窄屏：「自动下载中」只留状态圆点，避免把导航挤到换行 */
+      #autoFloatText { display: none; }
+      #autoFloat { padding: 0 7px; }
+      /* 直播卡封面在超窄屏缩到 100px，给右侧文字留空间 */
+      .live-cover-wrap { width: 100px; }
+      /* 搜索候选头像缩小 */
+      .uc-avatar { width: 34px; height: 34px; }
     }
     /* 底部固定的「下载任务」面板会盖住分页/最后一条内容：手机端给页面留出高度，
        展开时限制高度，弹窗打开时直接隐藏（弹窗里看不到它也没用） */
     @media (max-width: 680px) {
       .content { padding-bottom: 96px; }
       .download-panel { max-height: 45vh; }
+
+      /* ===== 移动端弹窗适配 =====
+         桌面端 max-height:92vh（旧 vh 单位），手机地址栏/键盘会占用视口，
+         导致弹窗偏高、底部按钮被顶出屏幕。
+         改为：居中显示 + 左右留边距（92% 宽）+ 100dvh（动态视口）+
+         四角圆角 + 减小内边距。弹窗内部仍是 head 固定 / body 滚动 /
+         底部按钮固定，所以居中也不会再裁掉按钮。 */
+      .modal-overlay { align-items: center; }
+      .modal, .settings-modal, .account-modal, .confirm-modal, .login-card {
+        width: 92%;
+        max-width: 92%;
+        max-height: 90dvh;
+        border-radius: 14px;
+        border: 1px solid #30363d;
+        padding: 16px 14px;
+      }
+      /* 下载记录面板复用 .settings-modal 类，但它是「子元素各自带内边距」的
+         结构，不能像普通弹窗那样给容器再加 padding（否则双重内边距错位）。
+         移动端只同步它的宽度/高度/圆角，padding 保持 0，由子元素自理。 */
+      .history-panel {
+        width: 92%;
+        max-width: 92%;
+        max-height: 90dvh;
+        border-radius: 14px;
+        padding: 0;
+      }
+      /* 分P 列表：44px/56px 固定列在窄屏挤压标题，缩到 34/44 */
+      .pages-row { grid-template-columns: 34px 1fr 44px auto; gap: 6px; }
+      /* 触控目标：手机上分页按钮/筛选胶囊/关闭按钮至少 36px 高，便于手指点中 */
+      .page-btn { min-height: 36px; min-width: 36px; }
+      .dyn-filter-btn { min-height: 34px; }
+      .tab { min-height: 36px; }
+      .history-close { min-width: 36px; min-height: 36px; }
+      /* 下载记录卡片：手机上缩小内边距、放宽 UP名上限、压缩两行间距，
+         避免「UP名+标题」和「动态号+bv号+日期」在窄屏挤成两行以上。 */
+      .history-body { padding: 8px 10px 10px; }
+      .history-item { padding: 10px 10px 5px; margin-bottom: 6px; gap: 8px; }
+      .history-info { gap: 9px; }
+      .history-upname { max-width: 46%; font-size: 11.5px; }
+      .history-name { font-size: 12.5px; }
+      .history-meta { gap: 7px; }
+      .history-ids { font-size: 9.5px; }
+      .history-time { font-size: 9.5px; }
+      /* 搜索行：手机端不换行，输入框收缩、按钮固定 */
+      .history-search { flex-wrap: nowrap; }
+      .history-search .btn-secondary,
+      .history-search .btn-text { flex-shrink: 0; white-space: nowrap; }
+      /* 页脚：清空/关闭按钮区在手机端也保持一行，缩小字号 */
+      .history-footer-top .btn-clear-history,
+      .history-footer-top .btn-secondary {
+        padding: 6px 10px; font-size: 13px; line-height: 18px; white-space: nowrap;
+      }
+      /* 移动端内边距再收一档，给内容腾空间 */
+      .auto-status-sticky { padding-left: 14px; padding-right: 14px; margin-left: -14px; margin-right: -14px; }
+      /* 底部按钮区固定，不随滚动；上面留一点呼吸空间。
+         手机端按钮缩小一档（padding 6/10、字号 13、gap 8），
+         让网盘同步这类 4 个按钮的弹窗也能排进一行不换行。 */
+      .modal .modal-actions {
+        flex-shrink: 0;
+        flex-wrap: nowrap;
+        gap: 6px;
+        margin-top: 12px;
+        padding-bottom: env(safe-area-inset-bottom);
+      }
+      .modal .modal-actions .btn-secondary,
+      .modal .modal-actions .btn-primary {
+        padding: 6px 10px;
+        font-size: 13px;
+        line-height: 18px;
+        white-space: nowrap;
+      }
+      .modal .modal-actions .btn-text {
+        padding: 2px 4px;
+        font-size: 12px;
+        min-height: 0;
+        white-space: nowrap;
+      }
+      /* 非 settings-modal 结构的弹窗（确认框/登录门）也保证内容可滚动，
+         避免极端情况下底部按钮被顶出可视区。 */
+      .confirm-modal, .login-card { overflow-y: auto; }
+      /* 登录门是整页门面，保持居中 */
+      #loginOverlay { align-items: center; }
     }
     body.modal-open .download-panel { display: none; }
     .self-card {
@@ -2587,11 +2680,11 @@
       .history-type, .selected-count, .s-count, .count, .self-tab, .tab,
       .nav-settings-item, .nav-settings-btn, .help-btn, .monitor-btn,
       .back-btn, .btn-text, .dl-title, .dl-stats, .panel-header, .collapse-btn,
-      .sync-pill, .auto-check-label, #searchBtn, #autoFloat, #autoFloatText, #autoFloatDot,
+      .status-pill, .auto-check-label, #searchBtn, #autoFloat, #autoFloatText, #autoFloatDot,
       /* 全部徽章/胶囊：文字是状态标签，不是可复制内容。
          不锁的话长按会选中半个词、还弹出系统选择菜单，与「点一下就切换」的
          交互预期冲突。这里一次性列全，避免以后新增徽章又漏掉。 */
-      .dy-type, .dy-pinned, .live-st, .live-status-pill, .auto-run-pill,
+      .dy-type, .dy-pinned,
       .fav-up-badge, .level-badge, .charge-badge,
       .dl-qn, .dl-errcode, .live-uid, .live-badge, .dy-duration, .sc-duration,
       .uid-badge
@@ -2726,6 +2819,7 @@
     <div class="fav-up-section">
       <div class="fav-up-head">
         <span class="fav-up-title"><svg class="i"><use href="#ic-star"/></svg>常用UP主（点击打开，右侧叉号移除）</span>
+        <button class="btn-text fav-up-more" id="favUpMore" onclick="toggleFavUpExpand()">更多</button>
         <button class="fav-up-add" id="favUpAddBtn" onclick="addCurrentUp()" disabled><svg class="i"><use href="#ic-star"/></svg>收藏当前</button>
       </div>
       <div class="fav-up-list" id="favUpList"></div>
@@ -2845,9 +2939,9 @@
 
   <!-- 已下载记录面板 -->
   <div class="history-view hidden" id="historyView" onclick="if(event.target===this)closeHistoryView()">
-    <div class="history-panel">
-      <div class="history-header">
-        <span class="history-title">已下载记录</span>
+    <div class="history-panel settings-modal">
+      <div class="settings-modal-head">
+        <span class="history-title">下载记录</span>
         <button class="history-close" onclick="closeHistoryView()" title="关闭" aria-label="关闭"><svg class="i"><use href="#ic-x"/></svg></button>
       </div>
       <!-- 工具栏：筛选（可选）+ 搜索。与 header/body/footer 一起构成
@@ -2872,14 +2966,16 @@
       <div class="history-body" id="historyBody">
         <div class="empty"><div class="icon"><svg class="i"><use href="#ic-inbox"/></svg></div><div>加载中…</div></div>
       </div>
-      <!-- 页脚：统计 + 清空 + 分页统一收在一个容器里 -->
+      <!-- 页脚：分页在上，统计 + 清空 + 关闭在下。
+           与其他设置弹窗底部按钮区（.modal-actions）同一语义：操作按钮靠下。 -->
       <div class="history-footer">
+        <div class="history-footer-pager">
+          <div id="historyPagination" class="page-nav"></div>
+        </div>
         <div class="history-footer-top">
           <span class="history-stat" id="historyStat"></span>
           <button class="btn-clear-history" id="historyClearBtn" onclick="confirmClearHistory()">清空全部记录</button>
-        </div>
-        <div class="history-footer-pager">
-          <div id="historyPagination" class="page-nav"></div>
+          <button class="btn-secondary" onclick="closeHistoryView()">关闭</button>
         </div>
       </div>
     </div>
@@ -2911,12 +3007,12 @@
   </div>
 
   <div class="modal-overlay" id="accountModal" onclick="if(event.target===this)closeAccountModal()">
-    <div class="modal auto-modal account-modal">
-      <div class="auto-modal-head">
+    <div class="modal settings-modal account-modal">
+      <div class="settings-modal-head">
         <h3>账号设置</h3>
         <button class="history-close" onclick="closeAccountModal()" title="关闭">&times;</button>
       </div>
-      <div class="auto-modal-body">
+      <div class="settings-modal-body">
         <div class="auto-adv-block">
           <div class="sync-block-head"><span class="auto-section-title">B站 Cookie（SESSDATA）</span></div>
           <p class="cookie-hint">
@@ -2986,15 +3082,15 @@
 
   <!-- 下载设置弹窗（画质 + 下载类型 + 下载行为 + 保存与命名） -->
   <!-- 结构与样式与「自动化下载」「网盘同步」统一：
-       .auto-modal 骨架 + .auto-modal-head + .auto-modal-body + .auto-adv-block 分组卡片
+       .settings-modal 骨架 + .settings-modal-head + .settings-modal-body + .auto-adv-block 分组卡片
        + 底部 .modal-actions。不再使用内联样式写头部。 -->
   <div class="modal-overlay" id="dlModal" onclick="if(event.target===this)closeDlModal()">
-    <div class="modal auto-modal">
-      <div class="auto-modal-head">
+    <div class="modal settings-modal">
+      <div class="settings-modal-head">
         <h3>下载设置</h3>
         <button class="history-close" onclick="closeDlModal()" title="关闭">&times;</button>
       </div>
-      <div class="auto-modal-body">
+      <div class="settings-modal-body">
 
         <div class="auto-adv-block">
           <div class="sync-block-head"><span class="auto-section-title">画质与类型</span></div>
@@ -3097,8 +3193,8 @@
 
       </div>
       <div class="modal-actions" style="margin-top:10px;">
-        <button class="btn-secondary" onclick="closeDlModal()">取消</button>
         <button class="btn-primary" onclick="saveDlSettings()">保存设置</button>
+        <button class="btn-secondary" onclick="closeDlModal()">关闭</button>
       </div>
     </div>
   </div>
@@ -3107,27 +3203,59 @@
   <!-- 样式全部复用「下载设置」「自动化下载」的既有类（.dl-form-label / .auto-* / .btn-*），
        仅保留少量 sync-* 类处理网盘独有的状态胶囊与授权折叠。 -->
   <style>
-    .sync-modal { width: 560px; }
     .sync-status { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 12px; }
-    .sync-pill {
+    /* 自动下载的状态胶囊固定在标题下方（不在滚动区内）：
+       不参与 .settings-modal-body 的 overflow 滚动，往下翻列表始终可见。
+       用负 margin 抵消 .modal 的 24px 内边距，让分隔线左右贯通，
+       内部再补回 24px 让胶囊与标题左对齐。 */
+    .auto-status-sticky {
+      flex-shrink: 0;
+      margin: 0 -24px 0;
+      padding: 2px 24px 12px;
+      border-bottom: 1px solid #30363d;
+    }
+    /* ===== 状态胶囊（统一基类）=====
+       原先有四套几乎一样的胶囊类：.sync-pill / .live-status-pill /
+       .live-st / .auto-run-pill，基础规格重复、状态类名也各搞一套
+       （ok/bad、on、live-st-run、running 等）。现在统一为：
+         .status-pill               基类（实色底 + 圆点）
+         .status-pill.off            灰 —— 默认/关闭/普通
+         .status-pill.idle           蓝 —— 中性信息
+         .status-pill.ok             绿 —— 静态成功（已连接/已开启）
+         .status-pill.running        绿 + 圆点呼吸 —— 进行中（同步中/录制中）
+         .status-pill.err            红 —— 异常/失败/需授权
+       圆点尺寸 7px，颜色随状态；呼吸灯只在 running 态。 */
+    .status-pill {
       display: inline-flex; align-items: center; gap: 5px;
       font-size: 11px; font-weight: 600; line-height: 1.4; color: #7d8590;
       background: #0d1117; border: 1px solid #30363d;
       border-radius: 999px; padding: 2px 8px; box-sizing: border-box;
+      white-space: nowrap; vertical-align: middle;
     }
-    /* 状态圆点：与 .auto-run-pill 同规格，跟随各自状态色。
-       注意：这里【不要】把 .live-st .dot 混进共用规则 ——
-       它和 .live-st-err .dot 特异性相同（都是两个类），而本段在后面，
-       会把前面定义的绿/红/灰状态色全部覆盖成灰色。
-       .live-st 的尺寸已在它自己的规则块里定义，这里只管另外两类。 */
-    .sync-pill .dot, .live-status-pill .dot {
+    .status-pill .dot {
       width: 7px; height: 7px; border-radius: 50%;
       background: #7d8590; flex: 0 0 auto;
     }
-    .sync-pill.ok { color: #3fb950; border-color: #3fb95055; }
-    .sync-pill.ok .dot { background: #3fb950; }
-    .sync-pill.bad { color: #f85149; border-color: #f8514955; }
-    .sync-pill.bad .dot { background: #f85149; }
+    .status-pill.off { color: #7d8590; border-color: #30363d; }
+    .status-pill.off .dot { background: #7d8590; }
+    .status-pill.idle { color: #58a6ff; border-color: #58a6ff55; }
+    .status-pill.idle .dot { background: #58a6ff; }
+    .status-pill.ok { color: #3fb950; border-color: #3fb95055; }
+    .status-pill.ok .dot { background: #3fb950; }
+    .status-pill.running { color: #3fb950; border-color: #3fb95055; }
+    .status-pill.running .dot { background: #3fb950; animation: statusPulse 1.2s ease-in-out infinite; }
+    .status-pill.err { color: #f85149; border-color: #f8514955; }
+    .status-pill.err .dot { background: #f85149; }
+    /* 呼吸灯：进行中状态（同步中/录制中）的圆点 */
+    @keyframes statusPulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: .35; transform: scale(.8); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .status-pill.running .dot { animation: none; }
+    }
+    /* 进度数字弱化，避免胶囊过长 */
+    .status-pill .run-count { font-weight: 500; opacity: .85; }
     .sync-block { margin: 6px 0 8px; padding: 8px 10px; background: #161b22; border: 1px solid #30363d; border-radius: 8px; }
     .sync-block-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
     .sync-auth-form { display: flex; gap: 6px; align-items: center; }
@@ -3154,13 +3282,14 @@
     .sync-line .i.sync-run { color: #58a6ff; animation: spin 2s linear infinite; transform-origin: 50% 50%; }
   </style>
   <div class="modal-overlay" id="syncModal" onclick="if(event.target===this)closeSyncModal()">
-    <div class="modal sync-modal">
-      <div class="auto-modal-head">
+    <div class="modal settings-modal">
+      <div class="settings-modal-head">
         <h3>网盘同步</h3>
         <button class="history-close" onclick="closeSyncModal()" title="关闭">&times;</button>
       </div>
-      <div class="auto-modal-body">
-        <div class="sync-status" id="syncStatusBox"><span class="sync-pill">正在读取状态…</span></div>
+      <!-- 状态胶囊固定在标题下方，随标题不滚动（与自动下载/直播录制一致） -->
+      <div class="sync-status auto-status-sticky" id="syncStatusBox"><span class="status-pill">正在读取状态…</span></div>
+      <div class="settings-modal-body">
 
         <div class="sync-block sync-auth" id="syncAuthSection">
           <div class="sync-block-head">
@@ -3186,7 +3315,7 @@
             <input type="checkbox" id="syncEnabled">
             <span>启用自动同步（下载完成后自动上传新文件）</span>
           </label>
-          <label class="dl-form-label">网盘目录 <span>(相对应用根，实际 /apps/bypy/<b id="syncRemoteHint">bilibili</b>)</span></label>
+          <label class="dl-form-label">网盘目录 <span>(实际 /apps/bypy/<b id="syncRemoteHint">bilibili</b>)</span></label>
           <input type="text" id="syncRemoteDir" placeholder="bilibili">
           <div class="sync-inline">
             <label>同名文件</label>
@@ -3203,7 +3332,13 @@
             <input type="number" id="syncInterval" class="auto-adv-input" min="15" placeholder="60">
             <label>秒</label>
           </div>
-          <div class="auto-adv-foot">同名文件：云端已存在时覆盖还是跳过。<br>等待稳定：文件最后修改后至少等这么久才上传，避免传半成品。<br>扫描间隔：自动检查新文件的周期。</div>
+          <div class="sync-inline">
+            <label>上传限速</label>
+            <input type="number" id="syncSpeedLimit" class="auto-adv-input" min="0" step="1" placeholder="0">
+            <label>KB/s</label>
+            <label style="margin-left:12px;color:#6e7681;font-size:11px;">0 = 不限速</label>
+          </div>
+          <div class="auto-adv-foot">同名文件：云端已存在时覆盖还是跳过。<br>等待稳定：文件最后修改后至少等这么久才上传，避免传半成品。<br>扫描间隔：自动检查新文件的周期。<br>上传限速：限制上传到网盘的速率，避免同步录像时占用过多带宽与服务器资源。</div>
         </div>
 
         <div class="sync-block">
@@ -3215,12 +3350,18 @@
             <span>上传成功后删除本地文件，并清空留下的空文件夹</span>
           </label>
           <div class="sync-inline" id="syncRetentionRow">
-            <label>保留</label>
+            <label>普通文件保留</label>
             <input type="number" id="syncRetention" class="auto-adv-input" min="0" max="365" placeholder="7">
             <label>天后再删</label>
             <label style="margin-left:12px;color:#6e7681;font-size:11px;">填 0 = 传完立即删</label>
           </div>
-          <div class="auto-adv-foot" style="margin-top:0;">只删下载子目录；downloads 根目录和有其他文件的目录不动。默认关闭。<br>保留天数按「上传完成时间」算，不是文件创建时间；期间你手动改过的文件会跳过不删。</div>
+          <div class="sync-inline" id="syncRecordRetentionRow">
+            <label>录播文件保留</label>
+            <input type="number" id="syncRecordRetention" class="auto-adv-input" min="0" max="365" placeholder="7">
+            <label>天后再删</label>
+            <label style="margin-left:12px;color:#6e7681;font-size:11px;">填 0 = 传完立即删</label>
+          </div>
+          <div class="auto-adv-foot" style="margin-top:0;">只删下载子目录；downloads 根目录和有其他文件的目录不动。默认关闭。<br>普通文件与录播文件分别用各自保留天数；保留天数按「上传完成时间」算，不是文件创建时间；期间你手动改过的文件会跳过不删。</div>
         </div>
 
         <div class="sync-block">
@@ -3232,7 +3373,7 @@
 
         <div class="sync-block">
           <div class="sync-block-head">
-            <span class="auto-section-title">实时日志 <span class="auto-run-pill" id="syncRunPill"><i class="dot"></i><span id="syncRunText">空闲</span></span></span>
+            <span class="auto-section-title">实时日志 <span class="status-pill inline" id="syncRunPill"><i class="dot"></i><span id="syncRunText">空闲</span></span></span>
             <span class="auto-log-actions">
               <button class="btn-text" onclick="exportSyncLog()">导出</button>
               <button class="btn-text" onclick="clearSyncLog()">清空</button>
@@ -3245,13 +3386,14 @@
         <button class="btn-text" style="margin-right:auto;" onclick="syncResetFailed()" title="重试所有失败的记录">重置失败</button>
         <button class="btn-secondary" onclick="syncScanNow()">立即扫描</button>
         <button class="btn-primary" onclick="saveSyncConfig()">保存设置</button>
+        <button class="btn-secondary" onclick="closeSyncModal()">关闭</button>
       </div>
     </div>
   </div>
 
-  <!-- 账号设置弹窗的补充样式（骨架复用 .auto-modal / .auto-adv-block） -->
+  <!-- 账号设置弹窗的补充样式（骨架复用 .settings-modal / .auto-adv-block） -->
   <style>
-    .account-modal { width: 440px; }
+    .account-modal { width: 440px; max-width: 92vw; }
     .account-modal .pwd-input { margin-bottom: 6px; }
     .account-modal #pwdErr { margin: 6px 0 0; }
     /* margin-top 承担「记住 SESSDATA」与按钮行的间距（原来靠 label 的 margin-bottom:14px） */
@@ -3277,19 +3419,22 @@
 
   <!-- 自动化下载弹窗 -->
   <div class="modal-overlay" id="autoModal" onclick="if(event.target===this)closeAutoModal()">
-    <div class="modal auto-modal">
-      <div class="auto-modal-head">
+    <div class="modal settings-modal">
+      <div class="settings-modal-head">
         <h3>自动下载</h3>
         <button class="history-close" onclick="closeAutoModal()" title="关闭">&times;</button>
       </div>
-      <div class="auto-modal-body">
-        <div class="sync-status" id="autoStatusBox"></div>
+      <!-- 状态胶囊固定在标题下方：随 .settings-modal-head 一起不参与滚动，
+           往下翻列表时也能始终看到「监控 N 个 / 定时检查 / N 个待下载」。 -->
+      <div class="sync-status auto-status-sticky" id="autoStatusBox"></div>
+      <div class="settings-modal-body">
 
         <div class="sync-block">
           <div class="sync-block-head">
             <span class="auto-section-title">监控 UP 主</span>
             <span class="auto-up-quick">
               <button class="btn-text" onclick="enableAllAutoUp()">全选/反选</button>
+              <button class="btn-text auto-up-more" id="autoUpMore" onclick="toggleAutoUpExpand()">更多</button>
             </span>
           </div>
           <div class="auto-up-list" id="autoUpList"></div>
@@ -3340,16 +3485,15 @@
             </label>
             <label class="auto-adv-notify">
               <span class="adv-name">完成通知</span>
-              <input type="text" id="autoNotifyUrls" placeholder="https://sctapi.ftqq.com/SCTxxxx.send 或 https://hooks.example.com/xxx">
+              <input type="text" id="autoNotifyUrls" placeholder="企业微信群机器人 webhook（含 ?key= 的完整地址）">
             </label>
-            <button class="btn-primary auto-adv-save" onclick="saveAutoAdvanced()">保存高级设置</button>
           </div>
-          <div class="auto-adv-foot">完成通知：webhook/Server酱，逗号分隔，留空关闭</div>
+          <div class="auto-adv-foot">完成通知：自动检查完成后推送到企业微信群机器人（微信可收）。留空关闭。高级设置通过底部「保存设置」统一提交。</div>
         </div>
         <!-- 实时日志面板 -->
         <div class="sync-block">
           <div class="sync-block-head">
-            <span class="auto-section-title">实时日志 <span class="auto-run-pill" id="autoRunPill"><i class="dot"></i><span id="autoRunText">空闲</span></span></span>
+            <span class="auto-section-title">实时日志 <span class="status-pill inline" id="autoRunPill"><i class="dot"></i><span id="autoRunText">空闲</span></span></span>
             <span class="auto-log-actions">
               <button class="btn-text" onclick="exportAutoLog()">导出</button>
               <button class="btn-text" onclick="clearAutoLog()">清空</button>
@@ -3357,6 +3501,10 @@
           </div>
           <div id="autoLog" class="auto-log"></div>
         </div>
+      </div>
+      <div class="modal-actions" style="margin-top:10px;">
+        <button class="btn-primary" onclick="saveAutoAdvanced()">保存设置</button>
+        <button class="btn-secondary" onclick="closeAutoModal()">关闭</button>
       </div>
     </div>
   </div>
@@ -3380,18 +3528,19 @@
        auto-section-title 小标题 + sync-pill 状态胶囊 + auto-check-label 开关，
        避免与本项目其它模块出现两套视觉语言。 -->
   <div class="modal-overlay" id="liveModal" onclick="if(event.target===this)closeLiveModal()">
-    <div class="modal sync-modal">
-      <div class="auto-modal-head">
+    <div class="modal settings-modal">
+      <div class="settings-modal-head">
         <h3>直播录制</h3>
         <button class="history-close" onclick="closeLiveModal()" title="关闭">&times;</button>
       </div>
-      <div class="auto-modal-body">
-        <div class="sync-status" id="liveStatusBox"></div>
+      <!-- 状态胶囊固定在标题下方，随标题不滚动（与自动下载/网盘同步一致） -->
+      <div class="sync-status auto-status-sticky" id="liveStatusBox"></div>
+      <div class="settings-modal-body">
 
         <div class="sync-block">
           <div class="sync-block-head">
             <span class="auto-section-title">录制设置</span>
-            <span class="live-status-pill" id="liveCfgState"></span>
+            <span class="status-pill" id="liveCfgState"></span>
           </div>
           <label class="auto-check-label">
             <input type="checkbox" id="liveEnabled">
@@ -3418,17 +3567,9 @@
             <input type="number" id="liveMaxRetry" class="auto-adv-input" min="0" max="100" value="10">
             <span class="live-unit">次</span>
           </div>
-          <div class="live-cfg-row" style="margin-top:4px;">
-            <label class="auto-adv-input-label" for="liveRecordDir">保存位置</label>
-            <input type="text" id="liveRecordDir" class="live-dir-input"
-                   placeholder="留空 = 下载目录/live">
-          </div>
-          <div class="auto-adv-foot" id="liveRecordDirHint"></div>
           <div class="auto-adv-foot">
             分段填 0 表示整场一个文件；断流重连仅针对「流中断但人还在播」的情况。
-          </div>
-          <div class="account-row-actions" style="margin-top:8px;">
-            <button class="btn-primary" onclick="saveLiveConfig()">保存设置</button>
+            录播保存到「下载目录/live/UP昵称/」，跟随下载设置里的位置。
           </div>
         </div>
 
@@ -3457,6 +3598,10 @@
           </div>
           <div id="liveLog" class="auto-log"></div>
         </div>
+      </div>
+      <div class="modal-actions" style="margin-top:10px;">
+        <button class="btn-primary" onclick="saveLiveConfig()">保存设置</button>
+        <button class="btn-secondary" onclick="closeLiveModal()">关闭</button>
       </div>
     </div>
   </div>

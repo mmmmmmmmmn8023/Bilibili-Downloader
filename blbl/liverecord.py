@@ -43,7 +43,6 @@ DEFAULT_CONFIG = {
     "live_segment_minutes": 30,        # 分段时长（分钟），0 = 不分段
     "live_reconnect_delay": 30,        # 断流后重试间隔（秒）
     "live_max_retry": 10,              # 连续重试上限，超过即结束会话
-    "live_record_dir": "",             # 录制目录，空 = 下载根目录/live
 }
 
 # 画质档位（B站 直播 qn）
@@ -95,7 +94,6 @@ def normalize_config(cfg):
         except (TypeError, ValueError):
             v = dflt
         out[key] = max(lo, min(hi, v))
-    out["live_record_dir"] = str(out.get("live_record_dir") or "").strip()
     return out
 
 
@@ -137,19 +135,22 @@ class LiveRecorder:
         return {"ok": True, "logs": rows, "last_id": last}
 
     # ------------------------- 目录 -------------------------
-    def _record_root(self, cfg=None):
+    def _download_root(self, cfg=None):
+        """下载根目录（录播归档结构挂在它下面）。兜底逻辑与 server.get_download_base() 一致：
+           ① 配置 download_dir ② BILI_DL_DOWNLOAD_DIR 环境变量 ③ <程序目录>/downloads
+        """
         cfg = cfg or self.config()
-        d = cfg.get("live_record_dir") or ""
-        if d:
-            root = os.path.abspath(os.path.expanduser(d))
-        else:
-            # 与下载目录同级：<下载根>/live
-            try:
-                base = os.path.normpath(self._get_cfg().get("download_dir") or "")
-            except Exception:
-                base = ""
-            root = os.path.join(base or os.path.join(self.base_dir, "downloads"), "live")
-        return root
+        try:
+            base = str(self._get_cfg().get("download_dir") or "").strip()
+        except Exception:
+            base = ""
+        if not base:
+            env = (os.environ.get("BILI_DL_DOWNLOAD_DIR") or "").strip()
+            base = env if (env and os.path.isabs(env)) else \
+                (os.path.join(self.base_dir, env) if env else "")
+        if not base:
+            base = os.path.join(self.base_dir, "downloads")
+        return os.path.normpath(base)
 
     @staticmethod
     def _safe(name):
@@ -270,7 +271,11 @@ class LiveRecorder:
         if not str(uname or "").strip():
             uname = self._resolve_uname(mid) or mid
 
-        out_dir = os.path.join(self._record_root(cfg), self._safe(uname or mid))
+        # 录播归档结构与下载一致：<下载根>/<账号B站昵称>/录播/<被录制UP主>/...
+        # 账号昵称取不到时退回 "default"（与下载路径的单用户兜底一致）。
+        owner = self._owner_nickname(cfg) or "default"
+        out_dir = os.path.join(self._download_root(cfg), self._safe(owner),
+                               "录播", self._safe(uname or mid))
         try:
             os.makedirs(out_dir, exist_ok=True)
         except OSError as e:
@@ -293,8 +298,16 @@ class LiveRecorder:
                 "error": "",
                 "url": url,
             }
+            sess["task_id"] = "live-" + mid
             self._sessions[mid] = sess
         self._log("info", f"[{sess['uname']}] 开始录制：{title or '未命名'}（房间 {roomid}）")
+
+        # 注册进下载任务面板（type=live）：开始即显示，录制中持续更新进度，
+        # 结束标 done/error，手动停止标 cancelled。不写下载历史（downloads 表）。
+        task_id = sess["task_id"]
+        bilibili.update_task(task_id, "downloading", 0, "正在录制...",
+                             quality="录播", title=title or "直播录制",
+                             upname=uname or mid, task_type="live", params={})
         t = threading.Thread(target=self._record_loop, args=(sess, cfg, ffmpeg),
                              name=f"liverec-{mid}", daemon=True)
         sess["thread"] = t
@@ -364,6 +377,11 @@ class LiveRecorder:
                     if now - _last_scan >= 1.0:
                         _last_scan = now
                         self._collect_segments(sess)
+                        # 同步到下载任务面板：显示已录时长与文件数
+                        _elapsed = int(now - sess["started_at"])
+                        _n = len(sess["segments"])
+                        _msg = f"录制中 {_elapsed // 60}:{_elapsed % 60:02d}（{_n} 个分段）"
+                        bilibili.update_task(sess["task_id"], "downloading", 0, _msg)
                     time.sleep(0.5)
                 if proc.poll() is None:
                     # stop_flag 触发：优雅结束（发 q 让 ffmpeg 写完文件尾）
@@ -399,12 +417,27 @@ class LiveRecorder:
         finally:
             sess["proc"] = None
             self._collect_segments(sess)
-            if sess["status"] not in ("error",):
-                sess["status"] = "stopped"
+            _task_id = sess.get("task_id")
+            _stopped_by_user = bool(sess.get("stop_flag"))
+            if sess["status"] == "error":
+                _final = "error"
+                _fm = sess.get("error") or "录制失败"
+            elif _stopped_by_user:
+                sess["status"] = "cancelled"
+                _final = "cancelled"
+                _fm = "已停止录制"
+            else:
+                if sess["status"] not in ("error",):
+                    sess["status"] = "stopped"
+                _final = "done"
+                _fm = f"录制完成（{len(sess['segments'])} 个分段）"
             sess["ended_at"] = time.time()
             self._log("info", f"[{sess['uname']}] 会话结束，共 {len(sess['segments'])} 个文件")
-            # 直播录制不写入下载历史：一场直播动辄几 GB、与投稿记录混在一起会污染
-            # 「已下载」列表和去重口径。录制结果只在「自动下载 → 直播录制」面板里看。
+            # 同步任务终态到下载任务面板。不写下载历史（downloads 表）：
+            # 一场直播动辄几 GB、与投稿记录混在一起会污染「已下载」列表和去重口径。
+            if _task_id:
+                bilibili.update_task(_task_id, _final, 100 if _final == "done" else 0, _fm,
+                                     file_path=os.path.join(sess["dir"], "") if _final == "done" else None)
 
     def _collect_segments(self, sess):
         """扫描录制目录，把已生成的分段文件记入会话（供前端展示与统计）。"""
@@ -483,6 +516,28 @@ class LiveRecorder:
             pass
         return ""
 
+    def _owner_nickname(self, cfg=None):
+        """取登录用户（账号）的 B 站昵称，用于录播归档结构 <下载根>/<账号昵称>/录播/...。
+        与 server 下载路径的取昵称逻辑一致：优先配置里的 sessdata 现取，失败回退空串。
+
+        注意：不能用 self.config()（normalize_config 会把 sessdata 过滤掉），
+        必须读原始配置。cfg 参数仅作兼容保留，实际一律从 _get_cfg() 读原始值。
+        """
+        try:
+            raw = self._get_cfg() or {}
+        except Exception:
+            raw = {}
+        try:
+            cookie = str(raw.get("sessdata") or "").strip()
+            if cookie:
+                api = bilibili.BilibiliAPI(cookie, proxy=raw.get("proxy", ""))
+                info = api.get_self_info()
+                if info and info.get("login") and info.get("name"):
+                    return str(info["name"]).strip()
+        except Exception:
+            pass
+        return ""
+
     def _is_live(self, mid):
         """探测是否仍在直播（独立于录制进程）。"""
         try:
@@ -507,6 +562,10 @@ class LiveRecorder:
             proc = sess.get("proc")
         self._graceful_stop(proc)
         self._log("info", f"[{sess['uname']}] 已请求停止录制")
+        # 立即在下载任务面板标记「取消中」，最终态由 _record_loop 的 finally 落为 cancelled
+        _tid = sess.get("task_id")
+        if _tid:
+            bilibili.update_task(_tid, "cancelling", 0, "正在停止录制...")
         return {"ok": True}
 
     def snapshot(self, mid):

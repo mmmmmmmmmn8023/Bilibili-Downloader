@@ -117,7 +117,9 @@ class Blblbdy:
     app_dir_name = "blblbdy"
 
     def __init__(self, app_key, secret_key, token_file=None,
-                 app_dir_name=None, timeout=120, log=None):
+                 app_dir_name=None, timeout=120, log=None,
+                 speed_limit=0):
+        """speed_limit: 上传限速，单位 KB/s，0 或负数表示不限速。"""
         if not app_key or not secret_key:
             raise AuthError("缺少 app_key / secret_key")
         self.app_key = str(app_key).strip()
@@ -126,10 +128,13 @@ class Blblbdy:
             self.app_dir_name = str(app_dir_name).strip().strip("/")
         self.token_file = token_file or os.path.join(os.getcwd(), ".blblbdy_token.json")
         self.timeout = int(timeout)
+        self.speed_limit = max(0, int(speed_limit or 0))  # KB/s
         self._log = log or (lambda *a, **k: None)
         self._session = None
         self._token = None
         self._token_loaded = False
+        self._rate_start = 0.0     # 限速窗口起始时间
+        self._rate_bytes = 0       # 限速窗口内已传字节数
 
     # ------------------------------------------------------------------ 基础
 
@@ -433,6 +438,31 @@ class Blblbdy:
                 f"precreate 失败：errno={j.get('errno')} {j.get('errmsg','')}")
         return j
 
+    def _throttle(self, nbytes):
+        """上传限速：按 speed_limit(KB/s) 控制实际吞吐。
+
+        采用滑动字节桶：记录窗口起点与累计字节，每次传完 nbytes 后，
+        若平均速率超过限制，则 sleep 补足到目标速率。仅在上传数据路径生效，
+        不影响 list/move/delete 等控制面请求。
+        """
+        if self.speed_limit <= 0 or nbytes <= 0:
+            return
+        import time as _t
+        now = _t.time()
+        if now - self._rate_start >= 1.0:
+            # 新窗口：从当前时刻重新起算
+            self._rate_start = now
+            self._rate_bytes = 0
+        self._rate_bytes += nbytes
+        # 目标速率：speed_limit KB/s = speed_limit*1024 bytes/s
+        target_bps = self.speed_limit * 1024
+        # 已用时间（自窗口起点）
+        elapsed = now - self._rate_start
+        # 按目标速率，传输这些字节应该花的时间
+        expected = self._rate_bytes / target_bps
+        if expected > elapsed:
+            _t.sleep(expected - elapsed)
+
     def _upload_slice(self, remote_path, uploadid, seq, chunk):
         """上传一片。两个域名互为备份，任一可用即成功。"""
         last = None
@@ -501,6 +531,7 @@ class Blblbdy:
         for n, i in enumerate(need):
             chunk = data[i * slice_sz:(i + 1) * slice_sz]
             self._upload_slice(rpath, uploadid, i, chunk)
+            self._throttle(len(chunk))   # 按限速控制实际上传吞吐
             if on_progress:
                 try:
                     on_progress(n + 1, len(need),

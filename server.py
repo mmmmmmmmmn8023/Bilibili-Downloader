@@ -95,15 +95,15 @@ _CONFIG_WRITABLE_KEYS = frozenset({
     "auto_cooldown_minutes",
     # 直播录制（liverecord.normalize_config 负责取值收敛）
     "live_record_enabled", "live_qn", "live_segment_minutes",
-    "live_reconnect_delay", "live_max_retry", "live_record_dir",
+    "live_reconnect_delay", "live_max_retry",
     # 常用 UP 主
     "fav_ups",
     # 登录态
     "sessdata",
-    # 通知 URL 属于自动监控通知，仍由 /api/config 写入；
+    # 企业微信机器人 webhook 属于自动监控通知，仍由 /api/config 写入；
     # 网盘同步的 enabled/remote_dir/delete_local/... 只走 /api/sync/config，
     # 以免两个入口互相覆盖（这里曾混入 5 个网盘键）。
-    "notify_urls",
+    "wecom_webhook",
 })
 
 PORT = DEFAULT_PORT
@@ -858,6 +858,38 @@ def _is_joint_submission(d):
     blob = f"{d.get('title') or ''}\n{d.get('text') or ''}"
     return any(kw in blob for kw in JOINT_SUBMISSION_KEYWORDS)
 
+
+def _auto_content_label(d):
+    """自动化下载「类型过滤」用的内容标签（与前端 DYN_CATEGORIES 对齐）。
+
+    它是唯一权威的映射：手动检查 / 定时检查（_auto_download_up）与监控胶囊的
+    「未下载数量」（_api_auto_status）必须用同一份，否则会出现「日志说无新内容、
+    胶囊却还显示 N」的错位。
+
+    优先级：充电专属 > 联合投稿 > （视频类细分投稿/动态/转发）> 专栏 > 图文 > 文字 > 转发 > 未知。
+    """
+    dtype = d.get("type", "")
+    if d.get("charge_only"):
+        return "充电专属"
+    if _is_joint_submission(d):
+        return "联合投稿"
+    if dtype == "video":
+        # 视频动态 d["type"] 一律是 "video"，真实分类在 dyn_video_type 里。
+        # 转发视频会被 _parse_forward_body 改写成 type="video" + type_label="转发"，
+        # 必须还原，否则转发视频被误判成投稿/动态视频。
+        if d.get("type_label") == "转发":
+            return "转发"
+        return d.get("dyn_video_type") or "动态视频"
+    if dtype == "article":
+        return "专栏"
+    if dtype == "image":
+        return "图文"
+    if dtype == "text":
+        return "文字"
+    if dtype == "forward":
+        return "转发"
+    return "未知"
+
 def _dyn_type_counts(items):
     """统计整个缓冲里各类型标签的数量（TAB 级筛选栏的计数来源）"""
     counts = {}
@@ -957,76 +989,43 @@ def _sanitize_auto_uids(uids):
             out.append(v)
     return out
 
-
-def _is_internal_url(u):
-    """拦截内网/回环/元数据地址，防止 webhook 配置变成 SSRF 通道。"""
-    try:
-        parts = urllib.parse.urlsplit(u)
-        host = (parts.hostname or "").lower()
-    except Exception:
-        return True
-    if not host or host in ("localhost", "localhost.localdomain"):
-        return True
-    if host.endswith(".local") or host.endswith(".internal"):
-        return True
-    try:
-        ip = __import__("ipaddress").ip_address(host)
-        if ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
-            return True
-    except ValueError:
-        pass  # 域名：交由 DNS 解析，无法静态判定，仅拦已知本地域名
-    return False
-
-
 def _auto_notify(cfg, label, total_new):
-    """自动检查结束后推送通知（webhook / Server酱 / 企业微信等）。
+    """自动检查结束后推送通知到微信（企业微信群机器人）。
 
-    配置 notify_urls（逗号分隔的 URL 列表，支持 query 占位）：
-      - 普通 webhook：POST JSON {event, label, total_new, time}
-      - Server酱(https://sctapi.ftqq.com/SCTxxxx.send)：GET ?title=...&desp=...
-    未配置 notify_urls 则静默跳过。任意单条推送失败不影响其余。
+    配置 wecom_webhook（企业微信群机器人的 webhook 完整 URL，含 ?key= 参数）。
+    未配置则静默跳过。发送失败只记日志，不影响检查主流程。
+
+    企业微信群机器人消息接口：
+      POST https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=<KEY>
+      请求体 {"msgtype": "text", "text": {"content": "..."}}
+      响应 {"errcode": 0, "errmsg": "ok"}（0=成功）
     """
-    raw = (cfg.get("notify_urls") or "").strip()
-    if not raw:
+    webhook = str(cfg.get("wecom_webhook") or "").strip()
+    if not webhook:
         return
     now = time.strftime("%Y-%m-%d %H:%M:%S")
-    urls = [u.strip() for u in raw.split(",") if u.strip()]
-    # 只允许 http/https：防止 file:// 或内网协议被写入配置后变成 SSRF 通道
-    safe = []
-    for u in urls:
-        parts = urllib.parse.urlsplit(u)
-        if parts.scheme not in ("http", "https") or not parts.netloc:
-            auto_log("通知 URL 已跳过（仅支持 http/https）: %s" % _mask_url(u), "error")
-            continue
-        if _is_internal_url(u):
-            auto_log("通知 URL 已跳过（内网/回环地址）: %s" % _mask_url(u), "error")
-            continue
-        safe.append(u)
-    urls = safe
-    payload = {"event": "auto_check_done", "label": label, "total_new": total_new, "time": now}
-    for u in urls:
-        try:
-            if "sctapi.ftqq.com" in u or "sc.ftqq.com" in u:
-                # Server酱：GET，title/desp 做 URL 编码
-                title = urllib.parse.quote(f"[{label}] 自动下载完成")
-                desp = urllib.parse.quote(f"时间：{now}\n本次新增：{total_new} 条")
-                url = u + (f"&title={title}&desp={desp}" if "?" in u else f"?title={title}&desp={desp}")
-                req = urllib.request.Request(url, method="GET")
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    auto_log(f"通知已发送(Server酱) 状态={resp.status}")
-            else:
-                # 普通 webhook：POST JSON
-                data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-                req = urllib.request.Request(
-                    u, data=data,
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    auto_log(f"通知已发送(webhook {_mask_url(u)}) 状态={resp.status}")
-        except Exception as e:
-            # 异常信息里也常带完整 URL（urllib 会把地址写进报错文本），一并打码
-            auto_log(f"通知发送失败({_mask_url(u)}): {_mask_url(str(e)[:300])}", "error")
+    content = f"[{label}] 自动下载完成\n时间：{now}\n本次新增：{total_new} 条"
+    # 日志里绝不落 webhook key 明文：只保留 host + 打码的 key
+    masked = _mask_webhook(webhook)
+    try:
+        body = json.dumps({
+            "msgtype": "text",
+            "text": {"content": content},
+        }, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            webhook, data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            resp_data = json.loads(resp.read().decode("utf-8"))
+        if resp_data.get("errcode") == 0:
+            auto_log(f"通知已发送(企业微信机器人 {masked})")
+        else:
+            auto_log(f"通知发送失败(企业微信 {masked}) errcode={resp_data.get('errcode')} "
+                     f"errmsg={_mask_secret(str(resp_data.get('errmsg') or ''))}", "error")
+    except Exception as e:
+        auto_log(f"通知发送失败(企业微信 {masked}): {_mask_secret(str(e)[:300])}", "error")
 
 
 def _do_auto_check(label="定时检查"):
@@ -1329,34 +1328,8 @@ def _auto_download_up(api, uid, uname, seen=None):
 
             for d in dyns:
                 dtype = d.get("type", "")
-                # 类型标签映射
-                if d.get("charge_only"):
-                    label = "充电专属"
-                elif _is_joint_submission(d):
-                    label = "联合投稿"
-                elif dtype == "video":
-                    # 必须区分 投稿视频 / 动态视频：前端「下载类型」把二者列为独立可选项
-                    # （static/app.js:824 DYN_CATEGORIES），但 d["type"] 对所有视频动态
-                    # 一律是 "video"，真实分类只存在 dyn_video_type 里
-                    # （bilibili._classify_dyn_video 依 module_author.pub_action 判定）。
-                    # 旧写法恒返回「动态视频」，导致取消勾选「动态视频」时投稿视频
-                    # 被连坐，而取消勾选「投稿视频」则完全无效。
-                    # 另：_parse_forward_body 会把转发视频改写成 type="video" +
-                    # type_label="转发"，这里必须还原成「转发」，否则转发视频被误判。
-                    if d.get("type_label") == "转发":
-                        label = "转发"
-                    else:
-                        label = d.get("dyn_video_type") or "动态视频"
-                elif dtype == "article":
-                    label = "专栏"
-                elif dtype == "image":
-                    label = "图文"
-                elif dtype == "text":
-                    label = "文字"
-                elif dtype == "forward":
-                    label = "转发"
-                else:
-                    label = "未知"
+                # 类型标签：统一走 _auto_content_label，与监控胶囊的计数口径一致
+                label = _auto_content_label(d)
 
                 # 日期过滤
                 if cutoff_end is not None:
@@ -2573,6 +2546,16 @@ class Handler(BaseHTTPRequestHandler):
         if status in ("done", "error", "cancelled"):
             self._json({"ok": False, "error": "任务已结束，无法取消"})
             return
+        # 录播任务：走 LIVEREC.stop 停止录制（task_id 格式 live-<mid>）
+        if t.get("type") == "live":
+            mid = str(task_id).removeprefix("live-")
+            if LIVEREC is not None and mid:
+                r = LIVEREC.stop(mid)
+                self._json({"ok": r.get("ok", False),
+                            "error": r.get("error", "") if not r.get("ok") else ""})
+                return
+            self._json({"ok": False, "error": "录制器未初始化"})
+            return
         # 标记取消：排队中的任务在 run 开头即退出；下载中的在循环检查点退出
         cancel_task(task_id)
         update_task(task_id, "cancelling", progress, "正在取消...")
@@ -2746,16 +2729,6 @@ class Handler(BaseHTTPRequestHandler):
         if not patch:
             self._json({"ok": False, "error": "没有可保存的直播设置项"}, 400)
             return
-        # 录制目录必须过与 download_dir 同一套边界校验。
-        # 这是本次新增：此前 live_record_dir 完全没有校验，登录后可以把录制目录
-        # 指到任意路径（如 /etc、/root），等于一个任意目录写入的入口。
-        if "live_record_dir" in patch:
-            _ok, _msg = validate_download_dir(patch.get("live_record_dir"))
-            if not _ok:
-                self._json({"ok": False, "error": _msg, "field": "live_record_dir"}, 400)
-                return
-            patch["live_record_dir"] = _msg if patch.get("live_record_dir") else ""
-
         def _apply(cfg):
             cfg = dict(cfg or {})
             cfg.update(patch)
@@ -2922,12 +2895,8 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 new = []
                 for d in (items or []):
-                    if d.get("charge_only"):
-                        label = "充电专属"
-                    elif _is_joint_submission(d):
-                        label = "联合投稿"
-                    else:
-                        label = {"video": "动态视频", "image": "图文", "text": "文字", "article": "专栏"}.get(d.get("type", ""), "转发")
+                    # 与手动检查同一份类型映射，保证「胶囊未下载数」和「检查日志」口径一致
+                    label = _auto_content_label(d)
                     if label not in types:
                         continue
                     if str(d.get("id", "")) in hit_d or (d.get("bvid") and str(d.get("bvid")) in hit_b):
@@ -3496,13 +3465,11 @@ def _mask_secret(value):
     return f"{s[:4]}{'*' * 8}{s[-4:]}"
 
 
-def _mask_url(url):
-    """把 URL 里的密钥段打码后再进日志。
+def _mask_webhook(url):
+    """企业微信机器人 webhook 的日志脱敏：保留 scheme://host 与 key 首尾，中间打码。
 
-    Server酱的 SendKey 是 URL 路径的一部分（.../push/<SendKey>.send），
-    企业微信/钉钉的 token 也是查询串的一部分。原样写进日志的后果是：
-    任何人打开「下载 server.log」就拿到了推送通道的完整凭据。
-    这里只保留 scheme://host/... 与查询串的键名，值全部打码。
+    webhook 形如 https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=<32位hex>，
+    key 是群机器人的唯一凭据，原样进日志等于把推送通道泄露给所有能看日志的人。
     """
     raw = str(url or "").strip()
     if not raw:
@@ -3513,18 +3480,14 @@ def _mask_url(url):
         return "<无效URL>"
     if not parts.scheme or not parts.netloc:
         return "<无效URL>"
-    # 路径里最后一段通常是密钥，保留层级结构、把末段打码
-    segs = [s for s in parts.path.split("/") if s]
-    if segs:
-        segs[-1] = "***"
-    path = "/" + "/".join(segs) if segs else ""
-    # 查询串只保留键名，值一律打码（SendKey/token/secret 都可能在这里）
-    keys = [k for k, _ in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)]
-    query = "&".join(f"{k}=***" for k in keys)
-    out = f"{parts.scheme}://{parts.netloc}{path}"
-    if query:
-        out += "?" + query
-    return out
+    # 只保留 host 和 key 的前 4 后 4 位
+    q = urllib.parse.parse_qs(parts.query)
+    key = (q.get("key") or [""])[0]
+    if key:
+        masked_key = _mask_secret(key)
+        return f"{parts.scheme}://{parts.netloc}/.../webhook/send?key={masked_key}"
+    return f"{parts.scheme}://{parts.netloc}/.../webhook/send"
+
 
 
 def main():
