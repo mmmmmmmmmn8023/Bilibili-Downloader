@@ -4315,6 +4315,92 @@ function closeAccountModal() {
   if (m) m.classList.remove("show");
 }
 
+/* ===== 备份 / 导入 =====
+   导出：GET /api/backup/export?include_history=1 → 下载成 .json 文件
+   导入：读本地文件 → POST /api/backup/import → 展示 applied/skipped */
+async function exportBackup() {
+  const statusEl = document.getElementById("backupStatus");
+  const includeHistory = !!(document.getElementById("backupIncludeHistory") || {}).checked;
+  if (statusEl) statusEl.textContent = "正在导出…";
+  try {
+    const q = includeHistory ? "?include_history=1" : "";
+    const resp = await fetch("/api/backup/export" + q);
+    if (!resp.ok) {
+      const e = await resp.json().catch(() => ({}));
+      if (statusEl) statusEl.textContent = "导出失败：" + (e.error || ("HTTP " + resp.status));
+      return;
+    }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const ts = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+    a.href = url;
+    a.download = `bili-backup-${ts}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (statusEl) statusEl.textContent = "已导出：" + a.download;
+  } catch (e) {
+    if (statusEl) statusEl.textContent = "导出出错：" + (e.message || e);
+  }
+}
+
+async function importBackup(input) {
+  const statusEl = document.getElementById("backupStatus");
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    let payload;
+    try {
+      payload = JSON.parse(text);
+    } catch (e) {
+      if (statusEl) statusEl.textContent = "文件不是合法 JSON";
+      input.value = "";
+      return;
+    }
+    if (!payload || payload.kind !== "bili-downloader-backup") {
+      if (statusEl) statusEl.textContent = "不是本应用的备份文件";
+      input.value = "";
+      return;
+    }
+    const ok = await askConfirm({
+      title: "导入备份",
+      message: "确定导入这份备份吗？",
+      lines: [
+        "导出时间：" + (payload.exported_at || "未知"),
+        "下载记录：" + (payload.history_count ? (payload.history_count + " 条") : "不含"),
+        "设置项：" + Object.keys(payload.app_config || {}).length + " 项",
+      ],
+      foot: "设置会被覆盖为备份里的值；下载记录按 BV号/动态号去重追加，不会删除现有记录。",
+      okText: "导入",
+      danger: false,
+    });
+    if (!ok) { input.value = ""; return; }
+    if (statusEl) statusEl.textContent = "正在导入…";
+    const resp = await fetch("/api/backup/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ backup: payload }),
+    });
+    const d = await resp.json().catch(() => ({}));
+    if (d.ok) {
+      const parts = [];
+      if (d.applied && d.applied.length) parts.push("已应用：" + d.applied.join("、"));
+      if (d.skipped && d.skipped.length) parts.push("跳过：" + d.skipped.join("、"));
+      if (statusEl) statusEl.textContent = parts.join("；") || "导入完成";
+      await askNotice({ message: "导入完成，建议重启服务让全部设置生效。" });
+    } else {
+      if (statusEl) statusEl.textContent = "导入失败：" + (d.error || ("HTTP " + resp.status));
+    }
+  } catch (e) {
+    if (statusEl) statusEl.textContent = "导入出错：" + (e.message || e);
+  } finally {
+    input.value = "";
+  }
+}
+
 async function saveCookie() {
   cookie = document.getElementById("cookieInput").value.trim();
   const remember = document.getElementById("rememberCookie").checked;

@@ -3046,6 +3046,25 @@
           <div id="pwdErr" class="login-error" style="min-height:0;margin-top:6px;"></div>
           <button class="btn-primary" style="display:block;margin:6px auto 0;" id="pwdSubmitBtn" onclick="submitPwd()">保存账号密码</button>
         </div>
+        <div class="auto-adv-block" style="margin-top:10px;">
+          <div class="sync-block-head"><span class="auto-section-title">备份与恢复</span></div>
+          <p class="cookie-hint">
+            导出包含：下载设置、网盘同步设置、B站登录态、百度网盘凭据，可选下载记录。
+          </p>
+          <label class="auto-check-label">
+            <input type="checkbox" id="backupIncludeHistory">
+            <span>同时导出下载记录（文件会变大）</span>
+          </label>
+          <div class="account-row-actions" style="margin-top:8px;">
+            <button class="btn-primary" onclick="exportBackup()">导出备份</button>
+            <button class="btn-secondary" onclick="document.getElementById('backupFileInput').click()">导入备份</button>
+            <input type="file" id="backupFileInput" accept=".json,application/json" style="display:none" onchange="importBackup(this)">
+          </div>
+          <div id="backupStatus" class="auto-adv-foot" style="margin-top:6px;"></div>
+          <div class="auto-adv-foot" style="margin-top:6px;">
+            导入是「合并覆盖」：设置会覆盖当前值，下载记录按 BV号/动态号去重追加，不会删除现有记录。
+          </div>
+        </div>
       </div>
       <div class="modal-actions" style="margin-top:10px;">
         <button class="btn-secondary" onclick="closeAccountModal()">关闭</button>

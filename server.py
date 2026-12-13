@@ -1484,6 +1484,7 @@ GET_ROUTES = {
     "/api/sync/log": "_api_sync_log",
     "/api/sync/log/export": "_api_sync_log_export",
     "/api/sync/auth_url": "_api_sync_auth_url",
+    "/api/backup/export": "_api_backup_export",
     "/api/live/status": "_api_live_status",
     "/api/live/log": "_api_live_log",
 }
@@ -1495,6 +1496,7 @@ POST_ROUTES = {
     "/api/download/video": "_api_download_video",
     "/api/download/dynamic": "_api_download_dynamic",
     "/api/config": "_api_save_config",
+    "/api/backup/import": "_api_backup_import",
     "/api/check_cookie": "_api_check_cookie",
     "/api/history/clear": "_api_clear_history",
     "/api/history/remove": "_api_history_remove",
@@ -2759,6 +2761,191 @@ class Handler(BaseHTTPRequestHandler):
         if not self._require_sync_admin():
             return
         self._json(SYNC.reset_auth())
+
+    # 备份/导入设置的键分组：只备份「用户可迁移的配置」，不含服务行为键
+    _BACKUP_CONFIG_KEYS = (
+        "download_dir", "folder_template", "file_template", "qn",
+        "max_duration", "download_threads", "max_concurrent", "max_pages",
+        "speed_limit", "proxy", "download_types", "ffmpeg_timeout", "insecure_tls",
+        "auto_uids", "auto_cutoff_date", "auto_schedule_enabled", "auto_interval",
+        "auto_cooldown_minutes",
+        "live_record_enabled", "live_qn", "live_segment_minutes",
+        "live_reconnect_delay", "live_max_retry",
+        "fav_ups", "sessdata", "wecom_webhook",
+    )
+
+    def _api_backup_export(self, params=None):
+        """导出设置备份：下载设置 + 网盘同步设置 + B站登录态 + 下载记录。
+
+        返回 JSON，前端下载成文件。下载记录可按 include_history 控制（可能很大）。
+        SESSDATA 明文导出 —— 这是「用户自己的备份」，不是下发给前端页面的常规配置，
+        请求已过登录鉴权；普通 /api/config 仍然永远不下发明文。
+        """
+        if not self._require_sync_admin():
+            return
+        cfg = load_config()
+        opts = dict(params or {})
+        include_history = str(opts.get("include_history") or "")[:1] in ("1", "t", "T")
+        try:
+            history_limit = max(0, min(100000, int(opts.get("history_limit") or 0)))
+        except (TypeError, ValueError):
+            history_limit = 0
+
+        out = {
+            "kind": "bili-downloader-backup",
+            "version": 1,
+            "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+
+        # 1) 下载/自动/直播/常用UP 等设置
+        app_cfg = {}
+        for k in self._BACKUP_CONFIG_KEYS:
+            if k in cfg:
+                app_cfg[k] = cfg.get(k)
+        out["app_config"] = app_cfg
+
+        # 2) 网盘同步设置
+        sync_cfg = {}
+        try:
+            if SYNC is not None:
+                sync_cfg = dict(SYNC._load() or {})
+        except Exception as e:
+            out["sync_error"] = str(e)[:120]
+        out["sync_config"] = sync_cfg
+
+        # 3) 百度网盘凭据（应用凭据 + token）——可选，便于整机迁移
+        try:
+            base = os.path.dirname(os.path.abspath(__file__))
+            for fn, key in ((".baidu_app.json", "baidu_app"),
+                            (".blblbdy_token.json", "baidu_token")):
+                p = os.path.join(base, fn)
+                if os.path.isfile(p):
+                    with open(p, "r", encoding="utf-8") as f:
+                        out[key] = json.load(f)
+        except Exception as e:
+            out["credential_error"] = str(e)[:120]
+
+        # 4) 下载记录（可选）
+        if include_history:
+            rows = []
+            try:
+                with db._db_lock:
+                    conn = db._connect()
+                    try:
+                        sql = ("SELECT data_dyid,bvid,title,up_uid,up_name,time "
+                               "FROM downloads ORDER BY id")
+                        if history_limit:
+                            sql += " LIMIT ?"
+                            cur = conn.execute(sql, (history_limit,))
+                        else:
+                            cur = conn.execute(sql)
+                        for r in cur:
+                            rows.append({"data_dyid": r[0], "bvid": r[1], "title": r[2],
+                                         "up_uid": r[3], "up_name": r[4], "time": r[5]})
+                    finally:
+                        conn.close()
+            except Exception as e:
+                out["history_error"] = str(e)[:120]
+            out["history"] = rows
+            out["history_count"] = len(rows)
+
+        self._json(out)
+
+    def _api_backup_import(self, data):
+        """导入设置备份。只接受 kind=bili-downloader-backup 的文件。
+
+        可选项（默认全开）：apply_app / apply_sync / apply_credentials / apply_history。
+        导入是「合并 + 覆盖」，不会删除现有记录；下载记录按 (bvid|dyid) 去重插入。
+        """
+        if not self._require_sync_admin():
+            return
+        data = dict(data or {})
+        payload = data.get("backup")
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except Exception:
+                self._json({"ok": False, "error": "备份内容不是合法 JSON"}, 400)
+                return
+        if not isinstance(payload, dict):
+            self._json({"ok": False, "error": "备份内容格式不对"}, 400)
+            return
+        if payload.get("kind") != "bili-downloader-backup":
+            self._json({"ok": False, "error": "不是本应用的备份文件（kind 不符）"}, 400)
+            return
+
+        applied, skipped = [], []
+        want_app = data.get("apply_app", True)
+        want_sync = data.get("apply_sync", True)
+        want_cred = data.get("apply_credentials", True)
+        want_hist = data.get("apply_history", True)
+
+        # 1) 应用设置：只写白名单键，避免备份文件塞入 host/insecure_tls 之外的怪键
+        if want_app and isinstance(payload.get("app_config"), dict):
+            incoming = {k: v for k, v in payload["app_config"].items()
+                        if k in _CONFIG_WRITABLE_KEYS}
+            if incoming:
+                ok, _cfg = db.update_config(lambda c: dict(c, **incoming))
+                if ok:
+                    applied.append(f"设置 {len(incoming)} 项")
+                else:
+                    skipped.append("设置写入失败")
+            dropped = set(payload["app_config"]) - set(incoming)
+            if dropped:
+                skipped.append(f"忽略非白名单键 {len(dropped)} 个")
+
+        # 2) 网盘同步设置
+        if want_sync and isinstance(payload.get("sync_config"), dict) and SYNC is not None:
+            try:
+                r = SYNC.update_config(payload["sync_config"])
+                if r.get("ok"):
+                    applied.append("网盘同步设置")
+                else:
+                    skipped.append("网盘同步设置失败")
+            except Exception as e:
+                skipped.append(f"网盘同步设置异常:{str(e)[:80]}")
+
+        # 3) 百度网盘凭据
+        if want_cred and (payload.get("baidu_app") or payload.get("baidu_token")):
+            base = os.path.dirname(os.path.abspath(__file__))
+            for key, fn in (("baidu_app", ".baidu_app.json"),
+                            ("baidu_token", ".blblbdy_token.json")):
+                blob = payload.get(key)
+                if not isinstance(blob, dict):
+                    continue
+                try:
+                    p = os.path.join(base, fn)
+                    with open(p, "w", encoding="utf-8") as f:
+                        json.dump(blob, f, ensure_ascii=False, indent=1)
+                    os.chmod(p, 0o600)
+                    applied.append(f"凭据 {key}")
+                except Exception as e:
+                    skipped.append(f"凭据 {key} 写入失败:{str(e)[:80]}")
+
+        # 4) 下载记录：去重插入
+        if want_hist and isinstance(payload.get("history"), list):
+            added, dup = 0, 0
+            try:
+                for item in payload["history"]:
+                    if not isinstance(item, dict):
+                        continue
+                    ok = db.add_to_history(
+                        data_dyid=str(item.get("data_dyid") or "0"),
+                        bvid=str(item.get("bvid") or "0"),
+                        title=str(item.get("title") or ""),
+                        up_uid=str(item.get("up_uid") or ""),
+                        up_name=str(item.get("up_name") or ""),
+                    )
+                    if ok:
+                        added += 1
+                    else:
+                        dup += 1
+                applied.append(f"下载记录 +{added}（跳过重复 {dup}）")
+            except Exception as e:
+                skipped.append(f"下载记录导入失败:{str(e)[:80]}")
+
+        self._json({"ok": True, "applied": applied, "skipped": skipped,
+                    "history_total": db.count_history("default")})
 
     def _api_get_config(self, params):
         """返回配置。**SESSDATA 与访问令牌永远不出现明文**，只给 has_sessdata / 掩码。
