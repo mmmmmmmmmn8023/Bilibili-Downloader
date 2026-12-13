@@ -1,15 +1,26 @@
 # 白名单模式：默认忽略一切，只放行项目文件。
 # 新增文件若未入库，必须在这里加一行 !/路径，否则 git 看不见它。
 
+# ---- 根目录：只放行明确列出的文件 ----
 /*
 !/.gitignore
 !/LICENSE
 !/README.md
-!/server.py            # 唯一入口，留在根目录
+!/ARCHITECTURE.md
+!/server.py
 !/requirements.lock.txt
-!/blbl/                # 业务模块包（按类型归拢）
+!/requirements.txt
+!/start.bat
+!/.gitattributes
+!/ffmpeg/
+!/blbl/
+!/static/
 
-# blbl/ 内部同样白名单
+# ---- ffmpeg/ 只放行 Windows 二进制 ----
+/ffmpeg/*
+!/ffmpeg/ffmpeg.exe
+
+# ---- blbl/ 包：放行全部 .py 模块 ----
 /blbl/*
 !/blbl/__init__.py
 !/blbl/bilibili.py
@@ -18,12 +29,17 @@
 !/blbl/blblbdy.py
 !/blbl/liverecord.py
 
-!/static/              # 前端静态资源（URL 仍为 /static/）
-
-# static/ 内部同样白名单
+# ---- static/ 前端静态资源 ----
 /static/*
 !/static/app.js
 !/static/index.html
 
-# tools/ 是本地开发辅助脚本（gen_styleguide.py / check_styleguide.py），
-# 故意不入库：它们只用于本地生成样式总览页，不随代码分发。
+# ---- 本地开发辅助（不入库）----
+# tools/    本地生成样式总览页的脚本，不随代码分发
+# data/     运行期 SQLite 数据库
+# logs/     运行期日志
+# downloads/ 运行期下载目录
+# .backup_analysis/ 本地备份
+# __pycache__/ Python 字节码缓存
+# .venv/ 本地虚拟环境
+# .idea/ .vscode/ 编辑器配置
