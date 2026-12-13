@@ -7,10 +7,12 @@ cd /d "%~dp0"
 set "VENV_PY=.venv\Scripts\python.exe"
 set "VENV_PIP=.venv\Scripts\pip.exe"
 set "PIP_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple"
+REM 自动下载的 Python 版本（代码只需 3.10+，这里锁定一个稳定的小版本）。
+REM 若 3.13.17 这个 patch 号已失效（官网不再提供），改成当前可用的 3.13.x 即可。
 set "PY_VERSION=3.13.17"
 set "PY_BOOT_DIR=%LOCALAPPDATA%\BiliDownloader\python"
 
-REM 端口：与 server.py 的解析顺序一致（BILI_DL_PORT > config.json 的 port > 8000）
+REM 端口：与 server.py 的解析顺序一致（BILI_DL_PORT > 配置的 port > 8000）
 set "OPEN_PORT=%BILI_DL_PORT%"
 if not defined OPEN_PORT set "OPEN_PORT=8000"
 
@@ -87,22 +89,48 @@ if not exist "%VENV_PY%" (
 )
 
 echo [2/3] 安装依赖...
-"%VENV_PIP%" install -r requirements.txt -q -i %PIP_INDEX%
-if errorlevel 1 (
-    echo [WARN] 镜像安装失败，改用详细输出重试...
-    "%VENV_PIP%" install -r requirements.txt -i %PIP_INDEX%
+REM 依赖已装且 requirements.txt 没变时跳过，避免每次启动都 pip 联网检查。
+REM 判断依据：.venv 里有「依赖装好」标记，且标记内容 == requirements.txt 内容。
+set "REQ_STAMP=.venv\.deps_ok"
+set "NEED_INSTALL=1"
+if exist "%REQ_STAMP%" (
+    REM fc /b 逐字节比较，内容一致则 errorlevel 0
+    fc /b requirements.txt "%REQ_STAMP%" >nul 2>&1
+    if not errorlevel 1 set "NEED_INSTALL=0"
+)
+if "!NEED_INSTALL!"=="1" (
+    "%VENV_PIP%" install -r requirements.txt -q -i %PIP_INDEX%
     if errorlevel 1 (
-        echo [WARN] 镜像仍失败，尝试官方源（可能需要代理）...
-        "%VENV_PIP%" install -r requirements.txt
+        echo [WARN] 镜像安装失败，改用详细输出重试...
+        "%VENV_PIP%" install -r requirements.txt -i %PIP_INDEX%
         if errorlevel 1 (
-            echo [ERROR] 依赖安装失败，请检查网络或代理设置。
-            pause
-            exit /b 1
+            echo [WARN] 镜像仍失败，尝试官方源（可能需要代理）...
+            "%VENV_PIP%" install -r requirements.txt
+            if errorlevel 1 (
+                echo [ERROR] 依赖安装失败，请检查网络或代理设置。
+                pause
+                exit /b 1
+            )
         )
     )
+    REM 安装成功后：把 requirements.txt 原样复制成标记，下次直接比对内容
+    copy /y requirements.txt "%REQ_STAMP%" >nul 2>&1
+) else (
+    echo   依赖已是最新，跳过安装。
 )
 
 echo [3/3] 启动服务...
+REM 启动前检查端口是否已被占用，给个清晰提示而不是让 server.py 报一堆栈。
+netstat -ano 2>nul | findstr /r /c:":%OPEN_PORT% .*LISTENING" >nul 2>&1
+if not errorlevel 1 (
+    echo.
+    echo [WARN] 端口 %OPEN_PORT% 已被占用。
+    echo        可能上次的实例还没退出，或别的程序占了它。
+    echo        可改用别的端口： set BILI_DL_PORT=8080 后重新运行本脚本。
+    echo.
+    echo        按任意键仍尝试启动（server.py 会给出更详细的错误）...
+    pause >nul
+)
 echo.
 echo   浏览器: http://localhost:%OPEN_PORT%
 echo   下载目录: %~dp0downloads
