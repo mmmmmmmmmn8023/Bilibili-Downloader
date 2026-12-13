@@ -6,6 +6,9 @@ name: 打包发布（服务器版 + 本地版）
 #
 # 单份代码、两种打包，省去维护两个分支。代码本身跨平台，
 # 服务器版只是「不带 Windows 便捷文件」，本地版多带两个文件。
+#
+# 本 workflow 不用任何第三方 action（仓库策略限制只能用自己的 action）：
+# checkout 用 git 命令 + 预装的 gh CLI 完成，发布也走 gh release 命令。
 
 on:
   push:
@@ -22,13 +25,20 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: 拉取代码
-        uses: actions/checkout@v4
+      - name: 拉取代码（git 命令替代 actions/checkout）
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # 用预置 GITHUB_TOKEN 拉取当前仓库，替代 checkout action。
+          # GITHUB_SHA 是触发本次 workflow 的提交（tag 触发时即 tag 指向的提交）。
+          git init -q
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth 1 origin "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
 
       - name: 解析版本号
         id: version
         run: |
-          # 优先取 tag（refs/tags/v1.2.3 → v1.2.3），手动触发无 tag 时用时间戳
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             VER="${GITHUB_REF#refs/tags/}"
           else
@@ -45,7 +55,7 @@ jobs:
           cd /tmp/server-src
           # 服务器版：删掉 Windows 本地便捷文件（start.bat / ffmpeg）。
           # requirements.txt 两个版本通用，保留。
-          rm -rf start.bat ffmpeg .gitattributes
+          rm -rf start.bat ffmpeg .gitattributes .github
           cd /tmp
           zip -r -q dist/server.zip server-src
           mv dist/server.zip "$GITHUB_WORKSPACE/dist/bili-downloader-server-${{ steps.version.outputs.version }}.zip"
@@ -55,6 +65,8 @@ jobs:
           mkdir -p dist
           git archive --format=tar HEAD | tar -x -C /tmp/local-src
           cd /tmp
+          # 本地版：也不需要 .github（workflow 文件对最终用户无用）
+          rm -rf local-src/.github
           zip -r -q dist/local.zip local-src
           mv dist/local.zip "$GITHUB_WORKSPACE/dist/bili-downloader-local-${{ steps.version.outputs.version }}.zip"
 
@@ -66,25 +78,32 @@ jobs:
           echo "--- 本地版内容 ---"
           unzip -l dist/bili-downloader-local-*.zip | grep -E 'start.bat|ffmpeg' || echo "  (本地版应含这两个)"
 
-      - name: 创建/更新 Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.version.outputs.version }}
-          name: ${{ steps.version.outputs.version }}
-          body: |
-            B站下载器 ${{ steps.version.outputs.version }}
+      - name: 创建/更新 Release（gh CLI 替代 gh-release action）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER="${{ steps.version.outputs.version }}"
+          BODY=$(cat <<EOF
+          B站下载器 ${VER}
 
-            ## 下载
+          ## 下载
 
-            | 版本 | 文件 | 适用 |
-            |---|---|---|
-            | **服务器版** | `bili-downloader-server-${{ steps.version.outputs.version }}.zip` | Linux 部署（Nginx 反代）|
-            | **本地版** | `bili-downloader-local-${{ steps.version.outputs.version }}.zip` | Windows 单机（双击 start.bat）|
+          | 版本 | 文件 | 适用 |
+          |---|---|---|
+          | **服务器版** | \`bili-downloader-server-${VER}.zip\` | Linux 部署（Nginx 反代）|
+          | **本地版** | \`bili-downloader-local-${VER}.zip\` | Windows 单机（双击 start.bat）|
 
-            部署方式见 [README](https://github.com/mmmmmmmmmn8023/Bilibili-Downloader#readme)。
-          files: |
-            dist/bili-downloader-server-*.zip
-            dist/bili-downloader-local-*.zip
-          draft: false
-          prerelease: false
-          generate_release_notes: true
+          部署方式见 [README](https://github.com/${GITHUB_REPOSITORY}#readme)。
+          EOF
+          )
+
+          # 已存在的 Release（重打同版本 tag）先删再建，避免「同名 tag 已存在」报错
+          if gh release view "${VER}" >/dev/null 2>&1; then
+            gh release delete "${VER}" --yes
+          fi
+
+          gh release create "${VER}" \
+            dist/bili-downloader-server-${VER}.zip \
+            dist/bili-downloader-local-${VER}.zip \
+            --title "${VER}" \
+            --notes "${BODY}"
