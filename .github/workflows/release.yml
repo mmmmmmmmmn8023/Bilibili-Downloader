@@ -44,7 +44,7 @@ jobs:
           git archive --format=tar HEAD | tar -x -C /tmp/server-src
           cd /tmp/server-src
           # 服务器版：删掉 Windows 本地便捷文件
-          rm -rf start.bat ffmpeg requirements.txt ARCHITECTURE.md .gitattributes
+          rm -rf start.bat ffmpeg requirements.txt .gitattributes
           cd /tmp
           zip -r -q dist/server.zip server-src
           mv dist/server.zip "$GITHUB_WORKSPACE/dist/bili-downloader-server-${{ steps.version.outputs.version }}.zip"

@@ -6,7 +6,6 @@
 !/.gitignore
 !/LICENSE
 !/README.md
-!/ARCHITECTURE.md
 !/server.py
 !/requirements.lock.txt
 !/requirements.txt

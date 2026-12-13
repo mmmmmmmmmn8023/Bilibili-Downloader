@@ -31,7 +31,6 @@ server.py              入口：HTTP 服务 / 路由 / API / 下载调度
 requirements.lock.txt  服务器版依赖锁版本（pip install 只用这个）
 requirements.txt       本地版宽松依赖声明（start.bat 用它装环境）
 start.bat              Windows 本地版一键启动脚本（自动装 Python/venv）
-ARCHITECTURE.md        架构说明
 
 blbl/                  业务模块包（import 时用 from blbl import ...）
   __init__.py
