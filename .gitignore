@@ -33,8 +33,14 @@
 !/static/app.js
 !/static/index.html
 
+# ---- 测试 ----
+!/tests/
+/tests/*
+!/tests/test_pure_functions.py
+
 # ---- GitHub Actions 工作流 ----
 /.github/*
 !/.github/workflows/
 /.github/workflows/*
 !/.github/workflows/release.yml
+!/.github/workflows/smoke-test.yml

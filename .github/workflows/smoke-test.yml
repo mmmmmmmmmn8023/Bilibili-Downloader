@@ -1,0 +1,79 @@
+name: 冒烟测试
+
+# 每次 push 到 main 都跑，守住「语法对 / import 不崩 / 核心逻辑不回归」底线。
+# 不用任何第三方 action（仓库策略限制），全部用 runner 预装的 git/python/node。
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:          # 支持手动触发
+
+jobs:
+  smoke:
+    name: 语法 + import + 单元测试
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 拉取代码（git 命令替代 checkout action）
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git init -q
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth 1 origin "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
+
+      - name: 准备 Python
+        run: |
+          python3 --version
+          # 语法检查不依赖第三方包，直接跑；import 测试需要装依赖
+          pip install -q -r requirements.txt
+
+      - name: Python 语法检查（ast.parse）
+        run: |
+          echo "=== Python 语法检查 ==="
+          python3 - <<'PYEOF'
+          import ast, sys, glob
+          files = glob.glob("blbl/*.py") + ["server.py"]
+          errs = []
+          for f in files:
+              try:
+                  ast.parse(open(f, encoding="utf-8").read())
+                  print(f"  ✓ {f}")
+              except SyntaxError as e:
+                  errs.append(f"{f}: {e}")
+                  print(f"  ✗ {f}: {e}")
+          if errs:
+              sys.exit(1)
+          PYEOF
+
+      - name: JS 语法检查（node --check）
+        run: |
+          echo "=== JS 语法检查 ==="
+          node --check static/app.js && echo "  ✓ static/app.js"
+
+      - name: 模块 import 测试
+        run: |
+          echo "=== 模块 import ==="
+          python3 - <<'PYEOF'
+          import sys
+          mods = ["server", "blbl.bilibili", "blbl.db", "blbl.cloudsync",
+                  "blbl.blblbdy", "blbl.liverecord"]
+          errs = []
+          for m in mods:
+              try:
+                  __import__(m)
+                  print(f"  ✓ {m}")
+              except Exception as e:
+                  errs.append(f"{m}: {e}")
+                  print(f"  ✗ {m}: {e}")
+          if errs:
+              sys.exit(1)
+          PYEOF
+
+      - name: 单元测试
+        run: |
+          echo "=== 单元测试 ==="
+          python3 -m unittest discover -s tests -v
