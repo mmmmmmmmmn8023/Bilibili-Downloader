@@ -28,8 +28,6 @@ liverecord.py - B站 直播录制
 import os
 import re
 import time
-import json
-import shutil
 import threading
 import subprocess
 

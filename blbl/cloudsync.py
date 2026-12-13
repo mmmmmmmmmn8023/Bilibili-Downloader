@@ -63,6 +63,9 @@ DEFAULT_CONFIG = {
     "exclude_suffixes": [".m4s", ".part", ".tmp", ".download", ".crdownload", ".log"],
     "upload_timeout": 600,          # 单个文件上传超时（秒，上限 600）
     "upload_speed_limit": 0,        # 上传限速（KB/s），0=不限速
+    # 允许上传的时间窗：空 = 全天。格式 "HH:MM-HH:MM"，支持跨零点（如 "23:00-06:00"）。
+    # 混合负载时（下载/录播同时跑）把上传安排到空闲时段，能显著降低 2 核机器的压力。
+    "upload_window": "",
 }
 
 _MAX_ATTEMPTS = 5                    # 失败次数上限（仅用于退避时长，不再永久封杀）
@@ -87,6 +90,57 @@ def _as_bool(v):
         if s in ("true", "1", "yes", "on"):
             return True
     return bool(v)
+
+
+def _normalize_window(raw):
+    """校验并规整上传时间窗，返回 "HH:MM-HH:MM" 或 ""（空 = 全天）。
+
+    只接受 24 小时制的两个时间点；顺序可跨零点（23:00-06:00 合法）。
+    任何解析不出来的输入都退回 ""，避免一个手误把同步永久卡死。
+    """
+    txt = str(raw or "").strip()
+    if not txt:
+        return ""
+    parts = txt.replace("～", "-").replace("~", "-").replace("—", "-").split("-")
+    if len(parts) != 2:
+        return ""
+    try:
+        def _hm(x):
+            h, m = x.strip().split(":")
+            h, m = int(h), int(m)
+            if not (0 <= h <= 23 and 0 <= m <= 59):
+                raise ValueError
+            return h * 60 + m
+        a, b = _hm(parts[0]), _hm(parts[1])
+    except Exception:
+        return ""
+    if a == b:
+        return ""          # 起止相同视为全天，避免"零长度窗口"永远不许传
+    return "%02d:%02d-%02d:%02d" % (a // 60, a % 60, b // 60, b % 60)
+
+
+def in_upload_window(window, now=None):
+    """当前时刻是否落在上传时间窗内。空窗口 = 始终允许。
+
+    支持跨零点：a > b 时（如 23:00-06:00）表示 "a 到次日 b"。
+    """
+    if not window:
+        return True
+    try:
+        parts = str(window).split("-")
+        if len(parts) != 2:
+            return True
+        def _hm(x):
+            h, m = x.strip().split(":")
+            return int(h) * 60 + int(m)
+        a, b = _hm(parts[0]), _hm(parts[1])
+    except Exception:
+        return True
+    t = now if now is not None else time.localtime()
+    cur = t.tm_hour * 60 + t.tm_min
+    if a <= b:
+        return a <= cur < b
+    return cur >= a or cur < b     # 跨零点
 
 
 def normalize_config(cfg):
@@ -124,6 +178,11 @@ def normalize_config(cfg):
         out["upload_speed_limit"] = max(0, min(_MAX_SPEED_LIMIT, int(out.get("upload_speed_limit") or 0)))
     except Exception:
         out["upload_speed_limit"] = DEFAULT_CONFIG["upload_speed_limit"]
+    # 上传时间窗：只接受 "HH:MM-HH:MM" 形式，非法值一律清空（= 全天可传）
+    try:
+        out["upload_window"] = _normalize_window(out.get("upload_window"))
+    except Exception:
+        out["upload_window"] = ""
     if out.get("on_dup") not in ("skip", "overwrite"):
         out["on_dup"] = DEFAULT_CONFIG["on_dup"]
     sm = out.get("remote_dir")
@@ -160,10 +219,14 @@ def _unique_roots(roots):
 
 
 class CloudSync:
-    def __init__(self, base_dir, roots_getter, db_module):
+    def __init__(self, base_dir, roots_getter, db_module, heavy_io_getter=None):
         self.base_dir = base_dir
         self._roots_getter = roots_getter
         self._db = db_module
+        # 可选注入「重负载共享闸门」（server.get_heavy_io_semaphore）。
+        # 下载与上传抢同一批 CPU 额度，避免两边同时把 2 核吃满，
+        # 导致用户正在等的动态翻页/状态轮询没 CPU 用。
+        self._heavy_io_getter = heavy_io_getter
 
         self._lock = threading.RLock()
         self._stop = threading.Event()
@@ -180,6 +243,7 @@ class CloudSync:
         self._fresh = {}             # path|dir -> 标记时间（下载完成后跳过 settle 等待）
         self._session_id = uuid.uuid4().hex[:8]  # 进程实例 ID，前端据此识别重启并重置日志游标
         self._force_scan = False     # 「立即扫描」一次性强制标志：即使 enabled=false 也扫一轮
+        self._window_logged = False   # 「不在时间窗」日志是否已打过（避免每轮刷屏）
         self._delete_retry = set()   # 上传成功但删本地失败的文件，下一轮优先重试删除
 
     # ---------------------------- 配置 ----------------------------
@@ -415,8 +479,19 @@ class CloudSync:
                 force = self._force_scan
                 self._force_scan = False
             try:
-                if self._load().get("enabled") or force:
-                    self._scan_and_upload(force=force)
+                _cfg_now = self._load()
+                if not (_cfg_now.get("enabled") or force):
+                    continue
+                # 上传时间窗：不在窗内就跳过本轮（自动同步、手动「立即扫描」都受限）。
+                # 混合负载场景下把上传安排到空闲时段（如深夜），避免与下载/录播抢 CPU。
+                if not in_upload_window(_cfg_now.get("upload_window")):
+                    # 只记一次日志，避免每轮间隔都刷屏
+                    if not self._window_logged:
+                        self._window_logged = True
+                        self._log("info", f"当前不在上传时间窗（{_cfg_now.get('upload_window')}）内，暂停自动上传")
+                    continue
+                self._window_logged = False
+                self._scan_and_upload(force=force)
             except Exception as e:      # 线程不能死
                 self._log("error", f"扫描异常：{e}")
 
@@ -625,9 +700,23 @@ class CloudSync:
         try:
             if not self._ensure_remote_dir(cfg, os.path.dirname(remote_file)):
                 raise RuntimeError("创建远端目录失败")
-            ok, err = self._upload_file(
-                cfg, path, remote_file,
-                timeout=int(cfg.get("upload_timeout") or 600))
+            # 拿重负载闸门后再真正上传（含 MD5 计算 + 网络传输）。
+            # 与下载任务共享额度：下载在跑时上传会让行，反之亦然。
+            _heavy = None
+            try:
+                if self._heavy_io_getter is not None:
+                    _heavy = self._heavy_io_getter()
+            except Exception:
+                _heavy = None
+            if _heavy is not None:
+                _heavy.acquire()
+            try:
+                ok, err = self._upload_file(
+                    cfg, path, remote_file,
+                    timeout=int(cfg.get("upload_timeout") or 600))
+            finally:
+                if _heavy is not None:
+                    _heavy.release()
             if not ok:
                 raise RuntimeError(err or "上传失败")
             self._db.sync_upsert(path, st.st_size, st.st_mtime, "done",

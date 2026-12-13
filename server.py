@@ -11,10 +11,10 @@ server.py - HTTP 服务器（程序入口）
 
 import os
 import re
+import gzip
 import json
 import hmac
 import hashlib
-import secrets
 import uuid
 import time
 import base64
@@ -35,7 +35,7 @@ from blbl import liverecord
 from blbl.bilibili import (
     BilibiliAPI, download_tasks, update_task, sanitize_filename, dyn_folder_type_from_dynamic,
     DownloadCancelled, cancel_task, is_cancelled, clear_cancel, _classify_error, tasks_lock,
-    get_task, snapshot_tasks, TASK_ACTIVE_STATUS,
+    get_task, snapshot_tasks, snapshot_tasks_incremental, TASK_ACTIVE_STATUS,
 )
 
 try:
@@ -155,6 +155,34 @@ def _kick_sync(paths=None):
 
 
 STATIC_DIR = os.path.join(BASE_DIR, "static")
+
+# 静态资源压缩缓存：{文件路径: (etag, 原始字节, gzip字节)}
+# 文件不变时复用上次的 gzip 结果，避免每次请求都重新压缩（230KB 压缩约 10ms）。
+# 只缓存压缩产物，不缓存响应头；ETag 变化即视为换了文件，自动重算。
+_STATIC_GZ_CACHE = {}
+_STATIC_GZ_CACHE_LOCK = threading.Lock()
+_STATIC_GZ_CACHE_MAX = 32   # 静态文件就十来个，32 足够，防异常膨胀
+
+# UP 主名片缓存（/api/up_card）：{mid: (ts, info|None)}
+# 该接口每次都要打 B站 card API（200~500ms），而头像/昵称几乎不会变。
+# 前端在监控列表里会为每个缺头像的 UP 各拉一次，串行最坏 6 次 ≈ 3 秒。
+# 缓存 24 小时：失败结果也缓存（None），避免反复重试打爆 B站接口。
+_UP_CARD_CACHE = {}
+_UP_CARD_LOCK = threading.Lock()
+_UP_CARD_TTL = 86400        # 24 小时
+_UP_CARD_MAX = 500          # 上限，防异常膨胀
+
+# 配置读缓存：GET /api/config 每次都要开 SQLite 连接读 30 行再逐行 json 解析（0.62ms）。
+# 配置只在 POST /api/config 或网盘同步设置变更时才会变，用版本号失效即可。
+_CONFIG_CACHE = {"data": None, "ver": -1}
+_CONFIG_CACHE_LOCK = threading.Lock()
+_CONFIG_VER = [0]           # 用可变容器当计数器，避免 global 声明散落各处
+
+
+def _bump_config_version():
+    """配置被写之后调用：让 GET /api/config 的缓存失效。"""
+    with _CONFIG_CACHE_LOCK:
+        _CONFIG_VER[0] += 1
 
 
 def _resolve_subdir(env_key, default_name):
@@ -447,7 +475,42 @@ _executor_lock = threading.Lock()
 MAX_CONCURRENT_CAP = 8              # 与 get_max_concurrent() 的上限一致
 _concurrency_sem = None
 _concurrency_sem_value = 0
-DEFAULT_MAX_CONCURRENT = 2          # 默认同时下载数量（用户可在设置里调）
+
+# ===== 重负载总闸门 =====
+# 下载与网盘上传会同时抢 CPU（2 核机器上尤其明显）：下载是多线程分段 + 写盘，
+# 上传要算 MD5 + 加密上传。两者各跑各的并发数时，线程数可以叠加到十几二十个，
+# 把动态卡翻页、状态轮询这些「用户正在等的请求」挤到没 CPU 用。
+# 这里给「重负载」设一个跨模块共享的总额度：下载任务和上传任务都必须先拿它。
+# 额度按 CPU 核数定（2 核 → 2 个），保证始终留出余量给交互请求。
+_HEAVY_IO_SEM = None
+_HEAVY_IO_LOCK = threading.Lock()
+
+
+def get_heavy_io_semaphore():
+    """跨模块的重负载闸门（下载 + 上传共享）。
+
+    按 CPU 核数取额度：单核留 1，2 核 2，4 核以上 3。
+    这样「下载在跑」时上传会自动排在后面，不会两边同时吃满 CPU。
+    """
+    global _HEAVY_IO_SEM
+    with _HEAVY_IO_LOCK:
+        if _HEAVY_IO_SEM is None:
+            try:
+                _cores = os.cpu_count() or 2
+            except Exception:
+                _cores = 2
+            if _cores <= 1:
+                _slots = 1
+            elif _cores <= 2:
+                _slots = 2
+            else:
+                _slots = min(3, _cores - 1)
+            _HEAVY_IO_SEM = threading.BoundedSemaphore(_slots)
+        return _HEAVY_IO_SEM
+DEFAULT_MAX_CONCURRENT = 1          # 默认同时下载数量（用户可在设置里调）
+# 默认值取 1：本机 2 核，下载是「多线程分段 + 写盘」，同时跑 2 个任务
+# 会有 6 个线程抢 2 核，动态翻页/状态轮询会明显卡顿。单任务串行反而
+# 更快完成（每条都能用满带宽），也不会把交互请求挤掉。
 TASK_KEEP_DONE = 50                 # 自动清理后保留的已完成任务上限
 TASK_AUTO_CLEANUP_THRESHOLD = 150   # 任务总数超过此值时触发自动清理
 
@@ -567,13 +630,25 @@ def submit_download(kind, params, task_id=None):
 
 
 def _run_download_limited(sem, task_id, kind, params):
-    """在线程池里排队等并发槽位，拿到槽位后才真正下载完并清理队列行。"""
-    sem.acquire()
+    """在线程池里排队等并发槽位，拿到槽位后才真正下载完并清理队列行。
+
+    两级闸门：
+      1) sem           —— 下载自身的并发上限（max_concurrent 可调）
+      2) _HEAVY_IO_SEM —— 与网盘上传共享的「重负载总闸」，按 CPU 核数限额。
+    先拿总闸再拿自身闸：总闸是全局稀缺资源，早点排队才能公平，
+    也让上传任务看到「下载在排队」时不至于抢光 CPU。
+    """
+    heavy = get_heavy_io_semaphore()
+    heavy.acquire()
     try:
-        db.queue_set_status(task_id, "running")
-        _run_download(task_id, kind, params)
+        sem.acquire()
+        try:
+            db.queue_set_status(task_id, "running")
+            _run_download(task_id, kind, params)
+        finally:
+            sem.release()
     finally:
-        sem.release()
+        heavy.release()
         # 无论成功/失败/取消/跳过，任务都已到达终态，队列表里的这行使命结束。
         # 放在 finally 而非各分支里，避免将来新增 return 分支时漏删。
         db.queue_drop(task_id)
@@ -807,7 +882,12 @@ def _ensure_dyn_buffer(uid, api, target_count, max_batches=1):
             with _dyn_lock:
                 _DYN_STATE.setdefault(uid, {"items": [], "offset": "", "has_more": True, "cached_at": time.time()})["has_more"] = False
             return fetched
-        time.sleep(0.3)  # 限流保护
+        # 限流：只有「确实还要继续拉下一批」时才 sleep。
+        # 原先无条件 sleep(0.3)：max_batches=1 的常规翻页会在返回前白等 300ms，
+        # 而这段时间是**卡在 HTTP 请求线程里**的 —— 混合负载时（下载/上传在跑）
+        # 用户点「下一页」体感明显变慢。现在是最后一批就直接返回。
+        if fetched < max_batches:
+            time.sleep(0.3)
     return fetched
 
 
@@ -1575,7 +1655,7 @@ def _run_download(task_id, kind, params):
         file_tpl = cfg.get("file_template") or None
         # 前端已钳制；后端再兜一层，避免构造请求传入负数让全部视频被判超时长
         max_dur = max(0, int(cfg.get("max_duration", 0) or 0))
-        num_threads = max(1, min(8, int(cfg.get("download_threads", 3) or 3)))
+        num_threads = max(1, min(8, int(cfg.get("download_threads", 2) or 2)))
         # 分P上限与画质一样以服务端配置为准：手动下载的 params 不带 max_pages，
         # 若只看 params 会让用户在设置里填的上限对手动下载完全无效。
         max_pages = max(0, int(cfg.get("max_pages", 0) or 0))
@@ -1756,6 +1836,17 @@ def _run_download(task_id, kind, params):
 
 class Handler(BaseHTTPRequestHandler):
 
+    # HTTP/1.1 启用连接复用（keep-alive）。
+    # BaseHTTPRequestHandler 默认 HTTP/1.0 = 每个请求新建并关闭一条 TCP，
+    # 实测单请求 3ms 里有 2ms 是握手/拆除开销；改 1.1 后同一连接复用。
+    # 前提是每个响应都带正确的 Content-Length —— 本文件所有响应都满足。
+    protocol_version = "HTTP/1.1"
+
+    # 关掉 Nagle 算法。HTTP/1.1 的 keep-alive 下，响应头/write 若被拆成多个小包，
+    # 内核会把小包攒着等对端 ACK —— 实测直接引入 40ms 固定延迟（比 HTTP/1.0 慢十几倍）。
+    # TCP_NODELAY 让小包立即发出。这个坑很隐蔽：协议版本改对了反而更慢，就是因为它。
+    disable_nagle_algorithm = True
+
     # ---- 静态文件 ----
 
     def do_GET(self):
@@ -1927,7 +2018,14 @@ class Handler(BaseHTTPRequestHandler):
     # ---- 辅助方法 ----
 
     def _serve_static(self, filename, content_type=None):
-        """读取并返回 static 目录下的文件"""
+        """读取并返回 static 目录下的文件（支持 gzip + ETag 协商缓存）。
+
+        性能要点：
+        - gzip：app.js 约 230KB，压缩后约 60KB（降 74%），文本类资源必压。
+        - ETag：按文件 mtime+size 生成，未改动时浏览器直接 304，不重传。
+          取代原先的 no-store（那样每次刷新都要重下 230KB）。
+        - 304 分支只有几十字节响应头，比重传整个文件快两个数量级。
+        """
         # 防止路径穿越攻击
         filename = os.path.basename(filename)
         filepath = os.path.join(STATIC_DIR, filename)
@@ -1942,24 +2040,83 @@ class Handler(BaseHTTPRequestHandler):
             ".js": "application/javascript",
             ".png": "image/png",
             ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
             ".gif": "image/gif",
             ".svg": "image/svg+xml",
             ".ico": "image/x-icon",
             ".woff2": "font/woff2",
+            ".webp": "image/webp",
         }
         ct = content_type or types.get(ext, "application/octet-stream")
 
+        try:
+            st = os.stat(filepath)
+        except OSError:
+            self.send_error(404)
+            return
+        # ETag 用 mtime+size：文件一改（哪怕是同大小改内容，mtime 也会变）就换值
+        etag = '"%x-%x"' % (int(st.st_mtime), st.st_size)
+
+        # 协商缓存：客户端带了相同 ETag 就直接 304，不读文件、不压缩、不传 body
+        inm = self.headers.get("If-None-Match")
+        if inm and etag in inm:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            return
+
         with open(filepath, "rb") as f:
             content = f.read()
+
+        # 只压缩文本类资源；图片/字体本身已压缩，再 gzip 反而变大变慢
+        _compressible = ct.startswith("text/") or ct in (
+            "application/javascript", "application/json",
+            "application/xml", "image/svg+xml")
+        accept_enc = (self.headers.get("Accept-Encoding") or "").lower()
+        use_gzip = _compressible and "gzip" in accept_enc and len(content) > 1024
+
+        body = content
+        encoding = None
+        if use_gzip:
+            # 先查缓存：同 ETag 的 gzip 结果直接复用，省掉重复压缩的 10ms
+            cached = None
+            try:
+                with _STATIC_GZ_CACHE_LOCK:
+                    hit = _STATIC_GZ_CACHE.get(filepath)
+                if hit and hit[0] == etag:
+                    cached = hit[2]
+            except Exception:
+                cached = None
+            if cached is not None:
+                body, encoding = cached, "gzip"
+            else:
+                try:
+                    gz = gzip.compress(content, compresslevel=6)  # 6=速度/压缩比平衡点
+                    if len(gz) < len(content):
+                        body, encoding = gz, "gzip"
+                        try:
+                            with _STATIC_GZ_CACHE_LOCK:
+                                if len(_STATIC_GZ_CACHE) >= _STATIC_GZ_CACHE_MAX:
+                                    _STATIC_GZ_CACHE.clear()
+                                _STATIC_GZ_CACHE[filepath] = (etag, content, gz)
+                        except Exception:
+                            pass
+                except Exception:
+                    body, encoding = content, None
+
         self.send_response(200)
         self.send_header("Content-Type", f"{ct}; charset=utf-8")
-        self.send_header("Content-Length", str(len(content)))
-        # 禁用静态文件缓存，避免浏览器沿用旧的 app.js/index.html（前端改动后必须强刷才生效）
-        self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
-        # 首页不再下发令牌 cookie：浏览器拿到 access_token 后由前端在 /api/ 请求上
-        # 注入 X-Access-Token 头，令牌门禁对未带令牌的匿名访客仍然有效。
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("ETag", etag)
+        # no-cache = 每次用前先协商（发 If-None-Match），命中就 304，未命中才重传。
+        # 比 no-store 快得多，又不会像 max-age 那样改动后还用旧文件。
+        self.send_header("Cache-Control", "no-cache")
+        if encoding:
+            self.send_header("Content-Encoding", encoding)
+            self.send_header("Vary", "Accept-Encoding")
         self.end_headers()
-        self.wfile.write(content)
+        self.wfile.write(body)
 
     def _json(self, data, code=200, extra_headers=None):
         try:
@@ -2527,15 +2684,47 @@ class Handler(BaseHTTPRequestHandler):
         task_id = submit_download("dynamic", params)
         self._json({"task_id": task_id})
 
-    def _api_status(self, _payload=None):
-        """查询所有下载任务的状态（前端轮询这个接口获取进度）。
+    def _api_status(self, params=None):
+        """查询下载任务状态（前端轮询这个接口获取进度）。
 
-        走 bilibili.snapshot_tasks()：只下发公开字段，params（含 SESSDATA 与整包动态
+        两种模式：
+          1) 无 since 参数 → 全量下发 {"tasks": {...}}（兼容老调用方 & 首次拉取）
+          2) 带 since=<JSON> → 增量下发 {"changed", "removed", "versions"}
+
+        增量是性能关键：150 个任务全量约 61KB/轮，1.5 秒一轮就是 143MB/小时；
+        而实际通常只有 1~2 个任务在变。客户端传上次的 {"task_id": _v}，
+        服务端只回版本号变大的任务，每轮降到几百字节。
+
+        走 snapshot_tasks*()：只下发公开字段，params（含 SESSDATA 与整包动态
         JSON）不会出现在响应里。前端本来也不用 params，重试在服务端用完整字典。
         """
         _autoclean_tasks()
-        self._json({"tasks": snapshot_tasks()})
 
+        since_raw = None
+        try:
+            if isinstance(params, dict):
+                v = params.get("since")
+                if v:
+                    since_raw = v[0] if isinstance(v, (list, tuple)) else v
+        except Exception:
+            since_raw = None
+
+        if not since_raw:
+            self._json({"tasks": snapshot_tasks()})
+            return
+
+        # 解析客户端版本表：格式 {"task_id": version, ...}
+        try:
+            since_versions = json.loads(since_raw) if isinstance(since_raw, str) else since_raw
+            if not isinstance(since_versions, dict):
+                since_versions = {}
+        except Exception:
+            # 解析失败就退回全量，不能让一次坏的游标把面板卡死
+            self._json({"tasks": snapshot_tasks()})
+            return
+
+        changed, removed, versions = snapshot_tasks_incremental(since_versions)
+        self._json({"changed": changed, "removed": removed, "versions": versions})
     def _api_cancel_task(self, data):
         """取消一条进行中/排队的下载任务。"""
         task_id = data.get("task_id", "")
@@ -2598,22 +2787,29 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "task_id": new_id})
 
     def _api_clear_tasks(self, data):
-        """清理任务列表：只清成功(done)的任务，失败/取消保留，便于重试/查看。
+        """清理任务列表：清掉所有「已结束」的任务（done/error/cancelled 及其它终态）。
 
-        注意：未结束的任务永远不会被清掉——以前 'all' 直接 clear()，会把正在下载的
-        任务从字典里抹掉，线程还在跑却再也取消不了、进度也永远看不到。
+        唯一保留的是真正还在跑的：queued/downloading/merging/cancelling/retrying。
+        以前只清 done，失败和取消的会一直堆在面板里，得逐条手动处理才干净。
+        注意：未结束的任务永远不会被清掉——否则线程还在跑却再也取消不了、
+        进度也永远看不到。
         """
         removed = 0
         with tasks_lock:
             _owner = DEFAULT_USER
             for tid in list(download_tasks.keys()):
-                _task_owner = (download_tasks[tid].get("params") or {}).get("user") or DEFAULT_USER
-                if _task_owner == _owner and download_tasks[tid].get("status") == "done":
+                t = download_tasks[tid]
+                _task_owner = (t.get("params") or {}).get("user") or DEFAULT_USER
+                if _task_owner != _owner:
+                    continue
+                # 活跃态一律保留；其余（done/error/cancelled/未知终态）全部清掉
+                if t.get("status") not in TASK_ACTIVE_STATUS:
                     download_tasks.pop(tid, None)
+                    clear_cancel(tid)   # 同步清取消标记，防 _cancel_tasks 堆积
                     removed += 1
             active = sum(1 for t in download_tasks.values()
                          if ((t.get("params") or {}).get("user") or DEFAULT_USER) == _owner
-                         and t.get("status") not in ("done", "error", "cancelled"))
+                         and t.get("status") in TASK_ACTIVE_STATUS)
         self._json({"ok": True, "removed": removed, "active_kept": active})
 
     def _api_history(self, params=None):
@@ -2652,13 +2848,24 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"items": items, "total": total, "page": page,
                     "page_size": size, "pages": (total + size - 1) // size})
 
-    def _api_history_keys(self, _payload=None):
-        """只回 {data-dyid, bvid} 两列，供首屏标记「已下载」。
+    def _api_history_keys(self, params=None):
+        """只回 {data-dyid, bvid}，供首屏标记「已下载」。
 
         页面初始化只需要判断哪些卡片已下过，却为此拉整份历史（标题/UP名全带上）。
         实测 4037 条时前者约 150KB、后者 700KB。
+
+        支持 ?after_id=N 增量拉取：返回 {items, next_id, count}。
+        5638 行全量要 18ms + 约 300KB；增量常态返回 0 行，约 0.1ms。
         """
-        self._json(db.history_keys(DEFAULT_USER))
+        after_id = None
+        try:
+            if isinstance(params, dict):
+                _v = params.get("after_id")
+                if _v:
+                    after_id = _v[0] if isinstance(_v, (list, tuple)) else _v
+        except Exception:
+            after_id = None
+        self._json(db.history_keys(DEFAULT_USER, after_id=after_id))
 
     def _api_clear_history(self, data=None):
         data = data or {}
@@ -2742,6 +2949,7 @@ class Handler(BaseHTTPRequestHandler):
         if not ok:
             self._json({"ok": False, "error": "写入数据库失败"}, 500)
             return
+        _bump_config_version()
         self._json({"ok": True, "config": liverecord.normalize_config(cfg)})
 
     def _api_sync_reset_failed(self, _payload=None):
@@ -2887,6 +3095,7 @@ class Handler(BaseHTTPRequestHandler):
             if incoming:
                 ok, _cfg = db.update_config(lambda c: dict(c, **incoming))
                 if ok:
+                    _bump_config_version()
                     applied.append(f"设置 {len(incoming)} 项")
                 else:
                     skipped.append("设置写入失败")
@@ -2952,7 +3161,19 @@ class Handler(BaseHTTPRequestHandler):
 
         前端已改为「cookie 留空 → 后端从 config 兜底」，所以不再需要明文同步；
         这同时堵住了 README 里承诺过、代码却一直没做到的泄漏点。
+
+        结果做内存缓存：读一次配置要开 SQLite 连接 + 读 30 行 + 逐行 json.loads
+        （实测 0.62ms）。前端每次打开设置类弹窗都会调这个接口，而配置绝大多数
+        时间不变。用版本号失效：任何写配置的路径都会调 _bump_config_version()。
         """
+        with _CONFIG_CACHE_LOCK:
+            _ver = _CONFIG_VER[0]
+            cached = _CONFIG_CACHE["data"]
+            if cached is not None and _CONFIG_CACHE["ver"] == _ver:
+                self._json(cached)
+                return
+            cached_ver = _ver
+
         config = load_config()
         cfg_out = dict(config)
         raw = cfg_out.pop("sessdata", "") or ""
@@ -2972,6 +3193,13 @@ class Handler(BaseHTTPRequestHandler):
         cfg_out["host_writable"] = False
         cfg_out["host_source"] = ("env:BIND_HOST" if _EFFECTIVE_HOST_FROM_ENV
                                   else "config:host")
+        # 回填缓存：用读之前记下的版本号，若期间有写入则这份缓存自然会失效
+        try:
+            with _CONFIG_CACHE_LOCK:
+                _CONFIG_CACHE["data"] = cfg_out
+                _CONFIG_CACHE["ver"] = cached_ver
+        except Exception:
+            pass
         self._json(cfg_out)
 
     def _api_save_config(self, data):
@@ -3024,6 +3252,7 @@ class Handler(BaseHTTPRequestHandler):
             cfg.update(data)
             return cfg
         _, config = db.update_config(_apply)
+        _bump_config_version()
         # 若涉及 TLS 校验开关，立即同步到运行中的 API 客户端
         if "insecure_tls" in data:
             bilibili.VERIFY_SSL = not config.get("insecure_tls", False)
@@ -3312,6 +3541,8 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             ok, _cfg = db.update_config(_apply)
+            if ok:
+                _bump_config_version()
         except Exception as e:
             _log_internal_error("POST", "/api/change_password", e)
             self._json({"error": "写入数据库失败，密码未修改"}, 500)
@@ -3422,6 +3653,10 @@ class Handler(BaseHTTPRequestHandler):
 
         用于收藏列表头像兜底：SESSDATA 失效时 get_user_info() 的方案3/4 拿不到 face，
         前端可以拿这个接口补回来。失败一律返回 ok=False，不抛异常给客户端。
+
+        带 24 小时内存缓存：该接口每次都要打 B站外部 API（200~500ms），
+        而头像/昵称几乎不变。前端为每个缺头像的 UP 各拉一次、串行最多 6 次，
+        命中缓存后重复打开弹窗不再产生任何外部请求。
         """
         if isinstance(params, dict):
             raw = params.get("mid", "") or params.get("uid", "")
@@ -3432,12 +3667,35 @@ class Handler(BaseHTTPRequestHandler):
         if not mid:
             self._json({"ok": False, "error": "缺少有效UID"})
             return
+
+        now = time.time()
+        hit_valid = False
+        cached = None
         try:
-            info = BilibiliAPI().get_up_card(mid)
+            with _UP_CARD_LOCK:
+                hit = _UP_CARD_CACHE.get(mid)
+            # 命中且未过期：即便缓存的是 None（上次取失败）也算有效，
+            # 避免「查不到」的 UP 每次打开弹窗都重新打一遍 B站接口。
+            if hit is not None and now - hit[0] < _UP_CARD_TTL:
+                hit_valid, cached = True, hit[1]
         except Exception:
-            info = None
-        if info:
-            self._json({"ok": True, **info})
+            hit_valid = False
+
+        if not hit_valid:
+            try:
+                cached = BilibiliAPI().get_up_card(mid)
+            except Exception:
+                cached = None
+            try:
+                with _UP_CARD_LOCK:
+                    if len(_UP_CARD_CACHE) >= _UP_CARD_MAX:
+                        _UP_CARD_CACHE.clear()
+                    _UP_CARD_CACHE[mid] = (now, cached)
+            except Exception:
+                pass
+
+        if cached:
+            self._json({"ok": True, **cached})
         else:
             self._json({"ok": False, "error": "暂时无法获取该UP主信息"})
 
@@ -3564,6 +3822,7 @@ class Handler(BaseHTTPRequestHandler):
             # sessdata 字段只存 SESSDATA 的值本身（不含 "SESSDATA=" 前缀）。
             # 读-改-写放进同一把配置锁（P1），避免与设置保存互相覆盖。
             db.update_config(lambda cfg: dict(cfg, sessdata=sess))
+            _bump_config_version()
             bilibili.VERIFY_SSL = not load_config().get("insecure_tls", False)
             # 用新 cookie 取登录信息，回传前端
             info = BilibiliAPI(cookie).get_self_info() if cookie else {"login": False}
@@ -3701,7 +3960,8 @@ def main():
         print(f"[配置] 库内 host={cfg.get('host')!r} 未生效，实际按环境变量 BIND_HOST={host} 监听"
               f"（host 不参与热更新，也不在可写键内）。")
     # 云端同步：后台线程，默认 disabled（库内 sync_config 的 enabled=true 才真正上传）
-    SYNC = cloudsync.CloudSync(BASE_DIR, _sync_download_roots, db)
+    SYNC = cloudsync.CloudSync(BASE_DIR, _sync_download_roots, db,
+                                heavy_io_getter=get_heavy_io_semaphore)
     SYNC.start()
     # 直播录制器：配置读写都走 load_config，与其它模块口径一致
     LIVEREC = liverecord.LiveRecorder(BASE_DIR, load_config, db)

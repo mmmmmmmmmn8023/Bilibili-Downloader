@@ -47,7 +47,6 @@ import hashlib
 import json
 import os
 import time
-import uuid
 
 __all__ = ["Blblbdy", "AuthError", "UploadError", "retry"]
 
@@ -509,9 +508,16 @@ class Blblbdy:
 
         with open(local_path, "rb") as f:
             data = f.read()
-        # 一次性算完所有分片 MD5：precreate 需要完整 block_list
-        blocks = [hashlib.md5(data[i * slice_sz:(i + 1) * slice_sz]).hexdigest()
-                  for i in range(total)]
+        # 一次性算完所有分片 MD5：precreate 需要完整 block_list。
+        # 注意 GIL：hashlib.md5 在 C 层计算时**全程持有 GIL**，大文件（几百 MB）
+        # 连续算下来会把整个 Python 进程卡住几秒 —— 此时下载线程、HTTP 轮询、
+        # 动态翻页全都在等。这里每算若干片就 time.sleep(0) 主动让出 GIL，
+        # 让其他线程能插进来。sleep(0) 只做一次线程调度让出，几乎无额外开销。
+        blocks = []
+        for i in range(total):
+            blocks.append(hashlib.md5(data[i * slice_sz:(i + 1) * slice_sz]).hexdigest())
+            if (i & 7) == 7:      # 每 8 片让出一次
+                time.sleep(0)
 
         j = self._precreate(rpath, size, blocks)
         # return_type=2 且无 block_list = 云端已存在相同内容，秒传

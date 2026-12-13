@@ -823,21 +823,39 @@ def count_history(user=DEFAULT_USER, uid=None, keyword=None):
             conn.close()
 
 
-def history_keys(user=DEFAULT_USER):
+def history_keys(user=DEFAULT_USER, after_id=None):
     """只返回 (data_dyid, bvid) 两列，供前端标记「已下载」。
 
     页面首屏只需要这两列来判断卡片状态，却曾为此拉整份历史（含标题/UP名），
     数据量相差一个数量级。这里单独给一个极窄的端点。
+
+    after_id：只返回 id > after_id 的新增行（增量模式）。
+    5638 行全量返回要 18ms 且约 300KB；而页面每次加载 / 每次下载完一条
+    只需要「新增了哪些」。客户端记住上次拿到的最大 id（next_id）即可，
+    常态下返回 0 行（0.1ms）。
     """
     user = user or DEFAULT_USER
     with _db_lock:
         conn = _connect()
         try:
-            rows = conn.execute(
-                "SELECT data_dyid,bvid FROM downloads WHERE user=?", (user,)).fetchall()
+            if after_id is None:
+                rows = conn.execute(
+                    "SELECT id,data_dyid,bvid FROM downloads WHERE user=?", (user,)).fetchall()
+            else:
+                try:
+                    _after = int(after_id)
+                except (TypeError, ValueError):
+                    _after = 0
+                rows = conn.execute(
+                    "SELECT id,data_dyid,bvid FROM downloads WHERE user=? AND id>?",
+                    (user, _after)).fetchall()
+            # 顺带把当前最大 id 带回去，客户端下次可以直接用它做增量游标
+            max_id = conn.execute(
+                "SELECT MAX(id) FROM downloads WHERE user=?", (user,)).fetchone()
         finally:
             conn.close()
-    return [{"data-dyid": d or "", "bvid": b or ""} for d, b in rows]
+    items = [{"data-dyid": d or "", "bvid": b or ""} for _i, d, b in rows]
+    return {"items": items, "next_id": int((max_id or [0])[0] or 0), "count": len(items)}
 
 
 def add_to_history(data_dyid="0", bvid="0", title="", up_uid="", up_name="", user=DEFAULT_USER):

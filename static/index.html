@@ -776,8 +776,10 @@
     }
     .history-name {
       font-size: 13px; color: #c9d1d9; line-height: 1.45;
-      overflow: hidden; text-overflow: ellipsis; display: -webkit-box;
-      -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+      /* 标题固定单行，过长省略：两行会让同页记录的高度参差不齐，
+         一页 20 条时列表被长标题撑得很长，反而不好扫。 */
+      white-space: nowrap;
+      overflow: hidden; text-overflow: ellipsis;
       transition: color 0.15s;
       /* 占满第一行余下宽度：UP 名在前、标题吃掉剩余空间，UP 名为空时标题整行 */
       flex: 1 1 auto; min-width: 0;
@@ -790,8 +792,11 @@
     }
     .history-upname {
       font-size: 12px; color: #8b949e; font-weight: 500;
-      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-      flex: 0 1 auto; min-width: 0; max-width: 40%;
+      /* UP 名不省略、不限制宽度：它的作用是快速辨认来源，
+         截断成「一条小短...」反而失去意义。让它按内容自然撑开，
+         挤压的是后面的标题（标题本来就有单行省略兜底）。 */
+      white-space: nowrap;
+      flex: 0 0 auto;
     }
     /* ID：动态ID / BV号 */
     .history-ids {
@@ -901,7 +906,6 @@
       font-size: 12.5px; color: #c9d1d9; cursor: pointer; user-select: none;
     }
     .history-filter-label input { width: 14px; height: 14px; accent-color: #fb7299; cursor: pointer; }
-    .history-filter-name { color: #fb7299; font-weight: 600; }
     .history-up { font-size: 11px; color: #6e7681; margin-top: 2px; }
     .history-up b { color: #8b949e; font-weight: 500; }
     .btn-batch {
@@ -1535,9 +1539,16 @@
     }
     .dl-item .dl-msg {
       font-size: 13px; margin-bottom: 6px;
-      flex: 0 1 auto; min-width: 0;
+      /* flex:1 占满剩余宽度，把画质/错误码/操作按钮挤到最右侧 */
+      flex: 1 1 auto; min-width: 0;
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
+    /* 增量渲染用的插槽容器：用 display:contents 让内部元素直接参与 .dl-row 的 flex 布局，
+       与原先「直接内联在 dl-row 里」的表现完全一致（不产生额外盒子）。 */
+    .dl-item .dl-qn-slot,
+    .dl-item .dl-action-slot,
+    .dl-item .dl-bar-slot,
+    .dl-item .dl-err-slot { display: contents; }
     .dl-item .dl-qn {
       flex: 0 0 auto;
       font-size: 11px;
@@ -1547,19 +1558,6 @@
       color: #fb7299;
       border: 1px solid #fb729950;
       font-weight: bold;
-    }
-    /* 失败错误码徽章 */
-    .dl-item .dl-errcode {
-      flex: 0 0 auto;
-      font-size: 11px;
-      padding: 1px 7px;
-      border-radius: 999px;
-      background: #f8514930;
-      color: #f85149;
-      border: 1px solid #f8514960;
-      font-weight: bold;
-      cursor: help;
-      white-space: nowrap;
     }
     /* 失败原因明细行 */
     .dl-item .dl-err {
@@ -1591,7 +1589,6 @@
     }
     .dl-item.done .dl-bar-fill { background: #3fb950; }
     .dl-item.error .dl-bar-fill { background: #f85149; }
-    .dl-item .dl-pct { font-size: 11px; color: #7d8590; margin-top: 4px; }
 
     /* ===== 下载任务卡片 ===== */
     .download-panel .dl-stats .que { color: #58a6ff; }
@@ -1704,11 +1701,6 @@
       display: flex;
       flex-direction: column;
     }
-    .dl-modal-body {
-      overflow-y: auto;
-      padding-right: 6px;
-      margin-right: -6px;
-    }
     .modal h3 { font-size: 16px; margin-bottom: 12px; }
     .modal p { font-size: 13px; color: #7d8590; line-height: 1.6; margin-bottom: 12px; }
     .modal input {
@@ -1767,7 +1759,6 @@
     .help-detail code { background: #21262d; color: #c9d1d9; padding: 1px 5px; border-radius: 3px; font-size: 11px; }
     /* 下载设置表单标签（原 10 处重复内联样式抽取） */
     .dl-form-label { font-size: 13px; color: #7d8590; margin-bottom: 4px; display: block; }
-    .dl-form-label.mb6 { margin-bottom: 6px; }
     .dl-form-label > span { font-weight: 400; }
     /* ===== 下载设置弹窗：复用 .auto-adv-block 做分组卡片，收敛组内间距 ===== */
     #dlModal .auto-adv-block > .dl-form-label { margin-top: 6px; margin-bottom: 4px; }
@@ -1795,7 +1786,9 @@
       accent-color: #fb7299; width: 15px; height: 15px;
       margin: 0; padding: 0; flex: none; cursor: pointer;
     }
-    .auto-up-list { max-height: 80px; overflow: hidden; margin-bottom: 4px; display: flex; flex-wrap: wrap; gap: 6px; align-content: flex-start; transition: max-height 0.25s ease; }
+    /* 监控 UP 主胶囊用 grid 固定列数：与「常用UP主」区块保持同一套布局语言，
+       每个胶囊宽度均分、大小一致（原来 flex:0 0 auto 会让名字长的更宽）。 */
+    .auto-up-list { max-height: 80px; overflow: hidden; margin-bottom: 4px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; align-content: flex-start; transition: max-height 0.25s ease; }
     .auto-up-list.expanded { max-height: none; overflow: visible; }
     .auto-up-more {
       display: none;
@@ -1807,7 +1800,12 @@
       /* 胶囊：与内部 .fav-up-badge / .au-live 的形状语言一致
          （原来 20px 圆角是"圆角矩形"，与内部两个胶囊并排时形状不统一） */
       border-radius: 999px; font-size: 13px; color: #e6edf3;
-      transition: 0.15s; white-space: nowrap; flex: 0 0 auto;
+      transition: 0.15s; white-space: nowrap;
+      /* 填满 grid 列宽：所有胶囊等宽。
+         昵称已移除（只留头像），内容变成「勾选点 + 头像 + 徽章 + 录播 + ×」，
+         所以用 space-between 让这几个元素均匀铺开，不致挤在左侧。 */
+      width: 100%; min-width: 0; box-sizing: border-box;
+      justify-content: space-between;
     }
     .auto-up-item.checked { border-color: #fb7299; background: #fb729915; }
     .auto-up-item:hover { border-color: #fb7299; }
@@ -1815,8 +1813,6 @@
       width: 22px; height: 22px; border-radius: 50%;
       border: 1px solid #30363d; flex-shrink: 0; object-fit: cover;
     }
-    .auto-up-item .au-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .auto-up-item .au-uid { color: #7d8590; font-size: 12px; }
     .auto-up-item .au-remove {
       background: none; border: none; color: #f85149; cursor: pointer; font-size: 16px;
       /* 触控热区 32×32，用负 margin 抵消，视觉上仍是紧贴名字的小叉 */
@@ -1868,7 +1864,7 @@
     .login-card .login-submit { width: 100%; padding: 12px; font-size: 15px; font-weight: 500; margin-top: 4px; }
     .login-error { color: #f85149; font-size: 13px; text-align: center; min-height: 18px; margin-top: 12px; }
     /* 下拉/日期框统一到 30px 高，手机上不至于点不中 */
-    .modal select, .modal input[type="date"] { min-height: 32px; }
+    .modal select, .modal input[type="date"], .modal input[type="time"] { min-height: 32px; }
     /* 文本输入框 32px 高，手机上好点中 */
     .modal input[type="text"], .modal input[type="number"], .modal input[type="password"], .modal input[type="url"] { min-height: 32px; }
     .btn-text {
@@ -1957,11 +1953,7 @@
     }
     .live-segs-more { color: #6e7681 !important; font-style: italic; }
     .live-err { font-size: 12px; color: #f0883e; margin-top: 5px; word-break: break-word; }
-    /* 监控列表里的「录播」按钮 */
-    .auto-up-item .au-name {
-      min-width: 0; flex: 1 1 auto;
-      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-    }
+    /* 监控列表里的「录播」按钮（au-name 已随「只显示头像」移除）*/
     .au-live {
       display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto;
       padding: 2px 7px; border-radius: 999px; font-size: 11px;
@@ -1976,7 +1968,6 @@
     .settings-modal-body { flex: 1; min-width: 0; overflow-y: auto; padding-right: 6px; margin-right: -6px; }
     .auto-log-actions { display: flex; gap: 8px; }
     .settings-modal-head h3 { margin-bottom: 0; }
-    .auto-hint { font-size: 12px; color: #7d8590; line-height: 1.6; margin-bottom: 8px; }
     .sync-inline select {
       width: auto; margin-bottom: 0; padding: 2px 6px;
       background: #161b22; color: #e6edf3;
@@ -2046,11 +2037,6 @@
     .cookie-hint { font-size: 12px; color: #7d8590; line-height: 1.6; margin-bottom: 10px; }
     .cookie-hint a { color: #58a6ff; cursor: pointer; }
     .cookie-hint a:hover { text-decoration: underline; }
-    .cookie-help {
-      font-size: 12px; color: #c9d1d9; line-height: 1.7;
-      padding: 8px 10px; background: #0d1117; border: 1px solid #30363d;
-      border-radius: 6px; margin: -4px 0 10px;
-    }
     .cookie-input-row { display: flex; gap: 8px; margin-bottom: 10px; }
     .cookie-input-row input { flex: 1; min-width: 0; margin-bottom: 0; }
     .cookie-remember {
@@ -2086,9 +2072,6 @@
 
     /* 行内图标取色/间距：图标继承 currentColor，这里只补分隔间距 */
     .i-warn { color: #f0883e; }
-    .i-ok { color: #3fb950; }
-    .i-bad { color: #f85149; }
-    .i-dim { color: #8b949e; }
     .i + em, .i + span { margin-left: 4px; }
     .fav-up-title .i, .fav-up-add .i,
     #pagesModalTitle .i { margin-right: 6px; }
@@ -2477,12 +2460,24 @@
     @media (max-width: 900px) {
       .dyn-grid, .video-grid, .self-grid { grid-template-columns: repeat(2, 1fr); }
       .fav-up-list { grid-template-columns: repeat(4, 1fr); }
+      /* 监控胶囊始终 3 个/行；窄屏靠缩小内部元素让 3 个放得下，不减少列数 */
+      .auto-up-list { gap: 5px; }
+      .auto-up-item { padding: 5px 8px; gap: 5px; font-size: 12px; }
+      .auto-up-item .au-avatar { width: 18px; height: 18px; }
+      .au-live { font-size: 10px; padding: 1px 5px; }
       .content, .tabs, .user-card, .uc-list, .live-list { padding-left: 14px; padding-right: 14px; }
     }
     /* 移动端顶部导航：锁高，避免自动下载指示器出现时 logo 换行撑高 */
     @media (max-width: 680px) {
       .dyn-grid, .video-grid, .self-grid { grid-template-columns: repeat(2, 1fr); }
       .fav-up-list { grid-template-columns: repeat(2, 1fr); }
+      /* 监控胶囊仍是 3 个/行：手机上进一步压缩内边距与字号，
+         而不是减少列数（列数变化会让列表高度jump，视觉上更乱） */
+      .auto-up-list { gap: 4px; }
+      .auto-up-item { padding: 4px 6px; gap: 4px; font-size: 11.5px; }
+      .auto-up-item .au-avatar { width: 16px; height: 16px; }
+      .auto-up-item .au-remove { font-size: 14px; width: 22px; height: 22px; }
+      .au-live { font-size: 9.5px; padding: 1px 4px; gap: 2px; }
       .navbar { padding: 10px 14px; gap: 10px; }
       .navbar .logo { font-size: 16px; white-space: nowrap; flex-shrink: 0; }
       .self-chip-name { display: none; }
@@ -2495,6 +2490,13 @@
     }
     @media (max-width: 400px) {
       .dyn-grid, .video-grid, .self-grid { grid-template-columns: 1fr; }
+      /* 超窄屏监控胶囊：仍 3 个/行。此时空间极限，把「录播」按钮的文字藏掉
+         只留图标、UID 徽章也收起，把宽度全让给 UP 名字。 */
+      .auto-up-list { gap: 3px; }
+      .auto-up-item { padding: 4px 5px; gap: 3px; font-size: 11px; }
+      .auto-up-item .au-avatar { width: 14px; height: 14px; }
+      .au-live { font-size: 0; padding: 2px; gap: 0; }
+      .au-live .i { width: 11px; height: 11px; margin: 0; }
       .fav-up-list { grid-template-columns: repeat(2, 1fr); }
       .navbar { padding: 8px 10px; gap: 8px; }
       .navbar .logo { font-size: 15px; }
@@ -2545,12 +2547,13 @@
       .dyn-filter-btn { min-height: 34px; }
       .tab { min-height: 36px; }
       .history-close { min-width: 36px; min-height: 36px; }
-      /* 下载记录卡片：手机上缩小内边距、放宽 UP名上限、压缩两行间距，
-         避免「UP名+标题」和「动态号+bv号+日期」在窄屏挤成两行以上。 */
+      /* 下载记录卡片：手机上缩小内边距、压缩两行间距，
+         避免「UP名+标题」和「动态号+bv号+日期」在窄屏挤成两行以上。
+         UP 名在窄屏也不再截断（只缩字号），标题才有省略空间。 */
       .history-body { padding: 8px 10px 10px; }
       .history-item { padding: 10px 10px 5px; margin-bottom: 6px; gap: 8px; }
       .history-info { gap: 9px; }
-      .history-upname { max-width: 46%; font-size: 11.5px; }
+      .history-upname { font-size: 11.5px; }
       .history-name { font-size: 12.5px; }
       .history-meta { gap: 7px; }
       .history-ids { font-size: 9.5px; }
@@ -2686,7 +2689,7 @@
          交互预期冲突。这里一次性列全，避免以后新增徽章又漏掉。 */
       .dy-type, .dy-pinned,
       .fav-up-badge, .level-badge, .charge-badge,
-      .dl-qn, .dl-errcode, .live-uid, .live-badge, .dy-duration, .sc-duration,
+      .dl-qn, .live-uid, .live-badge, .dy-duration, .sc-duration,
       .uid-badge
     ) {
       user-select: none;
@@ -2720,7 +2723,7 @@
       /* 自动下载 / 直播列表内的操作 */
       .au-live, .au-remove, .auto-adv-save, .auto-check-label,
       /* 监控列表项本身及其内部元素（整项可点切换启用/停用） */
-      .auto-up-item, .auto-up-list, .au-avatar, .au-name, .au-uid, .auto-add-row,
+      .auto-up-item, .auto-up-list, .au-avatar, .auto-add-row,
       /* 搜索候选条目（点击选中该 UP 主）、动态卡片（整卡可点/含复选框） */
       .uc-item, .uc-name, .uc-uid, .uc-sub, .uc-sign, .uc-meta, .uc-head,
       .dynamic-card,
@@ -3283,11 +3286,24 @@
     .sync-auth.done .sync-auth-done { display: inline-flex; }
     .sync-auth-done { display: none; align-items: center; gap: 8px; font-size: 13px; color: #3fb950; }
     /* 与 .auto-date-row（已并入 sync-block 布局）保持同规格的窄条容器 */
+    /* 同步规则的小行容器。原来固定 max-width:310px，在 560px 宽的弹窗里
+       每行只占一半，右侧留出大片空白。改成填满所在列，由外层的
+       .sync-rules-grid 决定一行放几个。 */
     .sync-inline {
       display: flex; align-items: center; gap: 5px;
-      width: 100%; max-width: 310px; flex-wrap: wrap;
-      margin-bottom: 8px; min-height: 36px; padding: 6px 10px;
+      width: 100%; max-width: 100%; flex-wrap: wrap;
+      margin-bottom: 0; min-height: 36px; padding: 6px 10px;
       background: #0d1117; border: 1px solid #21262d; border-radius: 6px;
+      box-sizing: border-box;
+    }
+    /* 同步规则两列栅格：4 个小行排成 2×2，把弹窗宽度用满。
+       窄屏（≤680px）退回单列，避免每个输入框被压得只剩几十像素。 */
+    .sync-rules-grid {
+      display: grid; grid-template-columns: repeat(2, 1fr);
+      gap: 8px; margin: 8px 0;
+    }
+    @media (max-width: 680px) {
+      .sync-rules-grid { grid-template-columns: 1fr; }
     }
     .sync-inline label { font-size: 11px; color: #c9d1d9; white-space: nowrap; }
     .sync-inline .auto-adv-input { flex: none; }
@@ -3336,28 +3352,41 @@
           </label>
           <label class="dl-form-label">网盘目录 <span>(实际 /apps/bypy/<b id="syncRemoteHint">bilibili</b>)</span></label>
           <input type="text" id="syncRemoteDir" placeholder="bilibili">
-          <div class="sync-inline">
-            <label>同名文件</label>
-            <select id="syncOnDup">
-              <option value="overwrite">覆盖（推荐）</option>
-              <option value="skip">跳过（保留云端旧版本）</option>
-            </select>
+          <div class="sync-rules-grid">
+            <div class="sync-inline">
+              <label>同名文件</label>
+              <select id="syncOnDup">
+                <option value="overwrite">覆盖（推荐）</option>
+                <option value="skip">跳过（保留云端旧版本）</option>
+              </select>
+            </div>
+            <div class="sync-inline">
+              <label>等待稳定</label>
+              <input type="number" id="syncSettle" class="auto-adv-input" min="0" placeholder="300">
+              <label>秒</label>
+            </div>
+            <div class="sync-inline">
+              <label>扫描间隔</label>
+              <input type="number" id="syncInterval" class="auto-adv-input" min="15" placeholder="60">
+              <label>秒</label>
+            </div>
+            <div class="sync-inline">
+              <label>上传限速</label>
+              <input type="number" id="syncSpeedLimit" class="auto-adv-input" min="0" step="1" placeholder="0">
+              <label>KB/s</label>
+            </div>
+            <div class="sync-inline" style="grid-column: 1 / -1">
+              <label>上传时段</label>
+              <input type="time" id="syncWindowStart" class="live-date" style="width:110px"
+                     title="开始时间；两个都留空 = 全天可传">
+              <label>至</label>
+              <input type="time" id="syncWindowEnd" class="live-date" style="width:110px"
+                     title="结束时间；支持跨零点，如 开始 23:00 / 结束 06:00">
+              <button class="btn-text" onclick="clearSyncWindow()" title="清空 = 全天可传">清空</button>
+              <label style="margin-left:8px;color:#6e7681;font-size:11px;">都留空 = 全天可传</label>
+            </div>
           </div>
-          <div class="sync-inline">
-            <label>等待稳定</label>
-            <input type="number" id="syncSettle" class="auto-adv-input" min="0" placeholder="300">
-            <label>秒</label>
-            <label style="margin-left:12px;">扫描间隔</label>
-            <input type="number" id="syncInterval" class="auto-adv-input" min="15" placeholder="60">
-            <label>秒</label>
-          </div>
-          <div class="sync-inline">
-            <label>上传限速</label>
-            <input type="number" id="syncSpeedLimit" class="auto-adv-input" min="0" step="1" placeholder="0">
-            <label>KB/s</label>
-            <label style="margin-left:12px;color:#6e7681;font-size:11px;">0 = 不限速</label>
-          </div>
-          <div class="auto-adv-foot">同名文件：云端已存在时覆盖还是跳过。<br>等待稳定：文件最后修改后至少等这么久才上传，避免传半成品。<br>扫描间隔：自动检查新文件的周期。<br>上传限速：限制上传到网盘的速率，避免同步录像时占用过多带宽与服务器资源。</div>
+          <div class="auto-adv-foot">同名文件：云端已存在时覆盖还是跳过。<br>等待稳定：文件最后修改后至少等这么久才上传，避免传半成品。<br>扫描间隔：自动检查新文件的周期。<br>上传限速：限制上传到网盘的速率，避免同步录像时占用过多带宽与服务器资源。<br>上传时段：只在指定时间段上传（如 23:00-06:00），避免和下载/录播抢 CPU；留空则全天可传。</div>
         </div>
 
         <div class="sync-block">
@@ -3368,19 +3397,19 @@
             <input type="checkbox" id="syncDeleteLocal" onchange="syncRetentionToggle()">
             <span>上传成功后删除本地文件，并清空留下的空文件夹</span>
           </label>
-          <div class="sync-inline" id="syncRetentionRow">
-            <label>普通文件保留</label>
-            <input type="number" id="syncRetention" class="auto-adv-input" min="0" max="365" placeholder="7">
-            <label>天后再删</label>
-            <label style="margin-left:12px;color:#6e7681;font-size:11px;">填 0 = 传完立即删</label>
+          <div class="sync-rules-grid">
+            <div class="sync-inline" id="syncRetentionRow">
+              <label>普通文件保留</label>
+              <input type="number" id="syncRetention" class="auto-adv-input" min="0" max="365" placeholder="7">
+              <label>天</label>
+            </div>
+            <div class="sync-inline" id="syncRecordRetentionRow">
+              <label>录播文件保留</label>
+              <input type="number" id="syncRecordRetention" class="auto-adv-input" min="0" max="365" placeholder="7">
+              <label>天</label>
+            </div>
           </div>
-          <div class="sync-inline" id="syncRecordRetentionRow">
-            <label>录播文件保留</label>
-            <input type="number" id="syncRecordRetention" class="auto-adv-input" min="0" max="365" placeholder="7">
-            <label>天后再删</label>
-            <label style="margin-left:12px;color:#6e7681;font-size:11px;">填 0 = 传完立即删</label>
-          </div>
-          <div class="auto-adv-foot" style="margin-top:0;">只删下载子目录；downloads 根目录和有其他文件的目录不动。默认关闭。<br>普通文件与录播文件分别用各自保留天数；保留天数按「上传完成时间」算，不是文件创建时间；期间你手动改过的文件会跳过不删。</div>
+          <div class="auto-adv-foot" style="margin-top:0;">只删下载子目录；downloads 根目录和有其他文件的目录不动。默认关闭。填 0 = 传完立即删。<br>普通文件与录播文件分别用各自保留天数；保留天数按「上传完成时间」算，不是文件创建时间；期间你手动改过的文件会跳过不删。</div>
         </div>
 
         <div class="sync-block">

@@ -428,7 +428,17 @@ def update_task(task_id, status, progress, message, quality=None,
             t["status"] = status
             t["progress"] = progress
             t["message"] = message
-            t["time"] = time.time()
+            _now = time.time()
+            t["time"] = _now
+            # created_at 只在首次创建时写入，之后一律不覆盖。
+            # 前端排序必须用它（而不是 time）：time 每次进度更新都会变，
+            # 拿它排序会让同组任务的位置每轮轮询都跳动，视觉上就是「列表闪烁」。
+            if "created_at" not in t:
+                t["created_at"] = _now
+            # _v：单调递增的版本号，供 /api/status 增量下发使用。
+            # 客户端记住上次拿到的 _v，下次只要 _v 更大的任务 —— 150 个任务里
+            # 通常只有 1~2 个在变，能省掉 98% 的 JSON 序列化与传输。
+            t["_v"] = int(t.get("_v") or 0) + 1
             if quality is not None:
                 t["quality"] = quality
             if error_code is not None:
@@ -457,7 +467,7 @@ def update_task(task_id, status, progress, message, quality=None,
 # 允许下发给前端的任务字段（params 故意不在列：里面有 SESSDATA 和整包动态数据）
 TASK_PUBLIC_FIELDS = (
     "status", "progress", "message", "time", "title", "upname", "type",
-    "quality", "error_code", "error_detail", "file_path", "retry",
+    "quality", "error_code", "error_detail", "file_path", "retry", "created_at", "_v",
 )
 
 # 未结束的任务状态（用于并发去重 / 面板判定）
@@ -492,10 +502,50 @@ def snapshot_tasks(public=True):
     return out
 
 
+def snapshot_tasks_incremental(since_versions):
+    """增量任务快照：只返回版本号比客户端已知值更大的任务。
+
+    since_versions: {task_id: 客户端已知的 _v}
+    返回 (changed, removed, next_versions)：
+      changed       仅包含有变化的公开字段
+      removed       客户端有、服务端已没有的 task_id 列表
+      next_versions 全量 {task_id: _v}，客户端直接整体替换本地版本表
+
+    目的：150 个任务、1.5 秒一轮时，全量下发是 61KB/轮 ≈ 143MB/小时。
+    实际通常只有 1~2 个任务在变，增量后每轮只有几百字节。
+    """
+    try:
+        since_versions = since_versions or {}
+    except Exception:
+        since_versions = {}
+    with tasks_lock:
+        now_ids = {}
+        changed = {}
+        for tid, t in download_tasks.items():
+            v = int(t.get("_v") or 0)
+            now_ids[tid] = v
+            prev = since_versions.get(tid)
+            try:
+                prev_v = int(prev) if prev is not None else -1
+            except (TypeError, ValueError):
+                prev_v = -1
+            if prev_v < 0 or v > prev_v:
+                view = {k: t[k] for k in TASK_PUBLIC_FIELDS if k in t}
+                view.setdefault("status", "")
+                view.setdefault("progress", 0)
+                view["_v"] = v
+                changed[tid] = view
+    removed = [tid for tid in since_versions.keys() if tid not in now_ids]
+    return changed, removed, now_ids
+
+
 def cleanup_finished_tasks(max_total=150, keep=50):
     """任务数超过 max_total 时，删掉最旧的已结束任务，只保留最近 keep 条。
 
-    只清理 done/error/cancelled，绝不动未结束的任务（原实现同样如此）。"""
+    只清理 done/error/cancelled，绝不动未结束的任务（原实现同样如此）。
+    顺手清掉这些任务在 _cancel_tasks 里的残留标记：任务都被删了，
+    取消标记再留着就是纯泄漏（该集合只增不减，长期运行会缓慢堆积）。
+    """
     with tasks_lock:
         if len(download_tasks) <= max_total:
             return 0
@@ -505,6 +555,7 @@ def cleanup_finished_tasks(max_total=150, keep=50):
         removed = 0
         for tid, _ in finished[:max(0, len(finished) - keep)]:
             download_tasks.pop(tid, None)
+            _cancel_tasks.discard(tid)   # 同步清理取消标记，防集合泄漏
             removed += 1
         return removed
 

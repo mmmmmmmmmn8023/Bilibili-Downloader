@@ -10,6 +10,8 @@ let currentTab = "dynamics"; // 当前选中的标签（视频标签已移除，
 let cookie = "";           // 本页面持有的 SESSDATA（安全改造后通常为空，由后端兜底）
 let serverHasCookie = false; // 服务端库里是否已保存 SESSDATA（前端不再拿明文）
 let downloadTasks = {};    // 下载任务进度
+let dlRenderedIds = [];    // 上一轮渲染的任务 id 顺序（增量渲染用，避免整表重绘）
+let dlTaskVersions = {};   // {task_id: _v} 本地已知版本表，供 /api/status 增量拉取
 let prevActiveCount = 0;   // 上一轮"进行中"任务数（用于完成提示判定）
 let pollTimer = null;      // 轮询定时器
 let downloadedItems = new Set();  // 已下载记录：{data-dyid}|{bvid} 键集合
@@ -197,17 +199,6 @@ let _searchTimer = null;  // 0.5s 防抖，避免快速连击搜索
 
 // 从输入里提取 UID：纯数字，或 space.bilibili.com/123 之类的主页链接。
 // 规则必须与服务端 BilibiliAPI.parse_uid 保持一致，否则前端放行、后端报错。
-function extractUidFromQuery(q) {
-  const s = String(q || "").trim();
-  if (/^\d+$/.test(s)) return s;
-  // 「UID:50329118」这类写法要能认出来（大小写、全角冒号、# 分隔都兼容），
-  // 否则会被当成昵称交给名称搜索 —— 用户填了 UID 却跳去搜名字。
-  const m = s.match(/space\.bilibili\.com\/(\d+)/i)
-         || s.match(/bilibili\.com\/space\/(\d+)/i)
-         || s.match(/uid\s*[=:：#]\s*(\d+)/i);
-  return m ? m[1] : null;
-}
-
 async function doSearch() {
   const input = document.getElementById("searchInput");
   const query = input.value.trim();
@@ -834,7 +825,7 @@ async function toggleMonitorCurrentUp() {
     autoUpList.push({ uid, name, face: usr.face || "", enabled: true });
     showToast("已加入自动下载监控");
   }
-  await persistAutoUids();
+  markAutoUidsDirty();
   syncMonitorBtn();
   renderAutoList();
   // 让自动化弹窗下次打开时拉到最新状态
@@ -1760,11 +1751,6 @@ async function downloadDynamicPage(dynId, page) {
 // 同步单卡的选中高亮：复选框状态变化时给 .card 加/去 selected 类。
 // 复选框是用户唯一能看到的「选没选」信号，卡片一多就难以确认，
 // 整卡描边能让当前选择范围一眼可见。
-function syncCardSelected(el, checked) {
-  const card = el && el.closest ? el.closest(".card") : null;
-  if (card) card.classList.toggle("selected", !!checked);
-}
-
 function onVideoCheck(bvid, checked) {
   if (checked) {
     selectedVideos.add(bvid);
@@ -2153,17 +2139,33 @@ async function loadHistoryPage() {
 
 // 只取 (data-dyid, bvid) 两列，重建「已下载」索引。
 // 首屏标记卡片只需要这两个字段，没必要为此拉整份历史（含标题/UP名）。
-async function refreshDownloadedIndex() {
+// 「已下载」索引的增量游标：记住上次服务端返回的 next_id。
+// 页面初始化时全量拉一次（after_id 为空），之后每次只需要「新增了哪些」。
+let downloadedKeysCursor = null;   // null = 还没拉过全量
+
+async function refreshDownloadedIndex(forceFull) {
   try {
-    const resp = await fetch("/api/history/keys");
+    // 首次（或强制）拉全量，之后用 after_id 增量。增量常态返回 0 行，
+    // 比每次重拉 5638 行（18ms + 300KB）省得多。
+    const useIncremental = !forceFull && downloadedKeysCursor !== null;
+    const url = useIncremental
+      ? "/api/history/keys?after_id=" + encodeURIComponent(downloadedKeysCursor)
+      : "/api/history/keys";
+    const resp = await fetch(url);
     if (!resp.ok) throw new Error("HTTP " + resp.status);
     const data = await resp.json();
-    const rows = Array.isArray(data) ? data : [];
-    downloadedItems.clear();
+    // 新格式 {items, next_id, count}；兼容老格式（直接数组）
+    const rows = Array.isArray(data) ? data : (data && Array.isArray(data.items) ? data.items : []);
+    if (!useIncremental) downloadedItems.clear();
     rows.forEach(item => {
       if (item["data-dyid"] && item["data-dyid"] !== "0") downloadedItems.add("dy:" + item["data-dyid"]);
       if (item.bvid && item.bvid !== "0") downloadedItems.add("bv:" + item.bvid);
     });
+    if (data && !Array.isArray(data) && data.next_id !== undefined) {
+      downloadedKeysCursor = data.next_id;
+    } else if (Array.isArray(data)) {
+      downloadedKeysCursor = null;   // 老格式没有游标，下次仍走全量
+    }
   } catch (e) {
     // 忽略：索引拿不到只是卡片上的「已下载」角标不准，不影响主流程
   }
@@ -2306,22 +2308,17 @@ function historyItemHtml(item) {
   //   bvid === "0"        → 动态（图文/文字/专栏按 data-dyid 存）
   //   bvid 含 "#P"        → 视频分P（单集记录形如 BVxxx#P2）
   //   其余有 bvid         → 整条视频
-  let typeCls = "video", typeTxt = "视频", target = "";
+  // 类型徽章仍按原逻辑判定（bvid===0=动态 / 含 #P=分P / 其余=视频）
+  let typeCls = "video", typeTxt = "视频";
   if (bvid === "0") {
     typeCls = "dynamic"; typeTxt = "动态";
-    if (dyid && dyid !== "0") target = "https://t.bilibili.com/" + encodeURIComponent(dyid);
   } else if (bvid.includes("#P")) {
     typeTxt = "分P";
-    target = "https://www.bilibili.com/video/" + encodeURIComponent(bvid.split("#P")[0]);
-  } else {
-    target = "https://www.bilibili.com/video/" + encodeURIComponent(bvid);
   }
   const typeHtml = `<span class="history-type ${typeCls}">${typeTxt}</span>`;
 
-  // 整行可点：跳原视频/原动态。移除按钮独立 stopPropagation，避免误触。
-  const rowClick = target
-    ? `onclick='window.open(${jsAttr(target)}, "_blank", "noopener")' style="cursor:pointer"`
-    : "";
+  // 整行不再可点跳转原网址：下载记录只作查阅用，
+  // 误点整行会跳走打断浏览（尤其手机上想选中/滚动时）。移除按钮独立保留。
   const delBtn = `<button class="history-del" onclick='event.stopPropagation();confirmRemoveHistory(${jsAttr(dyid)}, ${jsAttr(bvid)}, ${jsAttr(titleRaw)})'
       title="从记录中移除" aria-label="移除">
       <svg class="i"><use href="#ic-x"/></svg></button>`;
@@ -2331,7 +2328,7 @@ function historyItemHtml(item) {
   //   中-行1：UP名称 + 标题
   //   中-行2：动态号 + bv号 + 日期
   //   右：移除按钮（垂直居中）
-  return `<div class="history-item" ${rowClick} title="${escapeAttr(target ? "点击打开原页面：" + titleRaw : titleRaw)}">
+  return `<div class="history-item" title="${escapeAttr(titleRaw)}">
     <div class="history-badge-col">
       ${typeHtml}
     </div>
@@ -2399,9 +2396,9 @@ async function confirmClearHistory() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(uid ? { uid } : {})
     });
-    // 「已下载」标记是全局集合，清历史后必须按服务端重新拉一遍，
-    // 否则删掉的记录在本页仍显示为已下载。
-    await refreshDownloadedIndex();
+    // 「已下载」标记是全局集合，清历史后必须**全量**重拉一遍，
+    // 否则删掉的记录在本页仍显示为已下载（增量模式只会加不会减）。
+    await refreshDownloadedIndex(true);
     selectedVideos.clear();
     selectedDynamics.clear();
     historyPage = 1;
@@ -2416,7 +2413,7 @@ function sleep(ms) {
   return new Promise(r => setTimeout(r, ms));
 }
 
-const STATUS_FAST_MS = 1500;   // 有活动任务或面板打开：高频
+const STATUS_FAST_MS = 3000;   // 有活动任务：高频（进度条 3 秒一步，人眼几乎无感，传输量减半）
 const IDLE_POLL_MS = 10000;    // 空闲：低频兜底（仍可感知自动化下发的任务）
 // 页面隐藏（切到后台标签页）时暂停轮询，显示时恢复；避免后台无谓请求。
 let pageHidden = document.hidden;
@@ -2430,6 +2427,7 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
+
 // 是否存在未结束（排队/下载中/合并中）的任务
 function hasActiveTasks() {
   for (const t of Object.values(downloadTasks)) {
@@ -2442,9 +2440,11 @@ function isDownloadPanelOpen() {
   const p = document.getElementById("downloadPanel");
   return !!p && !p.classList.contains("collapsed");
 }
-// 按需：面板打开 或 有活动任务 → 高频
+// 按需：**只有真的有任务在跑**才高频。
+// 原先是「面板打开 OR 有活动任务」，导致面板一展开就永久 1.5s 轮询 ——
+// 哪怕一条任务都没有，也在空转打服务器。面板打开只是个视觉状态，不该驱动轮询。
 function statusNeedsFast() {
-  return isDownloadPanelOpen() || hasActiveTasks();
+  return hasActiveTasks();
 }
 // 自适应轮询：根据当前是否需要高频决定下次间隔
 // pollGeneration 用来作废「在飞的那一轮」：kick 时自增，旧链在 finally 里发现
@@ -2476,10 +2476,37 @@ async function pollStatus() {
   // 页面隐藏时不发请求；由调用方（schedulePoll）负责下一次续期
   if (pageHidden) return;
   try {
-    const resp = await fetch("/api/status");
+    // 增量轮询：带上本地已知的 {task_id: _v}，服务端只回变化的那些。
+    // 150 个任务全量约 61KB/轮 → 增量通常几百字节，是「任务多了会卡」的主因。
+    // 没有版本表时（首次）自动走全量。
+    const hasVersions = dlTaskVersions && Object.keys(dlTaskVersions).length > 0;
+    const url = hasVersions
+      ? "/api/status?since=" + encodeURIComponent(JSON.stringify(dlTaskVersions))
+      : "/api/status";
+    const resp = await fetch(url);
     if (!resp.ok) throw new Error("HTTP " + resp.status);
     const data = await resp.json();
-    downloadTasks = data.tasks || {};
+    if (data.changed !== undefined || data.versions !== undefined) {
+      // 增量响应：把变化的合并进本地，删掉服务端已没有的，整体替换版本表
+      const changed = data.changed || {};
+      for (const tid of Object.keys(changed)) {
+        downloadTasks[tid] = Object.assign({}, downloadTasks[tid] || {}, changed[tid]);
+      }
+      const removed = data.removed || [];
+      for (const tid of removed) {
+        delete downloadTasks[tid];
+        delete taskItemMap[tid];
+      }
+      dlTaskVersions = data.versions || {};
+    } else {
+      // 全量响应（首次或游标失效）
+      downloadTasks = data.tasks || {};
+      const vs = {};
+      for (const [tid, t] of Object.entries(downloadTasks)) {
+        vs[tid] = (t && t._v) || 0;
+      }
+      dlTaskVersions = vs;
+    }
     // 检查是否有任务完成，只有真正完成（status=done）才标记已下载
     let needRefresh = false;
     for (const [taskId, task] of Object.entries(downloadTasks)) {
@@ -2531,25 +2558,20 @@ async function pollStatus() {
   }
 }
 
-function formatTimeAgo(ts) {
+// 下载任务的时间显示：固定时刻（HH:MM:SS），不用「X秒前」。
+// 相对时间每秒都在变，逼着列表每秒重画一次 —— 用户想选中复制标题时会一直被打断，
+// 视觉上也是一直闪。固定时刻只在任务真的更新时才变，列表可以彻底静止。
+function formatClock(ts) {
   if (!ts) return "";
-  const d = Math.floor(Date.now() / 1000 - ts);
-  // 服务器时钟可能比客户端略快，d 会短暂为负；负值一律按「刚刚」处理，避免显示「-N秒前」
-  if (d < 0) return "刚刚";
-  if (d < 60) return d + "秒前";
-  if (d < 3600) return Math.floor(d / 60) + "分前";
-  if (d < 86400) return Math.floor(d / 3600) + "小时前";
-  return Math.floor(d / 86400) + "天前";
+  try {
+    const d = new Date(Number(ts) * 1000);
+    const p = (n) => String(n).padStart(2, "0");
+    return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  } catch (e) {
+    return "";
+  }
 }
 
-// 让下载任务的相对时间（X秒前）每秒自动刷新，无需重新拉取任务列表
-function tickRelativeTimes() {
-  document.querySelectorAll(".dl-time[data-ts]").forEach((el) => {
-    const ts = Number(el.getAttribute("data-ts"));
-    if (ts) el.textContent = formatTimeAgo(ts);
-  });
-}
-if (typeof setInterval !== "undefined") setInterval(tickRelativeTimes, 1000);
 
 function statusText(t) {
   // 录播任务（type=live）：downloading 显示「录制中」
@@ -2579,76 +2601,103 @@ function renderDownloadPanel() {
   if (ids.length === 0) {
     statsEl.innerHTML = `<span class="idle">空闲</span>`;
     list.innerHTML = `<div style="text-align:center;color:#7d8590;padding:20px;">暂无下载任务</div>`;
+    dlRenderedIds = [];
     return;
   }
 
   // 统计条：进行中 / 排队 / 成功 / 失败（含成功率）
-  statsEl.innerHTML =
+  // 只在数值真变化时写 innerHTML —— 每轮无条件重写会让这块文字闪一下。
+  const statsHtml =
     `<span class="run">进行 ${run}</span>` +
     (queued ? `<span class="que">排队 ${queued}</span>` : "") +
     `<span class="ok">成功 ${ok}</span>` +
     `<span class="err">失败 ${err}</span>`;
+  if (statsEl.dataset.html !== statsHtml) {
+    statsEl.dataset.html = statsHtml;
+    statsEl.innerHTML = statsHtml;
+  }
 
-  // 排序：活跃(排队/下载/合并/取消中)置顶，已完成沉底；同组按时间倒序(新在上)
+  // 排序：活跃(排队/下载/合并/取消中)置顶，已完成沉底；同组按「创建时间」倒序(新在上)。
+  // 关键：必须用 created_at 而非 time。time 每次进度更新都会变，拿它排序会让
+  // 同组任务的位置每轮轮询都重新排列 —— 那就是列表「闪烁/跳动」的根源。
   const rank = { queued: 0, retrying: 0, downloading: 1, merging: 2, cancelling: 3,
                  done: 4, error: 5, cancelled: 6 };
   ids.sort((a, b) => {
     const ta = downloadTasks[a], tb = downloadTasks[b];
     const ra = rank[ta.status] ?? 9, rb = rank[tb.status] ?? 9;
     if (ra !== rb) return ra - rb;
-    return (tb.time || 0) - (ta.time || 0);
+    return (tb.created_at || tb.time || 0) - (ta.created_at || ta.time || 0);
   });
 
-  list.innerHTML = ids.map((id) => {
+  // ===== 增量渲染 =====
+  // 轮询每 1.5 秒调一次本函数。原先每次 innerHTML 全量重建，导致：
+  //   ① 用户选中文字想复制标题时，DOM 被换掉 → 选中消失、复制失败
+  //   ② 列表整体闪烁
+  //   ③ 滚动位置跳动
+  // 现在按 task_id 复用节点，只在字段真变化时写 DOM；顺序变化才移动节点。
+  const listEl = list;
+  const existing = {};
+  for (const node of Array.from(listEl.children)) {
+    const tid = node.dataset.taskId;
+    if (tid) existing[tid] = node;
+  }
+
+  // 新列表顺序：按 ids 逐条取（复用或新建）
+  const wantedNodes = [];
+  for (const id of ids) {
     const t = downloadTasks[id];
-    const pct = Number(t.progress) || 0;
-    const qBadge = t.quality ? `<span class="dl-qn">${escapeHtml(t.quality)}</span>` : "";
-    const title = escapeHtml(t.title || t.message || statusText(t));
-    const up = t.upname ? `<span class="dl-up">${escapeHtml(t.upname)}</span>` : "";
-    const time = formatTimeAgo(t.time);
-
-    // 失败/取消/重试中：显示错误码徽章 + 失败原因（鼠标悬停看原始异常）
-    const errBadge = (["error", "retrying"].includes(t.status) && t.error_code)
-      ? `<span class="dl-errcode" title="原始错误：${escapeAttr(t.error_detail || t.error_code)}"><svg class="i"><use href="#ic-alert"/></svg>${escapeHtml(t.error_code)}</span>`
-      : "";
-    let errLine = "";
-    if (t.status === "error") {
-      const reason = (t.message || "").replace(/^下载失败[:：]\s*/, "");
-      errLine = `<div class="dl-err" title="原始错误：${escapeAttr(t.error_detail || "")}">${escapeHtml(reason)}</div>`;
-    } else if (t.status === "retrying") {
-      errLine = `<div class="dl-err retrying">${escapeHtml(t.message || "等待重试...")}</div>`;
-    } else if (t.status === "cancelled") {
-      errLine = `<div class="dl-err cancelled">已被用户取消</div>`;
-    }
-
-    let barHtml = "";
-    if (t.type === "live" && t.status === "downloading") {
-      // 录播没有百分比，用满宽呼吸动画表示「正在录制」，时长在 message 里
-      barHtml = `<div class="dl-bar"><div class="dl-bar-fill live-recording" style="width:100%"></div></div>`;
-    } else if (["downloading", "merging", "cancelling", "retrying"].includes(t.status)) {
-      barHtml = `<div class="dl-bar"><div class="dl-bar-fill ${t.status}" style="width:${pct}%"></div></div>`;
-    }
-    let action = "";
-    if (["queued", "downloading", "merging", "cancelling", "retrying"].includes(t.status)) {
-      action = `<button class="dl-btn cancel" title="取消" onclick='cancelTask(${jsAttr(id)})'><svg class="i"><use href="#ic-x"/></svg></button>`;
-    } else if (t.status === "error" || t.status === "cancelled") {
-      // 失败 / 取消：提供重试
-      action = `<button class="dl-btn retry" title="重试" onclick='retryTask(${jsAttr(id)})'><svg class="i"><use href="#ic-refresh"/></svg></button>`;
-    }
-    // 下载成功的任务：不显示取消/重试按钮（无需重试/删除）
-    return `
-      <div class="dl-item ${t.status}">
+    let node = existing[id];
+    if (!node) {
+      node = document.createElement("div");
+      node.dataset.taskId = id;
+      node.innerHTML = `
         <div class="dl-row">
-          <span class="dl-msg" title="${title}">${title}</span>
-          ${qBadge}
-          ${errBadge}
-          ${action}
+          <span class="dl-msg"></span>
+          <span class="dl-qn-slot"></span>
+          <span class="dl-action-slot"></span>
         </div>
-        <div class="dl-meta">${up}<span class="dl-st">${statusText(t)} · ${pct}%</span><span class="dl-time" data-ts="${t.time || ""}">${time}</span></div>
-        ${errLine}
-        ${barHtml}
-      </div>`;
-  }).join("");
+        <div class="dl-meta"><span class="dl-up"></span><span class="dl-st"></span><span class="dl-time"></span></div>
+        <div class="dl-err-slot"></div>
+        <div class="dl-bar-slot"></div>`;
+      // 一次性把子元素引用缓存到节点上。updateDlItem 每轮要访问 8 个子元素，
+      // 原先每次都用 querySelector（实时 DOM 查询，很慢）—— 150 个任务 × 8
+      // = 每轮 1200 次查询。缓存后只剩属性读写。
+      node._refs = {
+        msg: node.querySelector(".dl-msg"),
+        qn: node.querySelector(".dl-qn-slot"),
+        action: node.querySelector(".dl-action-slot"),
+        up: node.querySelector(".dl-up"),
+        st: node.querySelector(".dl-st"),
+        time: node.querySelector(".dl-time"),
+        err: node.querySelector(".dl-err-slot"),
+        bar: node.querySelector(".dl-bar-slot"),
+      };
+    }
+    updateDlItem(node, id, t);
+    wantedNodes.push(node);
+  }
+
+  // 按目标顺序重排：只在顺序与现状不一致时才动 DOM（避免无谓的 appendChild）
+  let same = listEl.children.length === wantedNodes.length;
+  if (same) {
+    for (let i = 0; i < wantedNodes.length; i++) {
+      if (listEl.children[i] !== wantedNodes[i]) { same = false; break; }
+    }
+  }
+  if (!same) {
+    // 用 DocumentFragment 一次性重排，触发一次重排而非 N 次
+    const frag = document.createDocumentFragment();
+    for (const n of wantedNodes) frag.appendChild(n);
+    listEl.appendChild(frag);
+  }
+  // 清掉已不存在的任务节点
+  for (const tid in existing) {
+    if (!(tid in downloadTasks)) {
+      const n = existing[tid];
+      if (n.parentNode) n.parentNode.removeChild(n);
+    }
+  }
+  dlRenderedIds = ids.slice();
 
   // 全部结束：弹一次完成提示，但**不要停止轮询**。
   // 否则后端自动化下载（定时/立即检查）新下发的任务无法被前端感知，
@@ -2664,6 +2713,138 @@ function renderDownloadPanel() {
     // 不再调用 stopPolling()，保持常驻轮询以接收自动化下发的任务
   }
   prevActiveCount = active.length;
+}
+
+// 增量更新单条任务节点：只写真正变化的字段，保住文字选中/滚动状态。
+// 取节点上缓存的子元素引用；万一缓存缺失（极老的节点/结构变更）兜底查一次并补存。
+function _ref(node, key) {
+  const refs = node._refs;
+  if (refs && refs[key] !== undefined) return refs[key];
+  const sel = { msg: ".dl-msg", qn: ".dl-qn-slot", action: ".dl-action-slot",
+                up: ".dl-up", st: ".dl-st", time: ".dl-time",
+                err: ".dl-err-slot", bar: ".dl-bar-slot" }[key];
+  if (!sel) return null;
+  const el = node.querySelector(sel);
+  if (refs) refs[key] = el;
+  return el;
+}
+
+function updateDlItem(node, id, t) {
+  const pct = Number(t.progress) || 0;
+
+  // ===== 静态字段：整个任务生命周期内不变，只写一次 =====
+  // 标题 / UP 名 / 创建时间 / 画质 在任务创建后就不会再变，所以写一次就够。
+  // 这不是「省性能」，而是为了「可选中复制」：只要不碰这些节点，浏览器的
+  // 文本选区就不会被折叠——用户拖着选中的标题能一直保持。
+  // 用 dataset 打标记：有标记就永久跳过，不再做任何比对/写入。
+  if (node.dataset.staticDone !== "1") {
+    const title = t.title || t.message || statusText(t);
+    const msgEl = _ref(node, "msg");
+    if (msgEl) {
+      msgEl.textContent = title;
+      msgEl.title = title;
+    }
+    const upEl = _ref(node, "up");
+    if (upEl) {
+      const up = t.upname || "";
+      upEl.textContent = up;
+      upEl.style.display = up ? "" : "none";
+    }
+    const timeEl = _ref(node, "time");
+    if (timeEl) timeEl.textContent = formatClock(t.created_at || t.time || 0);
+    const qSlot = _ref(node, "qn");
+    if (qSlot) {
+      const q = t.quality || "";
+      qSlot.innerHTML = q ? `<span class="dl-qn">${escapeHtml(q)}</span>` : "";
+    }
+    node.dataset.staticDone = "1";
+  }
+
+  // ===== 动态字段：状态 / 进度 / 进度条 / 错误行 / 按钮 =====
+  // 这些每轮都可能变，但只碰它们所在的节点（标题那几个早已写完不再动）。
+  // 状态 class 影响整卡配色（左边框、进度条颜色），单独同步。
+  const cls = "dl-item " + (t.status || "");
+  if (node.className !== cls) node.className = cls;
+
+  // 操作按钮（取消/重试）：只在按钮种类变化时重建
+  const aSlot = _ref(node, "action");
+  if (aSlot) {
+    let want = "none";
+    if (["queued", "downloading", "merging", "cancelling", "retrying"].includes(t.status)) want = "cancel";
+    else if (t.status === "error" || t.status === "cancelled") want = "retry";
+    if (aSlot.dataset.k !== want) {
+      aSlot.dataset.k = want;
+      if (want === "cancel") {
+        aSlot.innerHTML = `<button class="dl-btn cancel" title="取消" onclick='cancelTask(${jsAttr(id)})'><svg class="i"><use href="#ic-x"/></svg></button>`;
+      } else if (want === "retry") {
+        aSlot.innerHTML = `<button class="dl-btn retry" title="重试" onclick='retryTask(${jsAttr(id)})'><svg class="i"><use href="#ic-refresh"/></svg></button>`;
+      } else {
+        aSlot.innerHTML = "";
+      }
+    }
+  }
+
+  // 状态文字（下载中 · 62%）—— 只有这个数字会变
+  const stEl = _ref(node, "st");
+  if (stEl) {
+    const want = `${statusText(t)} · ${pct}%`;
+    if (stEl.textContent !== want) stEl.textContent = want;
+  }
+
+  // 错误行
+  const errSlot = _ref(node, "err");
+  if (errSlot) {
+    let want = "";
+    let cls2 = "";
+    if (t.status === "error") {
+      want = (t.message || "").replace(/^下载失败[:：]\s*/, "");
+      cls2 = "dl-err";
+    } else if (t.status === "retrying") {
+      want = t.message || "等待重试...";
+      cls2 = "dl-err retrying";
+    } else if (t.status === "cancelled") {
+      want = "已被用户取消";
+      cls2 = "dl-err cancelled";
+    }
+    // 不挂 title 悬浮提示：错误原因已直接显示在行内，tooltip 会多弹一个黑框挡住下方任务。
+    const key = want + "|" + cls2;
+    if (errSlot.dataset.k !== key) {
+      errSlot.dataset.k = key;
+      errSlot.innerHTML = want
+        ? `<div class="${cls2}">${escapeHtml(want)}</div>`
+        : "";
+    }
+  }
+
+  // 进度条：只改进度条的宽度，不重建整个 dl-bar（重建会让那一条闪）
+  const barSlot = _ref(node, "bar");
+  if (barSlot) {
+    let want = "none";
+    let fillCls = "";
+    let width = "0%";
+    if (t.type === "live" && t.status === "downloading") {
+      want = "bar"; fillCls = "live-recording"; width = "100%";
+    } else if (["downloading", "merging", "cancelling", "retrying"].includes(t.status)) {
+      want = "bar"; fillCls = t.status; width = pct + "%";
+    }
+    if (barSlot.dataset.k !== want) {
+      // 形态切换（有/无进度条）才重建结构
+      barSlot.dataset.k = want;
+      barSlot.innerHTML = want === "bar"
+        ? `<div class="dl-bar"><div class="dl-bar-fill" style="width:${width}"></div></div>`
+        : "";
+    } else if (want === "bar") {
+      // 已有进度条：只改宽度和颜色类，DOM 结构完全不动
+      const fill = barSlot.querySelector(".dl-bar-fill");
+      if (fill) {
+        if (fill.dataset.cls !== fillCls) {
+          fill.dataset.cls = fillCls;
+          fill.className = "dl-bar-fill " + fillCls;
+        }
+        if (fill.style.width !== width) fill.style.width = width;
+      }
+    }
+  }
 }
 
 function showToast(msg) {
@@ -2717,10 +2898,13 @@ async function clearTasks() {
   } catch (e) { /* 忽略网络错误 */ }
   // 同步本地缓存：后端内存已清，但视图渲染用的是本地 downloadTasks，
   // 不在这里同步删除的话，列表不会变化（「清空已完成」点了没反应）。
+  // 规则与后端一致：只留真正在跑的活跃态，其余终态全部清掉。
+  const ACTIVE = ["queued", "downloading", "merging", "cancelling", "retrying"];
   for (const tid of Object.keys(downloadTasks)) {
-    if (downloadTasks[tid].status === "done") {
+    if (!ACTIVE.includes(downloadTasks[tid].status)) {
       delete downloadTasks[tid];
       delete taskItemMap[tid];
+      delete dlTaskVersions[tid];
     }
   }
   renderDownloadPanel();
@@ -3022,7 +3206,7 @@ function scheduleSyncLog(gen) {
   }
   pollSyncLog().finally(() => {
     if (gen !== syncLogGeneration) return;
-    syncLogTimer = setTimeout(() => scheduleSyncLog(gen), isSyncModalOpen() ? SYNC_FAST_MS : IDLE_POLL_MS);
+    syncLogTimer = setTimeout(() => scheduleSyncLog(gen), isSyncModalOpen() ? SYNC_FAST_MS : AUTO_IDLE_MS);
   });
 }
 function kickSyncLogPoll() {
@@ -3205,6 +3389,13 @@ async function loadSyncStatus(fillForm) {
       if (g("syncSettle")) g("syncSettle").value = cfg.settle_seconds || 300;
       if (g("syncInterval")) g("syncInterval").value = cfg.interval_seconds || 60;
       if (g("syncSpeedLimit")) g("syncSpeedLimit").value = (cfg.upload_speed_limit === undefined || cfg.upload_speed_limit === null) ? 0 : cfg.upload_speed_limit;
+      // 上传时段：拆成起/止两个 time 选择框（空 = 全天）
+      {
+        const _win = String(cfg.upload_window || "");
+        const _parts = _win.split("-");
+        if (g("syncWindowStart")) g("syncWindowStart").value = (_parts[0] || "").trim();
+        if (g("syncWindowEnd")) g("syncWindowEnd").value = (_parts[1] || "").trim();
+      }
       if (g("syncDeleteLocal")) g("syncDeleteLocal").checked = !!cfg.delete_local;
       if (g("syncRetention")) g("syncRetention").value = (cfg.local_retention_days === undefined || cfg.local_retention_days === null) ? 7 : cfg.local_retention_days;
       if (g("syncRecordRetention")) g("syncRecordRetention").value = (cfg.record_retention_days === undefined || cfg.record_retention_days === null) ? 7 : cfg.record_retention_days;
@@ -3307,6 +3498,25 @@ function syncRetentionToggle() {
   inps.forEach((inp) => { if (inp) inp.disabled = !on; });
 }
 
+// 汇总「上传时段」两个 time 选择框 → "HH:MM-HH:MM"（空 = 全天）。
+// 只填一个视为无效，返回空串（避免用户只填开始时间导致全天封锁/误判）。
+function _readSyncWindow() {
+  const g = id => document.getElementById(id);
+  const a = g("syncWindowStart") ? (g("syncWindowStart").value || "").trim() : "";
+  const b = g("syncWindowEnd") ? (g("syncWindowEnd").value || "").trim() : "";
+  if (!a && !b) return "";
+  if (!a || !b) return "";          // 只填一半 → 不生效
+  return a + "-" + b;
+}
+
+// 「清空」按钮：两个框都清空 = 恢复全天可传
+function clearSyncWindow() {
+  const a = document.getElementById("syncWindowStart");
+  const b = document.getElementById("syncWindowEnd");
+  if (a) a.value = "";
+  if (b) b.value = "";
+}
+
 async function saveSyncConfig() {
   const g = id => document.getElementById(id);
   const payload = {
@@ -3315,6 +3525,7 @@ async function saveSyncConfig() {
     settle_seconds: g("syncSettle") ? (parseInt(g("syncSettle").value, 10) || 300) : 300,
     interval_seconds: g("syncInterval") ? (parseInt(g("syncInterval").value, 10) || 60) : 60,
     upload_speed_limit: g("syncSpeedLimit") ? Math.max(0, Math.min(102400, parseInt(g("syncSpeedLimit").value, 10) || 0)) : 0,
+    upload_window: _readSyncWindow(),
     delete_local: !!(g("syncDeleteLocal") && g("syncDeleteLocal").checked),
     local_retention_days: g("syncRetention") ? Math.max(0, Math.min(365, parseInt(g("syncRetention").value, 10) || 0)) : 7,
     record_retention_days: g("syncRecordRetention") ? Math.max(0, Math.min(365, parseInt(g("syncRecordRetention").value, 10) || 0)) : 7,
@@ -3524,7 +3735,7 @@ let livePollGen = 0;
 let liveLogLastId = 0;
 
 const LIVE_FAST_MS = 3000;        // 有录制任务时快轮询
-const LIVE_IDLE_MS = 15000;       // 空闲慢轮询
+const LIVE_IDLE_MS = 30000;       // 空闲慢轮询（无录制时没必要 15 秒问一次）
 
 function hasActiveLiveRecord() {
   return Object.values(liveSessionByMid).some(
@@ -3612,7 +3823,7 @@ async function toggleLiveRecord(uid) {
   if (!u) return;
   const turningOn = !u.live_record;
   u.live_record = turningOn;
-  await persistAutoUids();
+  markAutoUidsDirty();
   renderAutoList();
   if (turningOn) {
     // 打开后立刻试一次：若他此刻正在直播，马上开录，不用等下一次定时检查
@@ -3845,6 +4056,7 @@ async function saveLiveConfig() {
 
 // ==================== 自动化下载弹窗 ====================
 let autoStatus = {}; // uid → {has_new, count}
+let autoStatusAt = 0; // 上次拉取 autoStatus 的时间戳（客户端 5 分钟节流用）
 let autoLogLastId = 0;   // 实时日志轮询游标
 let autoLogTimer = null; // 轮询定时器
 let autoRunning = false; // 自动化是否在运行
@@ -3859,7 +4071,10 @@ async function loadAutoData() {
     const r = await fetch("/api/config");
     if (!r.ok) throw new Error("HTTP " + r.status);
     const cfg = await r.json();
+    // 每次都从服务器重新读取监控列表：未保存的改动在关闭弹窗时即作废，
+    // 再次打开看到的就是服务器上的真实状态（所见即已保存）。
     autoUpList = cfg.auto_uids || [];
+    clearAutoUidsDirty();
     // 同步起始日期
     const di = document.getElementById("autoCutoffDate");
     if (di) di.value = cfg.auto_cutoff_date || "";
@@ -3876,16 +4091,25 @@ async function loadAutoData() {
     if (cd) cd.value = cfg.auto_cooldown_minutes && String(cfg.auto_cooldown_minutes) !== "0" ? cfg.auto_cooldown_minutes : "";
     const nu = document.getElementById("autoNotifyUrls");
     if (nu) nu.value = cfg.wecom_webhook || "";
-    // 查询最新状态
+    // 查询最新状态（未下载数量角标）。
+    // 关键节流：这个接口会为**每个监控 UP 各打一次 B站接口**（首次，之后走 5 分钟
+    // 服务端缓冲）。用户反复开关弹窗时不该每次都触发一遍 —— 这里在客户端也做
+    // 一次 5 分钟节流，窗口期内直接复用上次结果，不再发请求。
+    const _AUTO_STATUS_TTL = 5 * 60 * 1000;
+    const nowTs = Date.now();
     if (autoUpList.length) {
-      const sr = await fetch("/api/auto/status", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ uids: autoUpList }),
-      });
-      autoStatus = await sr.json();
+      if (!autoStatus || !autoStatusAt || (nowTs - autoStatusAt) > _AUTO_STATUS_TTL) {
+        const sr = await fetch("/api/auto/status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ uids: autoUpList }),
+        });
+        autoStatus = await sr.json();
+        autoStatusAt = Date.now();
+      }
     } else {
       autoStatus = {};
+      autoStatusAt = 0;
     }
   } catch (e) {
     autoStatus = {};
@@ -3915,24 +4139,30 @@ async function addAutoUpManually() {
   } catch (e) { /* 忽略 */ }
   autoUpList.push({ uid, name: name || "UID:" + uid, face: face || "", enabled: true });
   inp.placeholder = "输入UID或主页链接手动添加";
-  // 即时持久化
-  await persistAutoUids();
-  loadAutoData();
+  // 不即时落库：等用户点「保存设置」，避免误加就永久写进配置
+  markAutoUidsDirty();
+  renderAutoList();
 }
 function closeAutoModal() {
   document.getElementById("autoModal").classList.remove("show");
   stopAutoLogPolling();
+  // 关闭即丢弃未保存改动：下次打开 loadAutoData() 会从服务器重新读，
+  // 界面回到真实状态。不额外弹提示（用户已明确不要这个打扰）。
+  clearAutoUidsDirty();
 }
 
 // ---- 自动化实时日志轮询（按需：自动化运行或弹窗打开才高频）----
-const AUTO_FAST_MS = 2000;     // 自动化运行中或弹窗打开：高频
+const AUTO_FAST_MS = 2000;     // 弹窗打开：高频
+const AUTO_IDLE_MS = 30000;    // 弹窗关闭：低频兜底（只为了右下角「自动监控中」提示）
 function isAutoModalOpen() {
   const m = document.getElementById("autoModal");
   return !!m && m.classList.contains("show");
 }
-// 按需：自动化正在运行 或 弹窗打开 → 高频
-function autoLogNeedsFast() {
-  return autoRunning || isAutoModalOpen();
+// 弹窗打开才高频；关着时降到 30 秒。
+// 原先是 autoRunning || 弹窗打开 → 只要自动化在跑，哪怕弹窗关着也每 2 秒拉一次日志，
+// 用户根本看不到那些日志，纯属空转打服务器。
+function autoLogInterval() {
+  return isAutoModalOpen() ? AUTO_FAST_MS : AUTO_IDLE_MS;
 }
 let autoLogGeneration = 0;   // 与 pollGeneration 同理：防止 kick 后出现两条并行的日志轮询链
 function scheduleAutoLog(gen) {
@@ -3943,7 +4173,7 @@ function scheduleAutoLog(gen) {
   }
   pollAutoLog().finally(() => {
     if (gen !== autoLogGeneration) return;
-    autoLogTimer = setTimeout(() => scheduleAutoLog(gen), autoLogNeedsFast() ? AUTO_FAST_MS : IDLE_POLL_MS);
+    autoLogTimer = setTimeout(() => scheduleAutoLog(gen), autoLogInterval());
   });
 }
 function startAutoLogPolling() {
@@ -4053,7 +4283,7 @@ async function refillAutoFaces() {
       _autoFaceRetryAt[u.uid] = Date.now() + 24 * 3600 * 1000;
     }
   }
-  if (changed) { renderAutoList(); persistAutoUids(); }
+  if (changed) { renderAutoList(); markAutoUidsDirty(); }
 }
 
 // 自动下载顶部状态胶囊：与网盘同步/直播录制同一套 status-pill 规格。
@@ -4106,10 +4336,12 @@ function renderAutoList() {
                  title="开启后该 UP 开播会自动录制">
            <svg class="i"><use href="#ic-live"/></svg>录播
          </button>`;
-    return `<div class="auto-up-item${enabled ? " checked" : ""}" onclick="toggleAutoUp('${escapeAttr(uid)}')" title="${escapeAttr('UID:' + uid)}">
+    // 只显示头像：昵称文字去掉，胶囊宽度省下来给头像/徽章/按钮。
+    // 身份信息仍在 title 里（悬停可见 昵称 + UID），不会认不出是谁。
+    const titleText = (u.name ? (u.name + " ") : "") + "UID:" + uid;
+    return `<div class="auto-up-item${enabled ? " checked" : ""}" onclick="toggleAutoUp('${escapeAttr(uid)}')" title="${escapeAttr(titleText)}">
       ${checkIcon}
       ${avatar}
-      <span class="au-name">${escapeHtml(u.name || "UID:" + u.uid)}</span>
       ${badge}
       ${liveBtn}
       <button class="au-remove" onclick="event.stopPropagation(); removeAutoUp('${escapeAttr(uid)}')" title="移出列表">&times;</button>
@@ -4146,15 +4378,33 @@ function toggleAutoUpExpand() {
     moreBtn.textContent = "更多";
   }
 }
-async function persistAutoUids() {
-  try {
-    await fetch("/api/config", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ auto_uids: autoUpList }),
-    });
-  } catch (e) { /* 忽略 */ }
+// 监控列表是否有未保存改动。
+// 勾选/取消/移除/全选反选/加录播 都只改内存，必须点「保存设置」才落库 ——
+// 这样误点可以取消，不会一碰就永久改了服务器配置。
+let autoUidsDirty = false;
+
+// 标记有未保存改动，并在弹窗里提示（同时把保存按钮高亮，让用户知道要点它）
+function markAutoUidsDirty() {
+  autoUidsDirty = true;
+  const btn = document.querySelector("#autoModal .btn-primary[onclick='saveAutoAdvanced()']");
+  if (btn && !btn.dataset.dirty) {
+    btn.dataset.dirty = "1";
+    btn.dataset.origText = btn.textContent;
+    btn.textContent = "保存设置 ●";
+  }
 }
+
+// 清掉脏标记（保存成功后调用）
+function clearAutoUidsDirty() {
+  autoUidsDirty = false;
+  const btn = document.querySelector("#autoModal .btn-primary[onclick='saveAutoAdvanced()']");
+  if (btn && btn.dataset.dirty) {
+    btn.textContent = btn.dataset.origText || "保存设置";
+    delete btn.dataset.dirty;
+    delete btn.dataset.origText;
+  }
+}
+
 async function saveAutoCutoffDate() {
   const input = document.getElementById("autoCutoffDate");
   const val = input ? input.value : "";
@@ -4199,18 +4449,27 @@ async function saveAutoAdvanced() {
   const cooldown = cdEl && cdEl.value ? Math.max(0, parseInt(cdEl.value, 10) || 0) : 0;
   const wecom_webhook = nuEl ? (nuEl.value || "").trim() : "";
   try {
+    // 监控列表（auto_uids）也在这里一并提交：勾选/反选/移除/加录播 都只改内存，
+    // 由这一次保存统一落库。原先各操作各存一次，误点即永久生效、且无法撤销。
     const r = await fetch("/api/config", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ auto_cooldown_minutes: cooldown, wecom_webhook }),
+      body: JSON.stringify({
+        auto_cooldown_minutes: cooldown,
+        wecom_webhook,
+        auto_uids: autoUpList,
+      }),
     });
     if (r.ok) {
+      clearAutoUidsDirty();
       const btn = document.querySelector("#autoModal .btn-primary[onclick='saveAutoAdvanced()']");
       if (btn) {
-        const old = btn.textContent;
+        const old = btn.dataset.origText || "保存设置";
         btn.textContent = "已保存";
         setTimeout(() => { btn.textContent = old; }, 1500);
       }
+      // 保存后让自动化状态与勾选一致（取消监控的 UP 不该再显示「未下载 N」）
+      if (typeof autoStatus === "object") autoStatus = {};
     }
   } catch (e) { /* 忽略 */ }
 }
@@ -4219,7 +4478,7 @@ async function toggleAutoUp(uid) {
   if (u) {
     u.enabled = u.enabled === false ? true : false;
   }
-  await persistAutoUids();
+  markAutoUidsDirty();
   renderAutoList();
 }
 async function removeAutoUp(uid) {
@@ -4244,13 +4503,13 @@ async function removeAutoUp(uid) {
   });
   if (!ok) return;
   autoUpList.splice(idx, 1);
-  await persistAutoUids();
+  markAutoUidsDirty();
   renderAutoList();
 }
 async function enableAllAutoUp() {
   const allEnabled = autoUpList.every(u => u.enabled !== false);
   autoUpList.forEach(u => u.enabled = !allEnabled);
-  await persistAutoUids();
+  markAutoUidsDirty();
   renderAutoList();
 }
 async function manualAutoCheck() {
