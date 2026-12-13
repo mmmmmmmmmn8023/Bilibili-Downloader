@@ -83,7 +83,20 @@ location / {
 ## 配置
 
 配置只存数据库（`data/bili_history.db`），首次启动自动建表；页面「设置」里改。
-`login_user`/`login_password` 口令以 **PBKDF2-SHA256** 存储，忘记只能重置：
+
+### 默认账号密码
+
+首次启动（全新库）时，登录账号与密码都是 **`admin`**：
+
+```
+账号：admin
+密码：admin
+```
+
+登录后请立刻在「设置 → 修改密码」里改掉 —— 尤其公网部署时，默认口令形同虚设。
+程序启动时若检测到密码仍是 `admin`，会打印安全提醒。
+
+> 密码以 **PBKDF2-SHA256** 存储，库里只有哈希、无法反查；忘记只能重置：
 
 ```bash
 python3 -c "import db;c=db.load_user_config();c['login_user']='admin';c['login_password']='新口令';db.save_user_config('default',c)"
