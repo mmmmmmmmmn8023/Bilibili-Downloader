@@ -49,7 +49,7 @@ jobs:
 
       - name: 打包服务器版（排除本地文件）
         run: |
-          mkdir -p dist
+          mkdir -p dist /tmp/server-src
           # 用 git archive 导出干净代码（不带 .git），再排除本地版文件
           git archive --format=tar HEAD | tar -x -C /tmp/server-src
           cd /tmp/server-src
@@ -57,18 +57,16 @@ jobs:
           # requirements.txt 两个版本通用，保留。
           rm -rf start.bat ffmpeg .gitattributes .github
           cd /tmp
-          zip -r -q dist/server.zip server-src
-          mv dist/server.zip "$GITHUB_WORKSPACE/dist/bili-downloader-server-${{ steps.version.outputs.version }}.zip"
+          zip -r -q "$GITHUB_WORKSPACE/dist/bili-downloader-server-${{ steps.version.outputs.version }}.zip" server-src
 
       - name: 打包本地版（含全部）
         run: |
-          mkdir -p dist
+          mkdir -p dist /tmp/local-src
           git archive --format=tar HEAD | tar -x -C /tmp/local-src
-          cd /tmp
           # 本地版：也不需要 .github（workflow 文件对最终用户无用）
-          rm -rf local-src/.github
-          zip -r -q dist/local.zip local-src
-          mv dist/local.zip "$GITHUB_WORKSPACE/dist/bili-downloader-local-${{ steps.version.outputs.version }}.zip"
+          rm -rf /tmp/local-src/.github
+          cd /tmp
+          zip -r -q "$GITHUB_WORKSPACE/dist/bili-downloader-local-${{ steps.version.outputs.version }}.zip" local-src
 
       - name: 列出产物
         run: |
