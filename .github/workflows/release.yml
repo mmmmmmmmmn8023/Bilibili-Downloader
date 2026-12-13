@@ -1,0 +1,89 @@
+name: 打包发布（服务器版 + 本地版）
+
+# 打 tag（v*）自动出两个压缩包并发布 GitHub Release：
+#   bili-downloader-server-vX.Y.Z.zip  服务器版（不含 start.bat / ffmpeg.exe）
+#   bili-downloader-local-vX.Y.Z.zip   本地版（含 start.bat + ffmpeg/ffmpeg.exe）
+#
+# 单份代码、两种打包，省去维护两个分支。代码本身跨平台，
+# 服务器版只是「不带 Windows 便捷文件」，本地版多带两个文件。
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:          # 支持手动触发（不依赖 tag）
+
+permissions:
+  contents: write             # 创建 Release + 上传附件
+
+jobs:
+  package:
+    name: 打包并发布
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 解析版本号
+        id: version
+        run: |
+          # 优先取 tag（refs/tags/v1.2.3 → v1.2.3），手动触发无 tag 时用时间戳
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            VER="${GITHUB_REF#refs/tags/}"
+          else
+            VER="manual-$(date +%Y%m%d-%H%M%S)"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "版本号: $VER"
+
+      - name: 打包服务器版（排除本地文件）
+        run: |
+          mkdir -p dist
+          # 用 git archive 导出干净代码（不带 .git），再排除本地版文件
+          git archive --format=tar HEAD | tar -x -C /tmp/server-src
+          cd /tmp/server-src
+          # 服务器版：删掉 Windows 本地便捷文件
+          rm -rf start.bat ffmpeg requirements.txt ARCHITECTURE.md .gitattributes
+          cd /tmp
+          zip -r -q dist/server.zip server-src
+          mv dist/server.zip "$GITHUB_WORKSPACE/dist/bili-downloader-server-${{ steps.version.outputs.version }}.zip"
+
+      - name: 打包本地版（含全部）
+        run: |
+          mkdir -p dist
+          git archive --format=tar HEAD | tar -x -C /tmp/local-src
+          cd /tmp
+          zip -r -q dist/local.zip local-src
+          mv dist/local.zip "$GITHUB_WORKSPACE/dist/bili-downloader-local-${{ steps.version.outputs.version }}.zip"
+
+      - name: 列出产物
+        run: |
+          ls -lh dist/
+          echo "--- 服务器版内容 ---"
+          unzip -l dist/bili-downloader-server-*.zip | grep -E 'start.bat|ffmpeg|requirements.txt' || echo "  ✓ 服务器版不含本地文件"
+          echo "--- 本地版内容 ---"
+          unzip -l dist/bili-downloader-local-*.zip | grep -E 'start.bat|ffmpeg' || echo "  (本地版应含这两个)"
+
+      - name: 创建/更新 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.version }}
+          name: ${{ steps.version.outputs.version }}
+          body: |
+            B站下载器 ${{ steps.version.outputs.version }}
+
+            ## 下载
+
+            | 版本 | 文件 | 适用 |
+            |---|---|---|
+            | **服务器版** | `bili-downloader-server-${{ steps.version.outputs.version }}.zip` | Linux 部署（Nginx 反代）|
+            | **本地版** | `bili-downloader-local-${{ steps.version.outputs.version }}.zip` | Windows 单机（双击 start.bat）|
+
+            部署方式见 [README](https://github.com/mmmmmmmmmn8023/Bilibili-Downloader#readme)。
+          files: |
+            dist/bili-downloader-server-*.zip
+            dist/bili-downloader-local-*.zip
+          draft: false
+          prerelease: false
+          generate_release_notes: true

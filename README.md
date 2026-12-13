@@ -1,11 +1,25 @@
-# B站下载器（服务器版）
+# B站下载器
 
 B站 视频 / 动态下载工具。搜索 UP主即可批量下载投稿视频与图文动态，支持自动化定时监控、
-下载历史与自定义命名、下载完成后自动同步到百度网盘。
+下载历史与自定义命名、下载完成后自动同步到百度网盘、直播录制。
 
-本分支（`develop/feature`）只包含**网站运行所需的最小代码**：没有 Windows 启动脚本、
-没有内置 FFmpeg、没有 Docker/Caddy 配置、没有 CI 与开发工具。部署方式是
-「应用监听 `127.0.0.1:8000` + Nginx 反向代理」。
+代码本身**跨平台**：同一份代码既能在 Linux 服务器部署，也能在 Windows 本地单机运行。
+区别只在打包 —— 见下。
+
+## 两个分发版本
+
+| 版本 | 说明 | 打包内容 |
+|---|---|---|
+| **服务器版** | Linux 部署，监听 `127.0.0.1:8000` + Nginx 反代 | 纯净代码（无 `start.bat` / `ffmpeg.exe`）|
+| **本地版** | Windows 单机，双击 `start.bat` 一键启动 | 代码 + `start.bat` + 内置 `ffmpeg/ffmpeg.exe` |
+
+GitHub Releases 里每个版本号会附带两个压缩包：
+- `bili-downloader-server-*.zip` —— 服务器版
+- `bili-downloader-local-*.zip` —— 本地版
+
+部署方式按版本二选一：
+- **服务器版** → 看下方「部署」章节
+- **本地版** → 解压后双击 `start.bat`，自动装 Python/venv 并启动
 
 ## 文件
 
@@ -14,7 +28,10 @@ B站 视频 / 动态下载工具。搜索 UP主即可批量下载投稿视频与
 
 ```
 server.py              入口：HTTP 服务 / 路由 / API / 下载调度
-requirements.lock.txt  全部依赖锁版本，装依赖只用这个
+requirements.lock.txt  服务器版依赖锁版本（pip install 只用这个）
+requirements.txt       本地版宽松依赖声明（start.bat 用它装环境）
+start.bat              Windows 本地版一键启动脚本（自动装 Python/venv）
+ARCHITECTURE.md        架构说明
 
 blbl/                  业务模块包（import 时用 from blbl import ...）
   __init__.py
@@ -28,6 +45,9 @@ static/                前端（HTTP 路径仍是 /static/...）
   index.html
   app.js
 
+ffmpeg/                本地版自带的 Windows ffmpeg 二进制
+  ffmpeg.exe
+
 tools/                 本地开发脚本，故意不入库
   gen_styleguide.py    从 index.html 抽取样式生成 styleguide.html
   check_styleguide.py  校验 styleguide.html 是否与源码同步
@@ -36,15 +56,15 @@ tools/                 本地开发脚本，故意不入库
 运行时自动生成 `data/`（数据库）、`logs/`（日志）、`downloads/`（下载文件）、
 `live/`（直播录制）与 `.blblbdy_token.json`（网盘授权令牌）。
 
-运行时自动生成 `data/`（数据库）、`logs/`（日志）、`downloads/`（下载文件）。
-
 > **`data/` 含登录态与全部配置，绝不可提交。** 本仓库用**白名单**模式的 `.gitignore`
 > （默认忽略一切，只放行上表列出的文件），因此 `data/` / `logs/` / `downloads/`
 > 天然不会被跟踪。新增入库文件时必须在这里加一行 `!/文件名`，否则 git 看不见它。
 
 ## 部署
 
-### 1. 准备目录与环境
+### 服务器版（Linux）
+
+#### 1. 准备目录与环境
 
 ```bash
 mkdir -p /www/wwwroot/bili-downloader/{data,logs,downloads}
@@ -65,7 +85,7 @@ python3 -m venv /www/server/pyporject_evn/bili-downloader
 - **可写的 `data/`** —— 数据库与 WAL 都在里面，程序启动时会自建目录，
   但父目录需可写，否则 `sqlite3` 直接报 `unable to open database file`。
 
-### 2. 启动
+#### 2. 启动
 
 ```bash
 BIND_HOST=127.0.0.1 \
@@ -82,7 +102,7 @@ BILI_DL_LOG_DIR=/www/wwwroot/bili-downloader/logs \
 > 没有暴露 `app` 可调用对象，因此**不要用 gunicorn / uwsgi 的 `server:app` 去拉起**，
 > 会直接导入失败。面板项目请用 `command` 类型、启动命令指向 `python -u server.py`。
 
-### 3. Nginx 反代
+#### 3. Nginx 反代
 
 ```nginx
 location / {
@@ -102,7 +122,7 @@ location / {
 反代必须下发真实 IP，否则所有访客共用 `127.0.0.1` 一个桶，
 **任何人连错 5 次密码就能把管理员一起锁在门外**。
 
-### 4. 鉴权必须显式开启
+#### 4. 鉴权必须显式开启
 
 `BILI_DL_AUTH=on` **不能省**。程序原本根据监听地址推断要不要登录——「监听 `127.0.0.1`
 说明是内网开发，不设门」。但反代场景下应用看到的每个请求都来自本机，于是这条判断会让
@@ -113,7 +133,7 @@ location / {
 不会回落到默认账号 `admin`。这是刻意的——「坏掉就恢复默认口令」等于把门锁换成一把
 众所周知的钥匙。
 
-### 5. 环境变量速查
+#### 5. 环境变量速查
 
 | 变量 | 作用 |
 | --- | --- |
@@ -126,7 +146,7 @@ location / {
 | `BILI_DL_FFMPEG` | 指定 ffmpeg 可执行文件路径，省去 `PATH` 查找 |
 | `BILI_DL_ALLOW_ANY_DOWNLOAD_DIR` | `1` 时允许下载目录指向项目之外，默认关闭 |
 
-### 6. 升级与备份
+#### 6. 升级与备份
 
 **升级**：覆盖代码文件 → `chown www:www` 保持属主 → 重启进程。
 数据库 schema 由程序启动时按 `PRAGMA user_version` 自动迁移，前向兼容。
@@ -135,6 +155,19 @@ location / {
 
 **回滚**：改代码前把待改文件备份到 `.bak-*` 目录，需要时拷回并重启。
 数据库改动前同样先 `cp` 一份 `.db` 快照。
+
+### 本地版（Windows）
+
+解压 `bili-downloader-local-*.zip` 后，双击 `start.bat`。
+
+脚本会自动完成：
+
+1. 检测/安装 Python 3.13（下载到 `%LOCALAPPDATA%\BiliDownloader\python`，装系统外的独立副本）
+2. 创建 `.venv` 虚拟环境并装依赖（`requirements.txt`）
+3. 启动 `server.py`，浏览器打开 `http://127.0.0.1:8000`
+
+自带的 `ffmpeg/ffmpeg.exe` 免去单独安装 ffmpeg；`data/` / `logs/` / `downloads/`
+在解压目录下自动生成。本地版默认监听 `127.0.0.1`，无需反代与鉴权配置。
 
 ## 配置
 
