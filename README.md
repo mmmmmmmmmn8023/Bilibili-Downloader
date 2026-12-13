@@ -28,8 +28,7 @@ GitHub Releases 里每个版本号会附带两个压缩包：
 
 ```
 server.py              入口：HTTP 服务 / 路由 / API / 下载调度
-requirements.lock.txt  服务器版依赖锁版本（pip install 只用这个）
-requirements.txt       本地版宽松依赖声明（start.bat 用它装环境）
+requirements.txt       依赖声明（服务器版/本地版通用）
 start.bat              Windows 本地版一键启动脚本（自动装 Python/venv）
 
 blbl/                  业务模块包（import 时用 from blbl import ...）
@@ -71,11 +70,11 @@ cd /www/wwwroot/bili-downloader
 
 # 用独立虚拟环境，别装进系统 Python
 python3 -m venv /www/server/pyporject_evn/bili-downloader
-/www/server/pyporject_evn/bili-downloader/bin/pip install -r requirements.lock.txt
+/www/server/pyporject_evn/bili-downloader/bin/pip install -r requirements.txt
 ```
 
-依赖闭包共 10 个包（4 个直接依赖 `curl_cffi` / `qrcode` / `Pillow` / `requests` + 6 个传递依赖），
-已 `pip-audit` 审计无已知漏洞。
+直接依赖 4 个（`curl_cffi` / `qrcode` / `Pillow` / `requests`），
+`requirements.txt` 用宽松版本约束，服务器版与本地版通用。
 
 系统还需要两点：
 

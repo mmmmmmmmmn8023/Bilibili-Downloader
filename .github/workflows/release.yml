@@ -43,8 +43,9 @@ jobs:
           # 用 git archive 导出干净代码（不带 .git），再排除本地版文件
           git archive --format=tar HEAD | tar -x -C /tmp/server-src
           cd /tmp/server-src
-          # 服务器版：删掉 Windows 本地便捷文件
-          rm -rf start.bat ffmpeg requirements.txt .gitattributes
+          # 服务器版：删掉 Windows 本地便捷文件（start.bat / ffmpeg）。
+          # requirements.txt 两个版本通用，保留。
+          rm -rf start.bat ffmpeg .gitattributes
           cd /tmp
           zip -r -q dist/server.zip server-src
           mv dist/server.zip "$GITHUB_WORKSPACE/dist/bili-downloader-server-${{ steps.version.outputs.version }}.zip"
@@ -61,7 +62,7 @@ jobs:
         run: |
           ls -lh dist/
           echo "--- 服务器版内容 ---"
-          unzip -l dist/bili-downloader-server-*.zip | grep -E 'start.bat|ffmpeg|requirements.txt' || echo "  ✓ 服务器版不含本地文件"
+          unzip -l dist/bili-downloader-server-*.zip | grep -E 'start.bat|ffmpeg' || echo "  ✓ 服务器版不含本地文件"
           echo "--- 本地版内容 ---"
           unzip -l dist/bili-downloader-local-*.zip | grep -E 'start.bat|ffmpeg' || echo "  (本地版应含这两个)"
 

@@ -7,7 +7,6 @@
 !/LICENSE
 !/README.md
 !/server.py
-!/requirements.lock.txt
 !/requirements.txt
 !/start.bat
 !/.gitattributes
