@@ -47,26 +47,30 @@ jobs:
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "版本号: $VER"
 
-      - name: 打包服务器版（排除本地文件）
+      - name: 打包服务器版（排除本地文件 + 开发用文件）
         run: |
           mkdir -p dist /tmp/server-src
-          # 用 git archive 导出干净代码（不带 .git），再排除本地版文件
+          # 用 git archive 导出干净代码（不带 .git）
           git archive --format=tar HEAD | tar -x -C /tmp/server-src
           cd /tmp/server-src
-          # 服务器版：删掉 Windows 本地便捷文件（start.bat / ffmpeg）。
-          # requirements.txt 两个版本通用，保留。
-          rm -rf start.bat ffmpeg .gitattributes .github
-          cd /tmp
-          zip -r -q "$GITHUB_WORKSPACE/dist/bili-downloader-server-${{ steps.version.outputs.version }}.zip" server-src
+          # 删掉「本地版专属」和「开发用」文件：
+          #   本地版专属：start.bat / ffmpeg
+          #   开发用（不进发行包）：.gitattributes / .gitignore / .github
+          #   LICENSE 保留（Apache 2.0 分发要求附带）
+          rm -rf start.bat ffmpeg .gitattributes .gitignore .github
+          # 进入目录内部打包，避免 zip 顶层多一层 server-src 文件夹
+          cd /tmp/server-src
+          zip -r -q "$GITHUB_WORKSPACE/dist/bili-downloader-server-${{ steps.version.outputs.version }}.zip" .
 
-      - name: 打包本地版（含全部）
+      - name: 打包本地版（含全部 + 删开发用文件）
         run: |
           mkdir -p dist /tmp/local-src
           git archive --format=tar HEAD | tar -x -C /tmp/local-src
-          # 本地版：也不需要 .github（workflow 文件对最终用户无用）
-          rm -rf /tmp/local-src/.github
-          cd /tmp
-          zip -r -q "$GITHUB_WORKSPACE/dist/bili-downloader-local-${{ steps.version.outputs.version }}.zip" local-src
+          # 本地版保留 start.bat / ffmpeg.exe，只删开发用文件
+          # （.gitattributes/.gitignore/.github 对最终用户无用；LICENSE 保留）
+          rm -rf /tmp/local-src/.gitattributes /tmp/local-src/.gitignore /tmp/local-src/.github
+          cd /tmp/local-src
+          zip -r -q "$GITHUB_WORKSPACE/dist/bili-downloader-local-${{ steps.version.outputs.version }}.zip" .
 
       - name: 列出产物
         run: |
