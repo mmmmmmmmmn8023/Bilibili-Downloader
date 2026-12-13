@@ -38,13 +38,3 @@
 !/.github/workflows/
 /.github/workflows/*
 !/.github/workflows/release.yml
-
-# ---- 本地开发辅助（不入库）----
-# tools/    本地生成样式总览页的脚本，不随代码分发
-# data/     运行期 SQLite 数据库
-# logs/     运行期日志
-# downloads/ 运行期下载目录
-# .backup_analysis/ 本地备份
-# __pycache__/ Python 字节码缓存
-# .venv/ 本地虚拟环境
-# .idea/ .vscode/ 编辑器配置
