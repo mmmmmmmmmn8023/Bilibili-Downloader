@@ -3328,7 +3328,7 @@
 
         <div class="sync-block sync-auth" id="syncAuthSection">
           <div class="sync-block-head">
-            <span class="auto-section-title">百度网盘授权</span>
+            <span class="auto-section-title">百度网盘授权<span class="help-btn" onclick="toggleHelp('syncAuthHelp')" title="查看授权具体操作">?</span></span>
             <span class="sync-auth-done" id="syncAuthDone">
               <span><svg class="i"><use href="#ic-check"/></svg>已连接</span>
               <button class="btn-text" onclick="syncAuthChange()">更换账号</button>
@@ -3340,6 +3340,34 @@
             <button class="btn-primary" onclick="syncAuthSubmit()">提交</button>
           </div>
           <div class="auto-adv-foot">点「打开授权页」登录百度账号，复制授权码粘贴后提交。仅换机器或重装后才需重新授权。</div>
+          <div id="syncAuthHelp" class="help-detail" style="display:none">
+            <strong>前置条件：必须先配置百度应用凭据</strong><br>
+            本项目用的是<strong>你自己的</strong>百度应用（不使用任何第三方内置密钥），
+            所以未配凭据时点「打开授权页」会提示「未配置百度网盘应用凭据」。
+            任选一种方式配置：<br><br>
+            <strong>① 环境变量</strong>（推荐，重装不丢）<br>
+            在项目环境里设置 <code>BILI_DL_BAIDU_KEY</code> 与 <code>BILI_DL_BAIDU_SECRET</code>，
+            然后重启项目。<br><br>
+            <strong>② 配置文件</strong><br>
+            在程序目录建 <code>.baidu_app.json</code>，内容为
+            <code>{"api_key": "...", "secret_key": "..."}</code>，
+            权限 <code>600</code>、属主与运行用户一致。<br><br>
+            <strong>凭据从哪来：</strong>打开百度网盘开放平台控制台
+            <code>pan.baidu.com/union/console</code> → 创建「应用接入」类型应用 →
+            记录 AppKey（即 api_key）与 SecretKey。<br><br>
+            <strong>授权三步</strong><br>
+            <code>1</code> 点「打开授权页」，用要同步的百度账号登录并同意授权<br>
+            <code>2</code> 页面会显示一串授权码，复制它<br>
+            <code>3</code> 回到这里粘贴进输入框，点「提交」<br><br>
+            <strong>提交成功后</strong>，网盘账号凭据会落在程序目录的
+            <code>.blblbdy_token.json</code>，之后自动免授权；换机器或重装才需重新授权，
+            可用对话框里的「备份/导入」连凭据一起迁移。<br><br>
+            <strong>常见问题</strong><br>
+            • 提示「未配置百度网盘应用凭据」→ 照上面的 ① 或 ② 配置后重试<br>
+            • 提示「授权码看起来不完整」→ 授权码没复制全，重新复制一次<br>
+            • 授权成功但仍不上传 → 检查「同步规则」里的总开关与
+            <code>上传时间窗</code>，不在时间窗内会主动暂停
+          </div>
         </div>
 
         <div class="sync-block">

@@ -3001,7 +3001,7 @@ async function syncDownloadPrefs(cfg) {
 }
 
 function hideAllHelp() {
-  ["folderHelp", "fileHelp"].forEach(id => {
+  ["folderHelp", "fileHelp", "syncAuthHelp"].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.style.display = "none";
   });
