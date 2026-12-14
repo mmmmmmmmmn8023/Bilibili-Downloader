@@ -81,6 +81,43 @@ def _valid_video_file(path, min_bytes=8192):
     except OSError:
         return False
 
+def _free_bytes(path):
+    """返回 path 所在文件系统的可用字节数；取不到时返回 None（不阻断下载）。"""
+    try:
+        probe = path
+        # 目标可能还没创建：往上找到第一个存在的祖先目录再问
+        while probe and not os.path.exists(probe):
+            parent = os.path.dirname(probe)
+            if parent == probe:
+                break
+            probe = parent
+        return shutil.disk_usage(probe or ".").free
+    except OSError:
+        return None
+
+
+def _ensure_disk_space(path, need_bytes, task_id=None):
+    """下载前预检磁盘空间：不够就立刻失败，避免下到一半才报错留一地残片。
+
+    need_bytes 为 None / 0 或查询失败时直接放行 —— 宁可少拦一次，也不要因为
+    文件系统不支持 statvfs 就把正常下载误判为失败。
+    """
+    if not need_bytes or need_bytes <= 0:
+        return
+    free = _free_bytes(path)
+    if free is None:
+        return
+    # 留 64MB 余量给分段写入、封面、ffmpeg 合并产生的中转文件
+    if free < need_bytes + 64 * 1024 * 1024:
+        msg = (
+            "磁盘空间不足：需要约 %.1f MB，当前仅剩 %.1f MB，已中止下载"
+            % (need_bytes / 1048576.0, free / 1048576.0)
+        )
+        if task_id:
+            update_task(task_id, "failed", 0, msg)
+        raise Exception(msg)
+
+
 # 浏览器伪装头（B站会检查这些，缺了就拒绝请求）
 DEFAULT_HEADERS = {
     "User-Agent": (
@@ -2641,6 +2678,10 @@ class BilibiliAPI:
         # 确保输出目录存在（保险，避免并发/子文件夹场景下的 [Errno 2]）
         os.makedirs(os.path.dirname(filepath) or ".", exist_ok=True)
 
+        # 空间预检：分包（多线程）时磁盘要能同时容纳全部分段 + 合并产物
+        need = total * 2 if (total and num_threads > 1) else total
+        _ensure_disk_space(os.path.dirname(filepath) or ".", need, task_id)
+
         # 小于 5MB 或单线程或限速 → 直接下载（限速时强制单线程）
         if total < 5 * 1024 * 1024 or num_threads <= 1 or (self.speed_limit > 0):
             if self.speed_limit > 0 and num_threads > 1:
@@ -2794,14 +2835,24 @@ class BilibiliAPI:
             raise DownloadCancelled()
 
         # 合并分段
+        #
+        # 必须分块流式拷贝，**不能** pf.read() 一次性读完：分段大小约为
+        # total/n（2 线程下即文件一半），而 B 站高码率视频单个就有数百 MB，
+        # 一次读入会让进程内存瞬间涨到「一个分段的大小」。在内存吃紧的机器上
+        # （例如 1.7G 小云主机）这一步足以直接触发内核 OOM，表现为下载到
+        # 99% 时进程被杀、文件半途而废。改成固定 1MB 分块后，内存占用与文件
+        # 大小无关，恒为常数。
         merged_bytes = 0
         with open(filepath, "wb") as out:
             for i in range(n):
                 part_path = filepath + f".part{i}"
                 with open(part_path, "rb") as pf:
-                    data = pf.read()
-                    out.write(data)
-                    merged_bytes += len(data)
+                    while True:
+                        data = pf.read(1024 * 1024)
+                        if not data:
+                            break
+                        out.write(data)
+                        merged_bytes += len(data)
                 try:
                     os.remove(part_path)
                 except OSError:

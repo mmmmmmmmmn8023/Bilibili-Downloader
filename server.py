@@ -1659,9 +1659,19 @@ def _run_download(task_id, kind, params):
         # 分P上限与画质一样以服务端配置为准：手动下载的 params 不带 max_pages，
         # 若只看 params 会让用户在设置里填的上限对手动下载完全无效。
         max_pages = max(0, int(cfg.get("max_pages", 0) or 0))
-        # 缓存中转：默认开启（固定行为，不暴露配置）；cache_root 用系统临时目录
+        # 缓存中转：默认开启（固定行为，不暴露配置）。
+        #
+        # 中转目录**绝不能**用 tempfile.gettempdir()：很多发行版与云主机把 /tmp
+        # 挂成 tmpfs（本机 size=868M，纯内存），而 B 站高码率视频动辄数百 MB，
+        # 下载中的 .m4s 分段会被全额写进内存 —— 先是 tmpfs 写满报
+        # "Disk quota exceeded"，再叠加内核 OOM 直接杀掉进程（本机 kern.log
+        # 已记录十余次 oom-kill，其中就有本服务）。表现为「只落了封面，
+        # 视频永远下不下来，且每轮定时检查重复重试」。
+        #
+        # 改为：优先放数据目录旁的 .cache（与 data/ 同盘，通常是真磁盘），
+        # 数据目录可用环境变量 BILI_DL_DATA_DIR 指向别的分区，这里跟着走。
         use_cache = True
-        cache_root = None
+        cache_root = os.path.join(os.path.dirname(db.DB_PATH), ".cache")
         api = BilibiliAPI(cookie, proxy=cfg.get("proxy", ""), speed_limit=cfg.get("speed_limit", 0)) if cookie else BilibiliAPI(proxy=cfg.get("proxy", ""), speed_limit=cfg.get("speed_limit", 0))
         out_files = []  # 本次真正落盘的文件，下载完成后交给网盘同步做精确 fresh 标记
         # 统一归档结构：下载根/网页账号/B站昵称/来源...（稍后再看、收藏夹、直接搜UP主、动态一致）
