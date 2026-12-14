@@ -909,6 +909,24 @@ class CloudSync:
         except Exception:
             return "", ""
 
+    def _client_block_reason(self):
+        """_client() 返回 None 的**具体**原因；可用时返回空串。
+
+        以前「模块缺失」与「凭据缺失」共用一句「blblbdy 模块不可用」，
+        实际排查时极具误导性：模块明明 import 成功，用户却被告知模块不可用，
+        真正缺的是 .baidu_app.json 里的 AppKey/SecretKey。现在把两者分开，
+        报错即原因。
+        """
+        if _blblbdy is None:
+            return ("同步引擎模块 blbl/blblbdy.py 未能加载，"
+                    "请确认文件存在且可被 Python 导入")
+        key, sec = self._app_credentials()
+        if not key or not sec:
+            return ("未配置百度网盘应用凭据：请在程序目录下创建 .baidu_app.json "
+                    "（JSON 内含 api_key 与 secret_key 两个字段，文件权限 600），"
+                    "或设置环境变量 BILI_DL_BAIDU_KEY 与 BILI_DL_BAIDU_SECRET")
+        return ""
+
     def _client(self, cfg=None):
         """构造（并缓存）blblbdy 客户端。凭据未配置时返回 None。"""
         if _blblbdy is None:
@@ -950,7 +968,7 @@ class CloudSync:
         """
         cli = self._client(cfg)
         if cli is None:
-            self._log("error", "blblbdy 模块不可用，无法创建远端目录")
+            self._log("error", "无法创建远端目录：" + (self._client_block_reason() or "同步客户端不可用"))
             return False
         try:
             cli.mkdir(cli.app_root.rstrip("/") + "/" + (remote_dir or "").strip("/"))
@@ -967,7 +985,7 @@ class CloudSync:
         """
         cli = self._client(cfg)
         if cli is None:
-            return False, "blblbdy 模块不可用，无法上传"
+            return False, (self._client_block_reason() or "同步客户端不可用，无法上传")
 
         def _progress(done, total, name):
             self._progress = {"done": done, "total": total, "name": name, "err": ""}
@@ -984,7 +1002,8 @@ class CloudSync:
         """授权页地址（用本项目自己的应用凭据生成）。"""
         cli = self._client()
         if cli is None:
-            raise RuntimeError("blblbdy 模块不可用，无法生成授权链接")
+            # 抛带具体原因的错误：HTTP 层会把它转成 500，但日志里能直接看到根因
+            raise RuntimeError(self._client_block_reason() or "同步客户端不可用，无法生成授权链接")
         return cli.authorize_url()
 
     def authorize(self, code):
@@ -999,7 +1018,7 @@ class CloudSync:
         cfg = self._load()
         cli = self._client(cfg)
         if cli is None:
-            return {"ok": False, "error": "blblbdy 模块不可用，无法授权"}
+            return {"ok": False, "error": self._client_block_reason() or "同步客户端不可用，无法授权"}
         try:
             cli.authorize_code(code)
         except Exception as e:

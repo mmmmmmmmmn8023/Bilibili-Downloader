@@ -3622,9 +3622,30 @@ class Handler(BaseHTTPRequestHandler):
         if SYNC is None:
             self._json({"ok": False, "error": "云同步未初始化"}, 503)
             return
-        self._json({"ok": True, "url": SYNC.auth_url(),
+        # 以前这里不捕获异常，缺凭据时直接 500「服务器内部错误」，
+        # 前端只能弹一句没信息量的提示，用户根本不知道该去配 AppKey。
+        # 现在把可预期的失败原因原样回给前端（200 + ok:false），
+        # 真正的意外异常仍走 500 并记录日志。
+        try:
+            url = SYNC.auth_url()
+        except RuntimeError as e:
+            self._log_sync_auth_reason(e)
+            self._json({"ok": False, "error": str(e) or "无法生成授权链接"})
+            return
+        except Exception as e:
+            _log_internal_error("GET", "/api/sync/auth_url", e)
+            self._json({"ok": False, "error": "生成授权链接失败，详情见服务端日志"})
+            return
+        self._json({"ok": True, "url": url,
                     "token_file": SYNC.token_file(),
                     "authorized": SYNC.authorized()})
+
+    def _log_sync_auth_reason(self, exc):
+        """把授权失败的可读原因同时写进服务日志，便于事后回溯。"""
+        try:
+            _logger.warning("[云同步] 无法生成授权链接：%s", exc)
+        except Exception:
+            pass
 
     def _api_sync_auth_code(self, data):
         if SYNC is None:
