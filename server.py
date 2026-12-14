@@ -3032,12 +3032,13 @@ class Handler(BaseHTTPRequestHandler):
         out["sync_config"] = sync_cfg
 
         # 3) 百度网盘凭据（应用凭据 + token）——可选，便于整机迁移
+        # 路径一律通过 SYNC.credential_path() 解析，避免这里和 cloudsync 各写一份
+        # 路径常量（早期凭据在程序目录，现在统一放 data/，硬编码会漏掉老部署）。
         try:
-            base = os.path.dirname(os.path.abspath(__file__))
             for fn, key in ((".baidu_app.json", "baidu_app"),
                             (".blblbdy_token.json", "baidu_token")):
-                p = os.path.join(base, fn)
-                if os.path.isfile(p):
+                p = SYNC.credential_path(fn) if SYNC is not None else None
+                if p and os.path.isfile(p):
                     with open(p, "r", encoding="utf-8") as f:
                         out[key] = json.load(f)
         except Exception as e:
@@ -3126,14 +3127,19 @@ class Handler(BaseHTTPRequestHandler):
 
         # 3) 百度网盘凭据
         if want_cred and (payload.get("baidu_app") or payload.get("baidu_token")):
-            base = os.path.dirname(os.path.abspath(__file__))
             for key, fn in (("baidu_app", ".baidu_app.json"),
                             ("baidu_token", ".blblbdy_token.json")):
                 blob = payload.get(key)
                 if not isinstance(blob, dict):
                     continue
                 try:
-                    p = os.path.join(base, fn)
+                    # 导入一律写到 data/（新位置），不覆盖程序目录里的老文件
+                    if SYNC is not None:
+                        d = SYNC.credential_dir()
+                        p = os.path.join(d, fn)
+                    else:
+                        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), fn)
+                    os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
                     with open(p, "w", encoding="utf-8") as f:
                         json.dump(blob, f, ensure_ascii=False, indent=1)
                     os.chmod(p, 0o600)

@@ -297,9 +297,44 @@ class CloudSync:
                                  + (cfg.get("remote_dir") or REMOTE_DEFAULT))
         return out
 
+    def credential_dir(self):
+        """凭据文件（应用凭据 + 授权 token）的存放目录。
+
+        默认放 <数据目录>/，即与 bili_history.db 同一个 data/ 里：
+          - data/ 本就是运行时产物的归处，权限 750，且已被 .gitignore 排除；
+          - 部署时 data/ 通常单独备份，凭据跟着一起走，不会漏；
+          - 程序目录保持干净，只放代码。
+        数据目录可用 BILI_DL_DATA_DIR 指向别的分区，这里跟着走。
+        """
+        try:
+            d = getattr(db, "_DATA_DIR", "") or ""
+            if d:
+                return d
+        except Exception:
+            pass
+        return os.path.join(self.base_dir, "data")
+
+    def credential_path(self, name):
+        """按名字定位凭据文件，兼顾老部署。
+
+        查找顺序：
+          1. <数据目录>/<name>（新位置）
+          2. <程序目录>/<name>（历史位置，早期版本放在这里）
+        两处都不存在时返回新位置，供调用方创建。
+        这样老部署升级后无需搬文件仍能读到，新部署则统一落在 data/。
+        """
+        name = os.path.basename(name)
+        new_path = os.path.join(self.credential_dir(), name)
+        if os.path.isfile(new_path):
+            return new_path
+        legacy = os.path.join(self.base_dir, name)
+        if os.path.isfile(legacy):
+            return legacy
+        return new_path
+
     def token_file(self, cfg=None):
         """授权 token 的落盘位置（blblbdy 管理，权限 600）。"""
-        return os.path.join(self.base_dir, ".blblbdy_token.json")
+        return self.credential_path(".blblbdy_token.json")
 
     # ---------------------------- 状态 ----------------------------
     def _log(self, level, text):
@@ -895,14 +930,14 @@ class CloudSync:
     def _app_credentials(self):
         """读取百度应用凭据（自己的应用，不再用 bypy 内嵌的第三方 key）。
 
-        优先级：环境变量 > <程序目录>/.baidu_app.json。
+        优先级：环境变量 > .baidu_app.json（先查 <数据目录>/，再查 <程序目录>/）。
         """
         key = os.environ.get("BILI_DL_BAIDU_KEY") or ""
         sec = os.environ.get("BILI_DL_BAIDU_SECRET") or ""
         if key and sec:
             return key, sec
-        p = os.path.join(self.base_dir, ".baidu_app.json")
         try:
+            p = self.credential_path(".baidu_app.json")
             with open(p, "r", encoding="utf-8") as f:
                 d = json.load(f)
             return str(d.get("api_key") or ""), str(d.get("secret_key") or "")
@@ -940,7 +975,7 @@ class CloudSync:
         key, sec = self._app_credentials()
         cli = None
         if key and sec:
-            token_file = os.path.join(self.base_dir, ".blblbdy_token.json")
+            token_file = self.credential_path(".blblbdy_token.json")
             try:
                 cli = _blblbdy.Blblbdy(
                     key, sec, token_file=token_file,

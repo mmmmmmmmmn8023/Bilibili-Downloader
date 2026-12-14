@@ -3348,10 +3348,12 @@
             <strong>① 环境变量</strong>（推荐，重装不丢）<br>
             在项目环境里设置 <code>BILI_DL_BAIDU_KEY</code> 与 <code>BILI_DL_BAIDU_SECRET</code>，
             然后重启项目。<br><br>
-            <strong>② 配置文件</strong><br>
-            在程序目录建 <code>.baidu_app.json</code>，内容为
+            <strong>② 配置文件</strong>（推荐，改完重启项目即生效）<br>
+            在 <code>data/</code> 目录下建 <code>.baidu_app.json</code>，内容为
             <code>{"api_key": "...", "secret_key": "..."}</code>，
-            权限 <code>600</code>、属主与运行用户一致。<br><br>
+            权限 <code>600</code>、属主与运行用户一致。该文件与数据库同目录，
+            备份 <code>data/</code> 时会一起带走。早期版本放在程序根目录，
+            程序仍会兼容读取，但新部署请统一放 <code>data/</code>。<br><br>
             <strong>凭据从哪来：</strong>打开百度网盘开放平台控制台
             <code>pan.baidu.com/union/console</code> → 创建「应用接入」类型应用 →
             记录 AppKey（即 api_key）与 SecretKey。<br><br>
@@ -3359,8 +3361,8 @@
             <code>1</code> 点「打开授权页」，用要同步的百度账号登录并同意授权<br>
             <code>2</code> 页面会显示一串授权码，复制它<br>
             <code>3</code> 回到这里粘贴进输入框，点「提交」<br><br>
-            <strong>提交成功后</strong>，网盘账号凭据会落在程序目录的
-            <code>.blblbdy_token.json</code>，之后自动免授权；换机器或重装才需重新授权，
+            <strong>提交成功后</strong>，网盘账号凭据会落在 <code>data/.blblbdy_token.json</code>，
+            之后自动免授权；换机器或重装才需重新授权，
             可用对话框里的「备份/导入」连凭据一起迁移。<br><br>
             <strong>常见问题</strong><br>
             • 提示「未配置百度网盘应用凭据」→ 照上面的 ① 或 ② 配置后重试<br>
