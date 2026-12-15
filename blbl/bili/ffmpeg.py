@@ -32,6 +32,15 @@ _FFMPEG_DIR = os.path.join(_ROOT, "ffmpeg")
 _FFMPEG_PATH = os.path.join(_FFMPEG_DIR, "ffmpeg.exe")
 
 
+def _is_runnable(path):
+    """文件存在且当前平台可以执行它（Windows 看扩展名，POSIX 看可执行位）。"""
+    if not path or not os.path.isfile(path):
+        return False
+    if os.name == "nt":
+        return path.lower().endswith((".exe", ".bat", ".cmd"))
+    return os.access(path, os.X_OK)
+
+
 def find_ffmpeg():
     """返回 FFmpeg 可执行文件路径，找不到返回 None。
 
@@ -40,6 +49,10 @@ def find_ffmpeg():
       2. 项目内 ffmpeg/ffmpeg.exe（Windows 单机版自带）
       3. 项目内 ffmpeg/ffmpeg    （Linux 静态包，手工放置）
       4. 系统 PATH 中的 ffmpeg   （apt/yum 安装）
+
+    注意：仓库里提交了 Windows 版 ffmpeg/ffmpeg.exe，Linux 上检出后它存在但
+    没有执行位。旧逻辑只看 isfile 就返回它，导致 Linux 合并必失败
+    （Permission denied）。所以这里晚于平台校验：非本平台可执行的候选跳过。
     """
     for p in (
         (os.environ.get("BILI_DL_FFMPEG") or "").strip(),
@@ -47,7 +60,7 @@ def find_ffmpeg():
         os.path.join(_FFMPEG_DIR, "ffmpeg"),
         os.path.join(_FFMPEG_DIR, "ffmpeg-static"),
     ):
-        if p and os.path.isfile(p):
+        if _is_runnable(p):
             return p
     # 跨平台回退：Linux/macOS 等环境使用系统 ffmpeg
     sys_ff = shutil.which("ffmpeg")
