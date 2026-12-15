@@ -189,6 +189,40 @@ token 落在程序目录 `.blblbdy_token.json`，之后自动免授权。
 - 公网部署必须 `BILI_DL_AUTH=on`
 - 下载目录有边界校验；通知 Webhook 拒绝内网地址
 
+## 项目结构
+
+```
+server.py              入口：HTTP 服务、配置、下载调度、鉴权
+blbl/
+├── bilibili.py        B站 API 兼容门面（BilibiliAPI 组装 + 旧名字 re-export）
+├── db.py              SQLite 存储层（历史 / 配置 / 任务 / 同步状态）
+├── cloudsync.py       下载目录 → 百度网盘同步调度
+├── blblbdy.py         百度网盘客户端
+├── liverecord.py      直播录制
+├── bili/              B站 API 与下载逻辑
+│   ├── api.py         BilibiliAPI 多继承组装
+│   ├── client.py      会话 / cookies / WBI 签名 / _api_get
+│   ├── user.py        用户与投稿列表
+│   ├── dynamic.py     动态拉取与解析
+│   ├── video.py       视频信息 / 分P
+│   ├── login.py       登录态 / 扫码登录
+│   ├── favorite.py    稍后再看 / 收藏夹
+│   ├── stream.py      播放地址
+│   ├── downloader.py  下载 / FFmpeg 合并 / 动态下载
+│   ├── tasks.py       任务状态与取消机制
+│   ├── dynbuf.py      动态分页缓冲
+│   ├── naming.py errors.py labels.py ffmpeg.py constants.py files.py runtime.py
+├── web/               HTTP 接口层
+│   ├── base.py        BaseHandler（JSON / 鉴权 / 静态资源）
+│   ├── routes.py      路由表
+│   └── auth/auto/bili_api/config/download/history/live/misc/qr/sync.py  业务 mixin
+├── core/              跨模块共享状态与工具（state.py / bindutil.py / util.py）
+└── auto/              自动化下载后台线程（autodl.py）
+static/                前端静态资源（index.html / app.js）
+data/                  运行数据（配置、历史、数据库；不入库）
+downloads/ logs/       下载与日志目录（不入库）
+```
+
 ## 许可证
 
 [Apache License 2.0](LICENSE)
