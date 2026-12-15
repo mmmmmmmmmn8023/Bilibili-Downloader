@@ -26,12 +26,12 @@ liverecord.py - B站 直播录制
 """
 
 import os
-import re
 import time
 import threading
 import subprocess
 
 from . import bilibili
+from .core.util import _as_bool
 
 
 # 默认配置（存在 app_config 的 live_* 键里）
@@ -56,16 +56,6 @@ LIVE_QN_TABLE = (
 LIVE_QN_LABEL = dict(LIVE_QN_TABLE)
 
 _MAX_RETENTION_DAYS = 365
-
-
-def _as_bool(v):
-    if isinstance(v, str):
-        s = v.strip().lower()
-        if s in ("false", "0", "no", "off", "", "none", "null"):
-            return False
-        if s in ("true", "1", "yes", "on"):
-            return True
-    return bool(v)
 
 
 def normalize_config(cfg):

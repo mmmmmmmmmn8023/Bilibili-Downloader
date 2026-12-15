@@ -15,6 +15,8 @@
 
 from __future__ import annotations
 
+from ..core.bindutil import bind_namespace
+
 import threading
 
 _NAMES = ('BilibiliAPI', 'DEFAULT_DOWNLOAD_TYPES', 'DEFAULT_USER', 'STATE', '_auto_content_label', '_current_access_token', '_logger', '_mask_secret', '_mask_webhook', '_server_base_url', 'db', 'dyn_folder_type_from_dynamic', 'json', 'load_config', 'time', 'urllib')
@@ -22,10 +24,7 @@ _NAMES = ('BilibiliAPI', 'DEFAULT_DOWNLOAD_TYPES', 'DEFAULT_USER', 'STATE', '_au
 
 def bind(ns):
     """把 server.py 的命名空间挂进本模块（只挂方法体真正用到的名字）。"""
-    g = globals()
-    for name in _NAMES:
-        if name in ns:
-            g[name] = ns[name]
+    bind_namespace(globals(), _NAMES, ns)
 
 
 # ---- 自动化下载实时日志缓冲（前端轮询拉取）----

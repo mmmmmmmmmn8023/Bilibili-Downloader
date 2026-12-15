@@ -14,19 +14,18 @@
 
 from __future__ import annotations
 
+from ..core.bindutil import bind_namespace
+
 # 方法体直接引用 server.py 模块级的名字（STATE、_logger）。本模块若 import server
 # 会循环导入（server 需要 import 本模块拼 Handler）；因此由 server.py 在顶层对象
 # 全部定义完后调用 bind(globals())，把这些名字挂进本模块全局，方法体一字不改。
 # 绑定发生在模块导入完成后、实例化 Handler 之前，运行期没有问题。
-_NAMES = ("STATE", "_logger")
+_NAMES = ("STATE", "_log_internal_error", "_logger")
 
 
 def bind(ns):
-    """把 server.py 的命名空间注入本模块全局（只需方法体真正引用的名字）。"""
-    g = globals()
-    for name in _NAMES:
-        if name in ns:
-            g[name] = ns[name]
+    """把 server.py 的命名空间挂进本模块（只挂方法体真正用到的名字）。"""
+    bind_namespace(globals(), _NAMES, ns)
 
 
 class SyncMixin:

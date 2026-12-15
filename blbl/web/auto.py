@@ -8,15 +8,14 @@
 
 from __future__ import annotations
 
+from ..core.bindutil import bind_namespace
+
 _NAMES = ('BilibiliAPI', 'DEFAULT_DOWNLOAD_TYPES', 'DEFAULT_USER', 'STATE', '_auto_content_label', '_auto_log', '_auto_log_lock', '_do_auto_check', '_dyn_buffer_snapshot', '_ensure_dyn_buffer', '_log_internal_error', '_sanitize_auto_uids', 'db', 'json', 'load_config', 'threading', 'time')
 
 
 def bind(ns):
     """把 server.py 的命名空间挂进本模块（只挂方法体真正用到的名字）。"""
-    g = globals()
-    for name in _NAMES:
-        if name in ns:
-            g[name] = ns[name]
+    bind_namespace(globals(), _NAMES, ns)
 
 
 class AutoMixin:

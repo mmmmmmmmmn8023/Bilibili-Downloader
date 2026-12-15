@@ -38,6 +38,7 @@ import time
 import uuid
 
 from . import db  # 同步配置读写全部走 db 存储层（原 sync.json 已移除，仅启动时一次性导入）
+from .core.util import _as_bool
 
 # blblbdy 是本项目自带的百度网盘客户端（见 blblbdy.py），已彻底取代 bypy：
 # 项目不再依赖 bypy 这个第三方包，也不再以子进程方式调用它。
@@ -79,17 +80,6 @@ _FRESH_TTL = 600                     # 下载完成后"刚落盘"标记的存活
 _MAX_RETENTION_DAYS = 365           # 保留天数上限
 _MAX_SPEED_LIMIT = 102400            # 上传限速上限（KB/s，即 100MB/s）
 _MAX_CLEANUP_PER_SCAN = 200         # 单轮最多清理多少个本地文件，避免一轮删太久
-
-
-def _as_bool(v):
-    """正确转换前端/手改配置里的字符串布尔值（bool("false") 是 True 的陷阱）。"""
-    if isinstance(v, str):
-        s = v.strip().lower()
-        if s in ("false", "0", "no", "off", "", "none", "null"):
-            return False
-        if s in ("true", "1", "yes", "on"):
-            return True
-    return bool(v)
 
 
 def _normalize_window(raw):

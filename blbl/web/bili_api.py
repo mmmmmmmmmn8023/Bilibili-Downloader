@@ -12,15 +12,14 @@
 
 from __future__ import annotations
 
+from ..core.bindutil import bind_namespace
+
 _NAMES = ('BilibiliAPI', 'DEFAULT_USER', '_UP_CARD_CACHE', '_UP_CARD_LOCK', '_UP_CARD_MAX', '_UP_CARD_TTL', '_classify_error', '_drop_expired_dyn_state', '_dyn_buffer_snapshot', '_dyn_type_counts', '_dyn_type_label', '_ensure_dyn_buffer', '_fallback_videos_from_dynamics', '_is_joint_submission', '_log_internal_error', '_logger', '_mask_secret', '_reset_dyn_state', 'db', 'load_config', 'time')
 
 
 def bind(ns):
     """把 server.py 的命名空间挂进本模块（只挂方法体真正用到的名字）。"""
-    g = globals()
-    for name in _NAMES:
-        if name in ns:
-            g[name] = ns[name]
+    bind_namespace(globals(), _NAMES, ns)
 
 
 class BiliQueryMixin:

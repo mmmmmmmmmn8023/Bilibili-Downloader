@@ -11,7 +11,6 @@ server.py - HTTP 服务器（程序入口）
 
 import os
 import re
-import gzip
 import json
 import hmac
 import hashlib
@@ -22,7 +21,7 @@ import threading
 import logging
 from logging.handlers import TimedRotatingFileHandler
 from concurrent.futures import ThreadPoolExecutor
-from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 import urllib.request
 
@@ -74,6 +73,8 @@ try:
     from io import BytesIO
     _QR_AVAILABLE = True
 except Exception:
+    qrcode = None
+    BytesIO = None
     _QR_AVAILABLE = False
 
 # ========================================================

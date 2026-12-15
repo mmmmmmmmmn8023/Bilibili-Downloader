@@ -8,15 +8,14 @@
 
 from __future__ import annotations
 
+from ..core.bindutil import bind_namespace
+
 _NAMES = ('STATE', '_CONFIG_CACHE', '_CONFIG_CACHE_LOCK', '_CONFIG_VER', '_CONFIG_WRITABLE_KEYS', '_bump_config_version', '_mask_secret', 'bilibili', 'db', 'json', 'load_config', 'os', 'start_auto_scheduler', 'stop_auto_scheduler', 'time', 'validate_download_dir')
 
 
 def bind(ns):
     """把 server.py 的命名空间挂进本模块（只挂方法体真正用到的名字）。"""
-    g = globals()
-    for name in _NAMES:
-        if name in ns:
-            g[name] = ns[name]
+    bind_namespace(globals(), _NAMES, ns)
 
 
 class ConfigMixin:

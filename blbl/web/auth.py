@@ -8,15 +8,14 @@
 
 from __future__ import annotations
 
+from ..core.bindutil import bind_namespace
+
 _NAMES = ('STATE', '_COOKIE_TOKEN', '_LOGIN_BACKOFF', '_LOGIN_FAILS', '_LOGIN_FAILS_MAX', '_LOGIN_FAIL_LOCK', '_LOGIN_MAX_FAILS', '_bump_config_version', '_credentials_problem', '_current_access_token', '_derive_login_token', '_hash_password', '_is_password_hash', '_log_internal_error', '_logger', '_login_credentials', '_migrate_password_to_hash', '_verify_password', 'db', 'hmac', 'load_config', 'parse_qs', 'time', 'urlparse')
 
 
 def bind(ns):
     """把 server.py 的命名空间挂进本模块（只挂方法体真正用到的名字）。"""
-    g = globals()
-    for name in _NAMES:
-        if name in ns:
-            g[name] = ns[name]
+    bind_namespace(globals(), _NAMES, ns)
 
 
 class AuthMixin:
