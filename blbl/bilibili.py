@@ -23,6 +23,16 @@ import shutil
 
 from curl_cffi import requests, CurlOpt
 
+
+# ---- B.1 搬出的纯函数模块：这里 re-import 保持外部引用路径不变 ----
+from .bili.naming import _RESERVED_NAMES, sanitize_filename, render_template
+from .bili.errors import _is_conn_error, _classify_error, _redact_error_text
+from .bili.labels import (
+    QN_TABLE, QN_LABEL, DASH_QNS, _resolve_quality_label, _qn_label_from_play,
+    _looks_like_real_name, dyn_folder_type, dyn_folder_type_from_dynamic,
+)
+from .bili.ffmpeg import _FFMPEG_DIR, _FFMPEG_PATH, find_ffmpeg
+
 # ========================================================
 # 全局状态
 # ========================================================
@@ -143,43 +153,6 @@ MIXIN_KEY_ENC_TAB = [
 # ========================================================
 # 辅助函数
 # ========================================================
-# 项目内置 ffmpeg 目录（Windows 单机版自带）；本分支没有该目录时，
-# 由下面的 find_ffmpeg() 经 PATH 回退到系统 ffmpeg，功能不受影响。
-# 服务器版走 PATH 里的 ffmpeg；这里的回退目录相对【程序根目录】，
-# 因为本文件已在 blbl/ 包内，直接取 __file__ 会少算一层。
-_FFMPEG_DIR = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ffmpeg")
-_FFMPEG_PATH = os.path.join(_FFMPEG_DIR, "ffmpeg.exe")
-
-
-def find_ffmpeg():
-    """返回 FFmpeg 可执行文件路径，找不到返回 None。
-
-    查找顺序（服务器上系统包管理器不一定装得上 ffmpeg，故支持手工放置）：
-      1. 环境变量 BILI_DL_FFMPEG —— 指向任意位置的 ffmpeg，优先级最高
-      2. 项目内 ffmpeg/ffmpeg.exe（Windows 单机版自带）
-      3. 项目内 ffmpeg/ffmpeg    （Linux 静态包，手工放置）
-      4. 系统 PATH 中的 ffmpeg   （apt/yum 安装）
-    """
-    for p in (
-        (os.environ.get("BILI_DL_FFMPEG") or "").strip(),
-        _FFMPEG_PATH,
-        os.path.join(_FFMPEG_DIR, "ffmpeg"),
-        os.path.join(_FFMPEG_DIR, "ffmpeg-static"),
-    ):
-        if p and os.path.isfile(p):
-            return p
-    # 跨平台回退：Linux/macOS 等环境使用系统 ffmpeg
-    sys_ff = shutil.which("ffmpeg")
-    return sys_ff or None
-
-
-# Windows 保留设备名（用作文件名/目录名会直接触发 [WinError 123]）
-_RESERVED_NAMES = frozenset(
-    ["CON", "PRN", "AUX", "NUL"]
-    + [f"COM{i}" for i in range(1, 10)]
-    + [f"LPT{i}" for i in range(1, 10)]
-)
 
 
 def _sort_cdn_urls(urls):
@@ -201,256 +174,6 @@ def _sort_cdn_urls(urls):
             return 2
         return 1
     return sorted(urls, key=score)
-
-
-def _is_conn_error(e):
-    """判断是否为网络层连接/超时类错误（可换源重试）；
-    鉴权/风控/文件类错误则不重试直接抛出。"""
-    msg = str(e)
-    patterns = (
-        "curl: (7)", "curl: (28)", "Could not connect", "Connection refused",
-        "ConnectionError", "ConnectTimeout", "ReadTimeout", "timed out",
-        "Failed to connect",
-        # HTTP/2 流被服务端/代理中途重置，以及其它传输层错误（间歇性，可重试）
-        "curl: (92)", "INTERNAL_ERROR", "HTTP/2",
-        "curl: (18)", "curl: (56)", "connection reset", "reset by peer",
-    )
-    return any(p in msg for p in patterns)
-
-
-def _classify_error(e):
-    """把下载异常归类成 (error_code, friendly_reason)。
-    error_code: 简短错误码，用于前端徽章展示（如 CURL 7 / HTTP 403 / WIN 123 / BILI -352）。
-    friendly_reason: 给用户看的中文原因（不含整坨堆栈/URL）。
-    原始异常文本由调用方存到 task['error_detail'] 供 hover 查看。
-    """
-    msg = str(e)
-    # 0) 风控验证页（200 + HTML）：必须在下面「HTTP 状态码」之前判掉。
-    # 它的文案里含 status=200，若先走到通用分支会被归成 "HTTP 200" ——
-    # 既不在可重试集合里，理由也变成没意义的「HTTP 错误 (200)」。
-    if "响应不是 JSON" in msg:
-        return "BLOCKED_HTML", "B站 返回了风控验证页（非 JSON 响应），请稍后重试或更换网络/代理"
-    # 1) curl 传输错误码：curl: (N)
-    m = re.search(r"curl:\s*\((\d+)\)", msg)
-    if m:
-        n = m.group(1)
-        cur_map = {
-            "7": "下载源连接被拒绝（CDN 节点不可达，多为 mcdn:8082 被网络/防火墙拦截）",
-            "28": "连接超时（网络较慢或 CDN 节点响应慢）",
-            "92": "HTTP/2 流被重置（多线程分段下载时服务端中断）",
-            "18": "传输被提前关闭（文件不完整）",
-            "35": "SSL/TLS 握手失败",
-            "56": "接收数据失败（连接被对端重置）",
-            "6": "无法解析域名（DNS 失败）",
-        }
-        reason = cur_map.get(n, f"curl 传输错误 ({n})")
-        return f"CURL {n}", reason
-    # 2) Windows 系统错误码：[WinError NNN]
-    m = re.search(r"\[WinError\s*(\d+)\]", msg)
-    if m:
-        n = m.group(1)
-        win_map = {
-            "123": "文件名/目录名含非法字符（如换行、/、: 等）",
-            "2": "文件或目录不存在（路径错误或并发写冲突）",
-            "32": "文件被占用（可能被其它程序打开）",
-            "5": "拒绝访问（权限不足）",
-        }
-        reason = win_map.get(n, f"Windows 系统错误 ({n})")
-        return f"WIN {n}", reason
-    # 3) HTTP 状态码：HTTP 403 / 403 Forbidden / HTTPError: 403 / status=403
-    m = re.search(r"(?:HTTP|HTTPError)[^\d]*(\d{3})", msg) or re.search(r"status[=:\s]+(\d{3})", msg)
-    if m:
-        n = m.group(1)
-        http_map = {
-            "403": "无权限：视频需大会员 / SESSDATA 失效 / 区域限制",
-            "404": "资源不存在（视频可能已下架或地址失效）",
-            "412": "请求被 B站 拦截（风控 / 请求过于频繁）",
-            "452": "版权限制，禁止下载",
-            "480": "未登录或登录态失效",
-            "500": "B站 服务器内部错误，请稍后重试",
-            "502": "网关错误（CDN 节点异常）",
-            "503": "服务不可用（CDN 限流）",
-        }
-        reason = http_map.get(n, f"HTTP 错误 ({n})")
-        return f"HTTP {n}", reason
-    # 4) B站 业务码：{"code": -352} / code: -352 / -352 等
-    m = re.search(r"code[\"'\s:=:]+(-?\d+)", msg)
-    if m:
-        n = m.group(1)
-        bili_map = {
-            "-101": "未登录（SESSDATA 缺失或过期）",
-            "-352": "风控拦截（请求被 B站 判定为异常）",
-            "-412": "请求被风控拦截（频率过高，请稍后重试）",
-            "-403": "访问被拒绝（可能需要大会员 / 区域限制）",
-            "-404": "资源不存在",
-            "-509": "请求过于频繁，请稍后重试",
-            "-799": "请求过于频繁，请稍后重试",
-        }
-        if n in bili_map:
-            return f"BILI {n}", bili_map[n]
-    # 5) 已知关键字兜底
-    low = msg.lower()
-    if "timed out" in low or "timeout" in low:
-        return "TIMEOUT", "请求超时（网络较慢或 CDN 不稳定）"
-    if "could not connect" in low or "connection refused" in low:
-        return "CONN", "连接被拒绝（CDN 节点不可达）"
-    if "no such file" in low or "视频流文件不存在" in msg:
-        return "FS", "文件/路径不存在（并发写冲突或路径非法）"
-    if "ffmpeg" in low:
-        return "FFMPEG", "音视频合并失败（FFmpeg 报错）"
-    if "命名模板渲染失败" in msg:
-        return "TEMPLATE", "命名模板渲染失败（模板语法错误）"
-    if "超过设置上限" in msg or "所有分P均超过" in msg:
-        return "SKIP_DUR", "已跳过：超过时长上限设置"
-    if "大会员" in msg or "付费" in msg:
-        return "PAY", "视频需大会员 / 付费专享"
-    # 6) 业务流程类文案（download_video / download_dynamic 抛出的已知业务异常）
-    if "缺少BV号" in msg:
-        return "NOBVID", "视频动态缺少BV号（动态数据异常，无法下载）"
-    if "没有可用的视频流" in msg:
-        return "NOSTREAM", "没有可用的视频流（可能需要登录或视频受限）"
-    # 注意顺序：必须排在下面「没有可下载的分P」之前。新文案以该串开头，
-    # 若放在后面就会被通用分支吃掉，永远走不到。
-    if "个分P缺少 cid" in msg:
-        return "NOPAGE", "视频信息不完整（分P缺少 cid），未下载任何内容"
-    if "没有下载到任何分P" in msg:
-        return "NOPAGE", "没有下载到任何分P（全部被跳过或已失效）"
-    if "没有可下载的分P" in msg:
-        return "NOPAGE", "没有可下载的分P"
-    if "未找到第" in msg and "集" in msg:
-        return "NOPAGE", "指定的分P不存在（页码超出范围）"
-    if "未找到前" in msg and "集内容" in msg:
-        return "NOPAGE", "max_pages 上限内无可下载内容"
-    if "暂不支持下载此类型动态" in msg:
-        return "BADTYPE", "暂不支持下载此类型动态"
-    if "无法获取下载地址" in msg:
-        return "NOURL", "无法获取下载地址（可能需要登录B站）"
-    return "UNKNOWN", "未知下载错误"
-
-
-def sanitize_filename(name):
-    """清理文件名/目录名，去掉 Windows 不允许的字符，避免 [WinError 123]。
-
-    处理范围：
-    - 控制字符 0x00-0x1F：含换行 \\n、回车 \\r、制表符 \\t、空字符等。
-      这些是不可见字符，但 Windows 路径一律拒绝（图文/动态标题常带 \\n）。
-    - 文件名非法字符（半角）：\\ / : * ? " < > |
-    - 全角标点（网盘常拒、Windows 允许）：： ？ ＊ ＂ ＇ ＜ ＞ ｜ ＼ ／
-    - 额外符号（OneDrive 等会拒）：# % &
-    - 全角空格（　）与不间断空格（\\xa0）：部分同步盘按空白处理会异常
-    - 每个路径段尾部的 '.' 和空格（Windows 不允许名称以 . 或空格结尾）
-    - 保留设备名（CON/PRN/AUX/NUL/COM1..9/LPT1..9）加后缀避免冲突
-    """
-    name = str(name)
-    # 1) 控制字符 + 全角空格/不间断空格 -> 下划线
-    name = re.sub(r"[\x00-\x1f\u3000\xa0]", "_", name)
-    # 2) 文件名非法字符（半角 + 全角标点 + #%&）-> 下划线
-    name = re.sub(r'[\\/:*?"<>|#%&：？＊＂＇＜＞｜＼／]', "_", name)
-    # 3) 逐路径段清理尾部 '.'/空格，并防护保留设备名
-    out_parts = []
-    for p in name.split("/"):
-        p = p.rstrip(". ").strip()
-        if not p:
-            p = "_"
-        base = p.split(".")[0].upper()
-        if base in _RESERVED_NAMES:
-            p = p + "_"
-        out_parts.append(p)
-    name = "/".join(out_parts)
-    return name.strip("/")[:100]  # 限制长度，避免路径太长
-
-
-# 画质代码 → 标签：**唯一数据源**，顺序即请求播放地址时的降级顺序（高 → 低）。
-# 以前 QN_LABEL 与 get_play_url 里的 DASH_QNS 各写一份，改一处漏一处会导致
-# 「标签显示了 1080P60 但实际只请求了 720P」这类隐性错位；现统一从这里派生。
-QN_TABLE = (
-    (127, "最高画质"),
-    (120, "4K"),
-    (116, "1080P60"),
-    (112, "1080P+"),
-    (80, "1080P"),
-    (64, "720P"),
-    (32, "480P"),
-    (16, "360P"),
-)
-QN_LABEL = dict(QN_TABLE)
-# 降级请求顺序：高画质 → 低画质（get_play_url 使用）
-DASH_QNS = [qn for qn, _ in QN_TABLE]
-
-
-def _looks_like_real_name(name):
-    """判断抓来的 UP 主名是否像个人名，滤掉 B 站空模板页的页面文案。
-
-    UID 不存在时 space.bilibili.com 返回的是 200 + 一张空模板页，<title> 内层是
-        "的个人空间-个人主页-哔哩哔哩视频"
-    名字为空，正则 `^(.*?)的个人空间` 的捕获组就是空串——这是要拦的主要情形。
-    但只靠「非空」还不够：不同页面骨架下捕获组可能吃到标签或固定文案，
-    所以再挡一次 HTML 结构字符与模板后缀。黑名单刻意只管结构性垃圾，
-    不含 bilibili/哔哩哔哩 这类词——真有 UP 主就叫这种名字。
-    """
-    if not name:
-        return False
-    name = name.strip()
-    if not name:
-        return False
-    # 真名字不会含 HTML 结构字符；含了说明已经把标签吃进来了
-    if any(ch in name for ch in "<>\"'\n\r\t"):
-        return False
-    # 空模板页的固定后缀整段漏出来
-    for kw in ("的个人空间", "个人主页", "meta ", "content="):
-        if kw in name:
-            return False
-    return True
-
-
-def _resolve_quality_label(play_data, chosen_id):
-    """把清晰度 id 解析成可读标签：优先用 B站官方描述(accept_description)，
-    其次 QN_LABEL，最后 {id}P 兜底。保证绝不返回空字符串，避免前端画质标签缺失。"""
-    if chosen_id:
-        _pd = play_data or {}
-        aq = _pd.get("accept_quality") or []
-        ad = _pd.get("accept_description") or []
-        try:
-            idx = aq.index(chosen_id)
-            if 0 <= idx < len(ad) and ad[idx]:
-                return str(ad[idx])
-        except Exception:
-            pass
-        if chosen_id in QN_LABEL:
-            return QN_LABEL[chosen_id]
-        return f"{chosen_id}P"
-    return ""
-
-
-def _qn_label_from_play(play_data):
-    """从播放地址数据里提取清晰度标签（用于任务面板显示）。"""
-    if "dash" in play_data:
-        _videos = play_data["dash"].get("video", [])
-        if _videos:
-            _vid = max(_videos, key=lambda x: x.get("id", 0))
-            return _resolve_quality_label(play_data, _vid.get("id", 0))
-    elif "durl" in play_data:
-        # FLV/durl 分支：优先按官方描述解析实际画质，其次按 qn 查表，兜底 FLV
-        _q = play_data.get("qn")
-        if _q is None:
-            _durls = play_data.get("durl") or []
-            if _durls:
-                _q = _durls[0].get("qn")
-        label = _resolve_quality_label(play_data, _q) if _q is not None else ""
-        return label or QN_LABEL.get(_q, "FLV")
-    return ""
-
-
-def _redact_error_text(text):
-    """脱敏错误文案：剔除 URL/敏感 query 参数，避免签名链接写进 error_detail。"""
-    text = str(text)
-    # 抹掉整条 URL（签名 URL 常带鉴权 query，直接整条移除最稳妥）
-    text = re.sub(r"https?://\S+", "<URL>", text)
-    # 单独兜住残留的敏感参数（如裸 query 或日志片段）
-    for key in ("SESSDATA", "buvid3", "buvid4", "buvid", "bili_jct", "DedeUserID",
-                "access_key", "refresh_token", "wts", "w_rid"):
-        text = re.sub(key + r"=[^&\s\)\]\}']+", key + "=<REDACTED>", text, flags=re.I)
-    return text[:500]
 
 
 def update_task(task_id, status, progress, message, quality=None,
@@ -622,64 +345,6 @@ def is_cancelled(task_id):
 def clear_cancel(task_id):
     if task_id:
         _cancel_tasks.discard(task_id)
-
-
-def render_template(template, variables):
-    """渲染下载命名模板。支持：
-    - 裸变量名：avTitle, UpName, bvid, qn, pubdate, pubtime, dynamicId, dynType
-    - 条件替换：(:变量名 默认值) —— 变量为空时用默认值（默认值可含/，如 视频/:avTitle）
-    - / 或 \\ 作为子文件夹分隔符
-    示例：UpName/avTitle → {UpName}/{avTitle}.mp4
-    空模板 → 默认「视频/avTitle」
-    """
-    import re as _re
-    if not template or not template.strip():
-        template = "视频/avTitle"
-    # 变量值（来自B站标题/bvid/UP名等）里可能含 Windows 文件名非法字符：
-    # 例如标题「【(G)I-DLE】[M/V] - 'TOMBOY'」里的 "/" 会被误导成子文件夹
-    # 分隔符造成多建目录；标题里的 ":" "*" "?" 等虽不造目录，但进入最终文件名
-    # 会让 Windows 拒绝创建文件(WinError 123)。故替换进模板前先把值里的这些
-    # 字符都换成 "_" —— 与 BilibiliDown 思路一致：变量值层清理完整非法集。
-    # 清理范围对齐 sanitize_filename：控制字符 + 全角空格/不间断空格 + 半角非法集
-    # + 全角标点（：？＊＂＇＜＞｜＼／）+ # % &（网盘安全命名，避免上传失败）。
-    # 模板字面量里的 / \（用户设计的子文件夹结构）不受影响，仍作分隔符。
-    def _safe_val(v):
-        s = str(v) if v is not None else ""
-        s = _re.sub(r"[\x00-\x1f\u3000\xa0]", "_", s)
-        s = _re.sub(r'[\\/:*?"<>|#%&：？＊＂＇＜＞｜＼／]', "_", s)
-        # 方案二：命名模板变量层把 emoji 替换为字面符号 [emoji]
-        # （仅影响进入文件名/目录名的变量值；用户名/收藏夹名目录前缀走 sanitize_filename，不受影响）
-        # 注意：心形符号由 U+2764 + U+FE0F 两个码点组成，必须「基础字符 + 跟随修饰符(VS16/ZWJ/肤色)」
-        # 整体匹配一次替换为一个 [emoji]，否则变体选择符会被当成第二个 emoji
-        s = _re.sub(
-            r"[\U0001F000-\U0001FAFF\u2600-\u27BF\u2190-\u21FF\u2B00-\u2BFF][\uFE0F\u200D\U0001F3FB-\U0001F3FF]*",
-            "[emoji]", s)
-        # 清理孤立的变体选择符 / 零宽连接符（前面没有基础 emoji、单独出现的情况）
-        s = _re.sub(r"[\uFE0F\u200D]", "", s)
-        return s
-    # 单遍 re.sub + 单词边界，避免旧循环 replace 导致标题中的变量子串被二次替换
-    _token_re = _re.compile(
-        r'\(:(\w+)\s+(.+?)\)'                                       # 条件替换 (:var 默认)
-        r'|(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_])'  # 裸变量名(单词边界)
-    )
-    def _repl(m):
-        if m.group(1):  # 条件替换分支
-            var = m.group(1).strip()
-            default = m.group(2).strip()
-            val = variables.get(var, "")
-            # 默认值里的 / 保留（作者设计的子文件夹结构），仅变量实际值做清理
-            return _safe_val(val) if val else str(default)
-        name = m.group(3)  # 裸变量名分支
-        if name in variables:
-            return _safe_val(variables[name])
-        return name  # 未识别的标识符原样保留
-    template = _token_re.sub(_repl, template)
-    # 标准化路径分隔符
-    template = template.replace("\\", "/").strip("/")
-    # 清理每段路径中的非法文件名字符
-    parts = template.split("/")
-    safe = [sanitize_filename(p) for p in parts if p.strip()]
-    return "/".join(safe) if safe else sanitize_filename(variables.get("avTitle", "video"))
 
 
 # ========================================================
@@ -1385,7 +1050,6 @@ class BilibiliAPI:
         if "投稿" in pa:  # 含 "投稿了视频"
             return "投稿视频"
         return "投稿视频"
-
 
 
     def _extract_text_from_desc(self, desc):
@@ -3019,25 +2683,3 @@ def _extract_cookie_from_headers(headers):
         return None
 
 
-def dyn_folder_type(dyn_video_type):
-    """视频动态 -> 命名模板 dynType 取值。
-
-    - '投稿视频'（投稿了视频的动态）归为 '普通视频'，与【投稿视频】Tab 下载保持一致；
-    - '动态视频' / 其它（含无法判定）归为 '动态视频'。
-    这样「普通视频」动态就不会被误放进「动态视频」文件夹。
-    """
-    return "普通视频" if dyn_video_type == "投稿视频" else "动态视频"
-
-
-def dyn_folder_type_from_dynamic(dyn):
-    """动态视频下载时 folder 模板 dynType 取值。
-    - 充电专属 → 充电专属
-    - 转发视频（type_label=='转发'）→ 转发
-    - 投稿视频 → 普通视频
-    - 动态视频 / 其它 → 动态视频"""
-    dyn = dyn or {}
-    if dyn.get("charge_only"):
-        return "充电专属"
-    if dyn.get("type_label") == "转发":
-        return "转发"
-    return dyn_folder_type(dyn.get("dyn_video_type", ""))
