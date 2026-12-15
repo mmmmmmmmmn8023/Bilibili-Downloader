@@ -29,6 +29,7 @@ import urllib.request
 # 业务模块统一放在 blbl/ 包内（按类型归拢），入口 server.py 留在根目录。
 # 宝塔/命令行启动指向的仍是 <程序目录>/server.py，故 BASE_DIR 语义不变。
 from blbl import bilibili
+from blbl.state import STATE
 from blbl import db
 from blbl import cloudsync
 from blbl import liverecord
@@ -106,19 +107,19 @@ _CONFIG_WRITABLE_KEYS = frozenset({
     "wecom_webhook",
 })
 
-PORT = DEFAULT_PORT
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # 实际生效的监听地址与来源，由 main() 填写，供 /api/config 如实回显。
 # 之前 /api/config 直接回显库内 host（0.0.0.0），而进程实际只监听 127.0.0.1，
 # 排查时极易被误导——把「库里的值」和「真正生效的值」区分开。
-_EFFECTIVE_HOST = ""
-_EFFECTIVE_HOST_FROM_ENV = False
+
+
 
 # 云端同步（百度网盘）：main() 里创建并启动；测试或未启动状态下为 None
-SYNC = None
+
 # 直播录制器：main() 里创建；测试/未启动状态下为 None
-LIVEREC = None
+
 
 
 def _log_internal_error(method, path, exc):
@@ -136,7 +137,7 @@ def _kick_sync(paths=None):
     其中的文件，不再用目录前缀让整棵子树都跳过 settle——否则刚开写的文件会被
     误判为已稳定，可能在未写完时就被上传并被 delete_local 删掉。
     """
-    if SYNC is not None:
+    if STATE.SYNC is not None:
         try:
             files = []
             for p in (paths if isinstance(paths, list) else [paths]):
@@ -149,7 +150,7 @@ def _kick_sync(paths=None):
                             files.append(os.path.join(dp, fn))
                 elif os.path.isfile(p):
                     files.append(p)
-            SYNC.kick(files)
+            STATE.SYNC.kick(files)
         except Exception:
             pass
 
@@ -216,7 +217,7 @@ def _sync_download_roots():
 
 def _server_base_url():
     """本进程 HTTP 服务的自调用基址（自动下载的内部 HTTP 提交用）。"""
-    return f"http://127.0.0.1:{PORT}"
+    return f"http://127.0.0.1:{STATE.PORT}"
 
 
 def _is_loopback_host(host):
@@ -268,7 +269,7 @@ def _resolve_port(cfg=None):
 # 这里只存开关，不存令牌本身。令牌一律由 _current_access_token() 按【当前】库内
 # 账号密码现算——早期版本在启动时把令牌算一次存进 ACCESS_TOKEN，结果改密码后
 # 旧令牌照样能过（校验比的是内存里的旧值），改密这个动作形同没有下线旧会话。
-_AUTH_ENABLED = False
+
 _COOKIE_TOKEN = "bili_token"
 
 # 单用户登录：账号/口令存在配置里（app_config 表），口令以 PBKDF2 哈希存储。
@@ -400,7 +401,7 @@ def _current_access_token():
     每次校验都重算，所以改密码的那一刻起，所有用旧密码派生的令牌立刻失效
     （包括正在使用中的浏览器会话），不需要重启项目来"生效"。
     """
-    if not _AUTH_ENABLED:
+    if not STATE.AUTH_ENABLED:
         return None
     try:
         if _credentials_problem() is not None:
@@ -469,12 +470,12 @@ DEFAULT_DOWNLOAD_TYPES = ("投稿视频", "动态视频", "充电专属", "图�
 #   用线程池限制同时下载数量：先下载一部分，完成的槽位腾出再派下一批，
 #   避免批量下载时几十个任务同时堆出、界面卡顿、轮询 payload 暴涨。
 # ========================================================
-_download_executor = None
+
 _executor_workers = 0
 _executor_lock = threading.Lock()
 MAX_CONCURRENT_CAP = 8              # 与 get_max_concurrent() 的上限一致
-_concurrency_sem = None
-_concurrency_sem_value = 0
+
+
 
 # ===== 重负载总闸门 =====
 # 下载与网盘上传会同时抢 CPU（2 核机器上尤其明显）：下载是多线程分段 + 写盘，
@@ -482,7 +483,7 @@ _concurrency_sem_value = 0
 # 把动态卡翻页、状态轮询这些「用户正在等的请求」挤到没 CPU 用。
 # 这里给「重负载」设一个跨模块共享的总额度：下载任务和上传任务都必须先拿它。
 # 额度按 CPU 核数定（2 核 → 2 个），保证始终留出余量给交互请求。
-_HEAVY_IO_SEM = None
+
 _HEAVY_IO_LOCK = threading.Lock()
 
 
@@ -492,9 +493,9 @@ def get_heavy_io_semaphore():
     按 CPU 核数取额度：单核留 1，2 核 2，4 核以上 3。
     这样「下载在跑」时上传会自动排在后面，不会两边同时吃满 CPU。
     """
-    global _HEAVY_IO_SEM
+
     with _HEAVY_IO_LOCK:
-        if _HEAVY_IO_SEM is None:
+        if STATE.heavy_io_sem is None:
             try:
                 _cores = os.cpu_count() or 2
             except Exception:
@@ -505,8 +506,8 @@ def get_heavy_io_semaphore():
                 _slots = 2
             else:
                 _slots = min(3, _cores - 1)
-            _HEAVY_IO_SEM = threading.BoundedSemaphore(_slots)
-        return _HEAVY_IO_SEM
+            STATE.heavy_io_sem = threading.BoundedSemaphore(_slots)
+        return STATE.heavy_io_sem
 DEFAULT_MAX_CONCURRENT = 1          # 默认同时下载数量（用户可在设置里调）
 # 默认值取 1：本机 2 核，下载是「多线程分段 + 写盘」，同时跑 2 个任务
 # 会有 6 个线程抢 2 核，动态翻页/状态轮询会明显卡顿。单任务串行反而
@@ -544,11 +545,11 @@ def get_download_executor():
     运行的任务无人接管，新旧两个池同时下载，实际并发能到 2×n，还会把任务卡死。
     现在固定池大小取上限 8，并发数交给 get_concurrency_semaphore() 的闸门控制。
     """
-    global _download_executor
+
     with _executor_lock:
-        if _download_executor is None:
-            _download_executor = ThreadPoolExecutor(max_workers=MAX_CONCURRENT_CAP)
-        return _download_executor
+        if STATE.download_executor is None:
+            STATE.download_executor = ThreadPoolExecutor(max_workers=MAX_CONCURRENT_CAP)
+        return STATE.download_executor
 
 
 def get_concurrency_semaphore():
@@ -563,36 +564,36 @@ def get_concurrency_semaphore():
     缩容时若许可都在途（acquire 拿不到），只能收多少算多少，
     剩下的缺口留给下一次调用继续收——所以调用点要能重复进来。
     """
-    global _concurrency_sem, _concurrency_sem_value
+
     n = get_max_concurrent()
     with _executor_lock:
-        if _concurrency_sem is None:
+        if STATE.concurrency_sem is None:
             sem = threading.BoundedSemaphore(MAX_CONCURRENT_CAP)
             for _ in range(MAX_CONCURRENT_CAP - n):
                 sem.acquire(blocking=False)
-            _concurrency_sem, _concurrency_sem_value = sem, n
+            STATE.concurrency_sem, STATE.concurrency_sem_value = sem, n
             return sem
-        delta = n - _concurrency_sem_value
+        delta = n - STATE.concurrency_sem_value
         if delta == 0:
-            return _concurrency_sem
+            return STATE.concurrency_sem
         if delta > 0:
             # 扩容：放回许可。到初始上限就停（BoundedSemaphore 会 ValueError）。
             for _ in range(delta):
                 try:
-                    _concurrency_sem.release()
+                    STATE.concurrency_sem.release()
                 except ValueError:
                     break  # 已到初始上限 MAX_CONCURRENT_CAP
-                _concurrency_sem_value += 1
+                STATE.concurrency_sem_value += 1
         else:
             # 缩容：收回许可，收回多少名义容量就减多少。
             # 以前这里和扩容共用 `+= applied`，缩容时把容量又加了回去，
             # 结果是 value 单调上涨、delta 恒为负，把并发数从 5 调小到 2 之后
             # 再调回 5 永远调不动（实测 value: 5 → 收一次 6 → 再收 10）。
             for _ in range(-delta):
-                if not _concurrency_sem.acquire(blocking=False):
+                if not STATE.concurrency_sem.acquire(blocking=False):
                     break  # 许可都在途，下次再收
-                _concurrency_sem_value -= 1
-        return _concurrency_sem
+                STATE.concurrency_sem_value -= 1
+        return STATE.concurrency_sem
 
 
 def _autoclean_tasks():
@@ -1017,18 +1018,18 @@ def _fallback_videos_from_dynamics(uid, api, page, per_page=12):
 # 自动化下载后台线程
 # ========================================================
 
-_auto_busy = False  # 检查是否进行中（用于前端"运行中"指示器）
+
 
 # 自动化下载实时日志缓冲（前端轮询拉取）
 _auto_log = []            # 最近日志，元素 {"id","ts","msg","level"}
-_auto_log_seq = 0
+
 _auto_log_lock = threading.Lock()
 # 串行化所有"检查"操作（手动检查 / 立即检查 / 定期检查），避免并发线程同时下载同一UP
 # 导致重复下载、历史误判和 part 文件/视频流竞争（[Errno 2] / "视频流文件不存在"）。
 _auto_check_lock = threading.Lock()
 
 # 后台定时调度器：单用户版只有一条 Timer。
-_auto_schedule_timer = None     # threading.Timer（或 True 占位）
+
 _auto_schedule_lock = threading.Lock()
 
 DEFAULT_AUTO_INTERVAL = 1800    # 默认 30 分钟
@@ -1113,11 +1114,11 @@ def _do_auto_check(label="定时检查"):
     供手动触发和定时调度共用，内部加锁保证串行。
     label: 日志前缀（"手动检查"/"定时检查"）。
     """
-    global _auto_busy
+
     if not _auto_check_lock.acquire(timeout=300):
         auto_log("上一次自动化检查仍在执行（超过 5 分钟），跳过本次", "warn")
         return
-    _auto_busy = True
+    STATE.auto_busy = True
     # 先给默认值：下面 try 里若在赋值前就抛异常（load_config 读库失败等），
     # 后面的通知块仍能拿到 cfg / total_new，不会因 NameError 被裸 except 吞掉。
     cfg = {}
@@ -1155,8 +1156,8 @@ def _do_auto_check(label="定时检查"):
         # 放在同一轮里做，复用已有检查周期，不额外增加调度链；
         # 独立 try —— 直播接口/ffmpeg 出错不能影响动态检查的结果与通知。
         try:
-            if LIVEREC is not None and cfg.get("live_record_enabled"):
-                started = LIVEREC.poll_live_states(uids)
+            if STATE.LIVEREC is not None and cfg.get("live_record_enabled"):
+                started = STATE.LIVEREC.poll_live_states(uids)
                 if started:
                     auto_log(f"{label}：检测到 {started} 个 UP 主开播，已自动开始录制")
         except Exception as e:
@@ -1166,7 +1167,7 @@ def _do_auto_check(label="定时检查"):
         auto_log(f"{label}异常: {e}", "error")
     finally:
         _auto_check_lock.release()
-        _auto_busy = False
+        STATE.auto_busy = False
     # 完成通知必须放在检查锁外：每条 webhook 可能同步等待 10 秒，
     # 放在锁内会把后续所有定时/手动检查一起堵住。
     try:
@@ -1179,31 +1180,31 @@ def _do_auto_check(label="定时检查"):
 
 def _schedule_next_check():
     """安排下一次定时检查（由前一次检查完成时调用，形成闭环）。单用户版只有一条链。"""
-    global _auto_schedule_timer
+
     try:
         cfg = load_config()
         if not cfg.get("auto_schedule_enabled", False):
             auto_log("定时检查已关闭，停止调度")
             with _auto_schedule_lock:
-                t = _auto_schedule_timer
-                _auto_schedule_timer = None
+                t = STATE.auto_schedule_timer
+                STATE.auto_schedule_timer = None
                 if t and t is not True:
                     t.cancel()
             return
         interval = _safe_auto_interval(cfg)
         with _auto_schedule_lock:
-            old = _auto_schedule_timer
+            old = STATE.auto_schedule_timer
             if old and old is not True:
                 old.cancel()  # 换掉旧 Timer，避免重入时出现两条链
             t = threading.Timer(interval, _run_scheduled_check)
             t.daemon = True
-            _auto_schedule_timer = t
+            STATE.auto_schedule_timer = t
             t.start()
         auto_log(f"下一次定时检查: {interval // 60} 分钟后")
     except Exception as e:
         with _auto_schedule_lock:
-            t = _auto_schedule_timer
-            _auto_schedule_timer = None
+            t = STATE.auto_schedule_timer
+            STATE.auto_schedule_timer = None
             if t and t is not True:
                 t.cancel()
         auto_log(f"安排定时检查失败：{e}", "error")
@@ -1226,7 +1227,7 @@ def _run_scheduled_check():
 
 def start_auto_scheduler():
     """启动定时检查调度器（由 main() 调用），幂等。单用户版只检查 default 配置一次。"""
-    global _auto_schedule_timer
+
     cfg = load_config()
     if not cfg.get("auto_schedule_enabled", False):
         # 明确打一行：否则日志里只有「下一次定时检查」消失，运维无法分清
@@ -1234,30 +1235,30 @@ def start_auto_scheduler():
         auto_log("定时检查未启用（auto_schedule_enabled=false），不启动调度")
         return
     with _auto_schedule_lock:
-        if _auto_schedule_timer:
+        if STATE.auto_schedule_timer:
             return
-        _auto_schedule_timer = True  # 占位，防重入
+        STATE.auto_schedule_timer = True  # 占位，防重入
     # 首次不立即检查，等一个间隔后再开始（避免启动时立即消耗请求额度）
     _schedule_next_check()
 
 
 def stop_auto_scheduler():
     """停止定时检查调度器。"""
-    global _auto_schedule_timer
+
     with _auto_schedule_lock:
-        t = _auto_schedule_timer
-        _auto_schedule_timer = None
+        t = STATE.auto_schedule_timer
+        STATE.auto_schedule_timer = None
         if t and t is not True:
             t.cancel()
 
 
 def auto_log(msg, level="info"):
     """记录一条自动化日志：同时输出到控制台/文件、存入环形缓冲供前端轮询展示"""
-    global _auto_log_seq
+
     with _auto_log_lock:
-        _auto_log_seq += 1
+        STATE.auto_log_seq += 1
         _auto_log.append({
-            "id": _auto_log_seq,
+            "id": STATE.auto_log_seq,
             "ts": time.strftime("%H:%M:%S"),
             "msg": msg,
             "level": level,
@@ -1599,7 +1600,7 @@ POST_ROUTES = {
 
 
 # 手动检查节流时间戳（避免连点起一堆排队线程）
-_last_auto_check_ts = 0
+
 
 
 # ========================================================
@@ -1935,7 +1936,7 @@ class Handler(BaseHTTPRequestHandler):
             return True
         if path in _TOKEN_EXEMPT:
             return True
-        if _AUTH_ENABLED and not self._has_valid_token():
+        if STATE.AUTH_ENABLED and not self._has_valid_token():
             self._json({"error": "unauthorized", "hint": "请先登录（账号口令见部署时设置的凭据）"}, 401)
             return False
         if path in _BILI_ROUTES and not self._bili_login_ready():
@@ -2750,8 +2751,8 @@ class Handler(BaseHTTPRequestHandler):
         # 录播任务：走 LIVEREC.stop 停止录制（task_id 格式 live-<mid>）
         if t.get("type") == "live":
             mid = str(task_id).removeprefix("live-")
-            if LIVEREC is not None and mid:
-                r = LIVEREC.stop(mid)
+            if STATE.LIVEREC is not None and mid:
+                r = STATE.LIVEREC.stop(mid)
                 self._json({"ok": r.get("ok", False),
                             "error": r.get("error", "") if not r.get("ok") else ""})
                 return
@@ -2895,7 +2896,7 @@ class Handler(BaseHTTPRequestHandler):
     # ==================== 直播录制 ====================
     def _live_guard(self):
         """统一的前置检查：录制器未初始化则回 503。"""
-        if LIVEREC is None:
+        if STATE.LIVEREC is None:
             self._json({"ok": False, "error": "直播录制模块未初始化"}, 503)
             return False
         return True
@@ -2904,7 +2905,7 @@ class Handler(BaseHTTPRequestHandler):
         """录制会话状态 + 当前配置 + 画质档位（前端轮询这个接口）。"""
         if not self._live_guard():
             return
-        self._json(LIVEREC.status())
+        self._json(STATE.LIVEREC.status())
 
     def _api_live_log(self, params):
         """录制实时日志（增量轮询，after 之后的新行）。"""
@@ -2914,7 +2915,7 @@ class Handler(BaseHTTPRequestHandler):
             after = int((params.get("after") or ["0"])[0])
         except (TypeError, ValueError):
             after = 0
-        self._json(LIVEREC.log_after(after))
+        self._json(STATE.LIVEREC.log_after(after))
 
     def _api_live_start(self, data):
         """手动开始录制。data: {mid, uname}"""
@@ -2926,7 +2927,7 @@ class Handler(BaseHTTPRequestHandler):
         if not mid.isdigit():
             self._json({"ok": False, "error": "缺少有效的 UP 主 UID"}, 400)
             return
-        self._json(LIVEREC.start(mid, uname))
+        self._json(STATE.LIVEREC.start(mid, uname))
 
     def _api_live_stop(self, data):
         """停止录制。data: {mid}"""
@@ -2936,7 +2937,7 @@ class Handler(BaseHTTPRequestHandler):
         if not mid:
             self._json({"ok": False, "error": "缺少 mid"}, 400)
             return
-        self._json(LIVEREC.stop(mid))
+        self._json(STATE.LIVEREC.stop(mid))
 
     def _api_live_config(self, data):
         """保存直播录制配置。只接受 live_* 键，值由 normalize_config 收敛。"""
@@ -2963,22 +2964,22 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "config": liverecord.normalize_config(cfg)})
 
     def _api_sync_reset_failed(self, _payload=None):
-        if SYNC is None:
+        if STATE.SYNC is None:
             self._json({"error": "同步模块未启用"}, 404)
             return
-        self._json(SYNC.reset_failed())
+        self._json(STATE.SYNC.reset_failed())
 
     def _api_sync_reset_auth(self, _payload=None):
         """取消百度网盘授权（删除本地凭据）。
 
         前端需二次确认：删除后必须重新走一遍 OAuth 授权才能继续同步。
         """
-        if SYNC is None:
+        if STATE.SYNC is None:
             self._json({"error": "同步模块未启用"}, 404)
             return
         if not self._require_sync_admin():
             return
-        self._json(SYNC.reset_auth())
+        self._json(STATE.SYNC.reset_auth())
 
     # 备份/导入设置的键分组：只备份「用户可迁移的配置」，不含服务行为键
     _BACKUP_CONFIG_KEYS = (
@@ -3025,8 +3026,8 @@ class Handler(BaseHTTPRequestHandler):
         # 2) 网盘同步设置
         sync_cfg = {}
         try:
-            if SYNC is not None:
-                sync_cfg = dict(SYNC._load() or {})
+            if STATE.SYNC is not None:
+                sync_cfg = dict(STATE.SYNC._load() or {})
         except Exception as e:
             out["sync_error"] = str(e)[:120]
         out["sync_config"] = sync_cfg
@@ -3037,7 +3038,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             for fn, key in ((".baidu_app.json", "baidu_app"),
                             (".blblbdy_token.json", "baidu_token")):
-                p = SYNC.credential_path(fn) if SYNC is not None else None
+                p = STATE.SYNC.credential_path(fn) if STATE.SYNC is not None else None
                 if p and os.path.isfile(p):
                     with open(p, "r", encoding="utf-8") as f:
                         out[key] = json.load(f)
@@ -3115,9 +3116,9 @@ class Handler(BaseHTTPRequestHandler):
                 skipped.append(f"忽略非白名单键 {len(dropped)} 个")
 
         # 2) 网盘同步设置
-        if want_sync and isinstance(payload.get("sync_config"), dict) and SYNC is not None:
+        if want_sync and isinstance(payload.get("sync_config"), dict) and STATE.SYNC is not None:
             try:
-                r = SYNC.update_config(payload["sync_config"])
+                r = STATE.SYNC.update_config(payload["sync_config"])
                 if r.get("ok"):
                     applied.append("网盘同步设置")
                 else:
@@ -3134,8 +3135,8 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 try:
                     # 导入一律写到 data/（新位置），不覆盖程序目录里的老文件
-                    if SYNC is not None:
-                        d = SYNC.credential_dir()
+                    if STATE.SYNC is not None:
+                        d = STATE.SYNC.credential_dir()
                         p = os.path.join(d, fn)
                     else:
                         p = os.path.join(os.path.dirname(os.path.abspath(__file__)), fn)
@@ -3204,10 +3205,10 @@ class Handler(BaseHTTPRequestHandler):
         # `host` 曾经是「库内 0.0.0.0、实际却监听 127.0.0.1」的误导源：真正生效的是
         # 环境变量 BIND_HOST（见 main()），而 host 又不在可写键里，界面上怎么改都不生效。
         # 这里下发**实际生效值**，另给两个字段说明来源与是否可写，避免再被误读。
-        cfg_out["host"] = _EFFECTIVE_HOST or cfg_out.get("host") or "127.0.0.1"
+        cfg_out["host"] = STATE.EFFECTIVE_HOST or cfg_out.get("host") or "127.0.0.1"
         cfg_out["host_effective"] = cfg_out["host"]
         cfg_out["host_writable"] = False
-        cfg_out["host_source"] = ("env:BIND_HOST" if _EFFECTIVE_HOST_FROM_ENV
+        cfg_out["host_source"] = ("env:BIND_HOST" if STATE.EFFECTIVE_HOST_FROM_ENV
                                   else "config:host")
         # 回填缓存：用读之前记下的版本号，若期间有写入则这份缓存自然会失效
         try:
@@ -3285,10 +3286,10 @@ class Handler(BaseHTTPRequestHandler):
         前端连点「立即检查」会在 1 秒内起十几个线程抢同一把锁，
         后面的全排队等着，界面却显示一堆「已触发」。这里做 5 秒节流。
         """
-        global _last_auto_check_ts
+
         now = time.time()
-        if now - _last_auto_check_ts < 5:
-            wait = max(1, int(5 - (now - _last_auto_check_ts) + 0.5))
+        if now - STATE.last_auto_check_ts < 5:
+            wait = max(1, int(5 - (now - STATE.last_auto_check_ts) + 0.5))
             self.send_response(429)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Retry-After", str(wait))
@@ -3296,7 +3297,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps({"ok": False, "error": "检查过于频繁，请 %d 秒后再试" % wait,
                                          "retry_after": wait}, ensure_ascii=False).encode("utf-8"))
             return
-        _last_auto_check_ts = now
+        STATE.last_auto_check_ts = now
         threading.Thread(target=lambda: _do_auto_check(label="手动检查"), daemon=True).start()
         self._json({"ok": True})
 
@@ -3349,7 +3350,7 @@ class Handler(BaseHTTPRequestHandler):
         with _auto_log_lock:
             logs = [x for x in _auto_log if x["id"] > after]
             last_id = _auto_log[-1]["id"] if _auto_log else 0
-        running = _auto_busy
+        running = STATE.auto_busy
         self._json({"logs": logs, "last_id": last_id, "running": running})
 
     def _api_logs_download(self, _payload=None):
@@ -3389,7 +3390,7 @@ class Handler(BaseHTTPRequestHandler):
         这里必须自己算。authenticated 是它的正向表述，供前端区分「未启用鉴权」和
         「已登录」两种都无需弹窗的情形。
         """
-        enabled = bool(_AUTH_ENABLED)
+        enabled = bool(STATE.AUTH_ENABLED)
         authed = (not enabled) or self._has_valid_token()
         self._json({
             "ok": True,
@@ -3504,7 +3505,7 @@ class Handler(BaseHTTPRequestHandler):
         if not allowed:
             self._json({"error": "尝试次数过多，请 %d 秒后重试" % wait}, 429)
             return
-        if not _AUTH_ENABLED:
+        if not STATE.AUTH_ENABLED:
             self._json({"error": "当前部署未启用登录（回环直连），无需改密码"}, 400)
             return
         data = data or {}
@@ -3579,53 +3580,53 @@ class Handler(BaseHTTPRequestHandler):
     def _api_sync_status(self, params=None):
         if not self._require_sync_admin():
             return
-        if SYNC is None:
+        if STATE.SYNC is None:
             self._json({"ok": False, "enabled": False, "error": "云同步未初始化"}, 503)
             return
-        self._json(SYNC.status())
+        self._json(STATE.SYNC.status())
 
     def _api_sync_log(self, params):
         """返回 after 之后的新同步日志，供前端实时轮询展示"""
         if not self._require_sync_admin():
             return
-        if SYNC is None:
+        if STATE.SYNC is None:
             self._json({"ok": False, "logs": [], "last_id": 0, "running": False}, 503)
             return
         try:
             after = int(params.get("after", ["0"])[0])
         except Exception:
             after = 0
-        self._json(SYNC.log_after(after))
+        self._json(STATE.SYNC.log_after(after))
 
     def _api_sync_log_export(self, _payload=None):
         """导出同步日志全文（内存环形缓冲，不是页面当前可见的 300 行）。"""
         if not self._require_sync_admin():
             return
-        if SYNC is None:
+        if STATE.SYNC is None:
             self._json({"ok": False, "error": "云同步未初始化"}, 503)
             return
-        self._json({"ok": True, "text": SYNC.export_logs()})
+        self._json({"ok": True, "text": STATE.SYNC.export_logs()})
 
     def _api_sync_config(self, data):
-        if SYNC is None:
+        if STATE.SYNC is None:
             self._json({"ok": False, "error": "云同步未初始化"}, 503)
             return
         if not self._require_sync_admin():
             return
-        self._json(SYNC.update_config(data))
+        self._json(STATE.SYNC.update_config(data))
 
     def _api_sync_scan(self, data=None):
-        if SYNC is None:
+        if STATE.SYNC is None:
             self._json({"ok": False, "error": "云同步未初始化"}, 503)
             return
         if not self._require_sync_admin():
             return
-        self._json(SYNC.scan_now())
+        self._json(STATE.SYNC.scan_now())
 
     def _api_sync_auth_url(self, params=None):
         if not self._require_sync_admin():
             return
-        if SYNC is None:
+        if STATE.SYNC is None:
             self._json({"ok": False, "error": "云同步未初始化"}, 503)
             return
         # 以前这里不捕获异常，缺凭据时直接 500「服务器内部错误」，
@@ -3633,7 +3634,7 @@ class Handler(BaseHTTPRequestHandler):
         # 现在把可预期的失败原因原样回给前端（200 + ok:false），
         # 真正的意外异常仍走 500 并记录日志。
         try:
-            url = SYNC.auth_url()
+            url = STATE.SYNC.auth_url()
         except RuntimeError as e:
             self._log_sync_auth_reason(e)
             self._json({"ok": False, "error": str(e) or "无法生成授权链接"})
@@ -3643,8 +3644,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "error": "生成授权链接失败，详情见服务端日志"})
             return
         self._json({"ok": True, "url": url,
-                    "token_file": SYNC.token_file(),
-                    "authorized": SYNC.authorized()})
+                    "token_file": STATE.SYNC.token_file(),
+                    "authorized": STATE.SYNC.authorized()})
 
     def _log_sync_auth_reason(self, exc):
         """把授权失败的可读原因同时写进服务日志，便于事后回溯。"""
@@ -3654,12 +3655,12 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def _api_sync_auth_code(self, data):
-        if SYNC is None:
+        if STATE.SYNC is None:
             self._json({"ok": False, "error": "云同步未初始化"}, 503)
             return
         if not self._require_sync_admin():
             return
-        self._json(SYNC.authorize((data or {}).get("code") or ""))
+        self._json(STATE.SYNC.authorize((data or {}).get("code") or ""))
 
     def _api_check_cookie(self, src):
         """验证 SESSDATA 是否有效，返回登录状态（供前端显示 + 下载前预检）"""
@@ -3977,7 +3978,7 @@ def main():
     # LIVEREC 必须在这里声明为 global：否则 `LIVEREC = liverecord.LiveRecorder(...)`
     # 只会创建一个 main() 的局部变量，模块级那个仍是 None ——
     # 表现为所有 /api/live/* 接口都返回「直播录制模块未初始化」。
-    global PORT, _AUTH_ENABLED, SYNC, LIVEREC, _EFFECTIVE_HOST, _EFFECTIVE_HOST_FROM_ENV
+
     os.makedirs(DOWNLOAD_DIR, exist_ok=True)
     # 初始化下载历史数据库（SQLite），首次运行自动建表 + 迁移
     db.init_db()
@@ -3985,31 +3986,31 @@ def main():
     # 根据配置初始化 TLS 校验开关（默认 insecure_tls=true → 不校验，兼容代理/抓包）
     bilibili.VERIFY_SSL = not cfg.get("insecure_tls", False)
     # 端口：env BILI_DL_PORT > config["port"] > 8000（旧版硬编码 8000，自动下载自调用也跟着挂）
-    PORT, port_src = _resolve_port(cfg)
+    STATE.PORT, port_src = _resolve_port(cfg)
     # 监听地址：优先用环境变量 BIND_HOST（compose 中设为 0.0.0.0，供同网络 Caddy 反代）；
     # 未设置时回落配置 host，再回落 127.0.0.1（本地开发默认只监听本机，安全）
     _env_host = (os.environ.get("BIND_HOST") or "").strip()
     host = _env_host or cfg.get("host") or "127.0.0.1"
-    _EFFECTIVE_HOST = host
-    _EFFECTIVE_HOST_FROM_ENV = bool(_env_host)
+    STATE.EFFECTIVE_HOST = host
+    STATE.EFFECTIVE_HOST_FROM_ENV = bool(_env_host)
     # 库内 host 与实际生效值不一致时明确告警：这是最容易让人怀疑「配置没保存」的地方
     if str(cfg.get("host") or "127.0.0.1") != host:
         print(f"[配置] 库内 host={cfg.get('host')!r} 未生效，实际按环境变量 BIND_HOST={host} 监听"
               f"（host 不参与热更新，也不在可写键内）。")
     # 云端同步：后台线程，默认 disabled（库内 sync_config 的 enabled=true 才真正上传）
-    SYNC = cloudsync.CloudSync(BASE_DIR, _sync_download_roots, db,
+    STATE.SYNC = cloudsync.CloudSync(BASE_DIR, _sync_download_roots, db,
                                 heavy_io_getter=get_heavy_io_semaphore)
-    SYNC.start()
+    STATE.SYNC.start()
     # 直播录制器：配置读写都走 load_config，与其它模块口径一致
-    LIVEREC = liverecord.LiveRecorder(BASE_DIR, load_config, db)
+    STATE.LIVEREC = liverecord.LiveRecorder(BASE_DIR, load_config, db)
     try:
-        server = ThreadingHTTPServer((host, PORT), Handler)
+        server = ThreadingHTTPServer((host, STATE.PORT), Handler)
     except OSError as e:
-        print(f"[启动失败] 无法监听 {host}:{PORT} — {e}")
+        print(f"[启动失败] 无法监听 {host}:{STATE.PORT} — {e}")
         print("  端口被占用时可用环境变量 BILI_DL_PORT 或配置里的 port 换一个。")
         raise SystemExit(1)
     # 以真实绑定端口回填（port=0 或绑定异常时也能拿到正确值，供内部自调用使用）
-    PORT = server.server_address[1]
+    STATE.PORT = server.server_address[1]
     # 鉴权开关：默认仍按监听地址推断（回环=本机开发，不设门）；反代
     # 场景必须用 BILI_DL_AUTH=on 显式打开 —— 反代后应用只看到 127.0.0.1，
     # 靠地址推断会把公网访客当成"本机"，等于没有登录门。
@@ -4060,20 +4061,20 @@ def main():
             cfg = load_config()
             _logger.info("[安全] 已将库内明文登录口令升级为 PBKDF2 哈希（旧令牌失效，需重新登录）")
             print("[安全] 已将明文口令升级为 PBKDF2 哈希，之前的登录令牌失效，请重新登录一次。")
-        _AUTH_ENABLED = True
+        STATE.AUTH_ENABLED = True
         if _mode == "on" and _is_loopback_host(host):
-            print(f"[安全] 已按 BILI_DL_AUTH=on 对回环监听 {host}:{PORT} 强制启用账号密码登录（反代部署应如此）。")
+            print(f"[安全] 已按 BILI_DL_AUTH=on 对回环监听 {host}:{STATE.PORT} 强制启用账号密码登录（反代部署应如此）。")
         else:
-            print(f"[安全] 正在监听非回环地址 {host}:{PORT}，已启用账号密码登录。")
+            print(f"[安全] 正在监听非回环地址 {host}:{STATE.PORT}，已启用账号密码登录。")
         print(f"       浏览器：打开站点后用账号/口令登录（账号 {_lu}；口令为你设置的那一个，库里只存 PBKDF2 哈希，无法反查）。")
         print("       脚本/CLI：请求头带 X-Access-Token 或查询串 ?token=，令牌由账号与库内口令哈希派生。")
         if _lp == DEFAULT_LOGIN_PASSWORD:
             print("[安全] 当前口令仍是默认值 admin，公网部署请立刻在「设置 → 修改密码」里改掉。")
     elif _mode == "off":
-        print(f"[安全] 已按 BILI_DL_AUTH=off 关闭鉴权（{host}:{PORT}）。仅限完全可信的内网使用。")
+        print(f"[安全] 已按 BILI_DL_AUTH=off 关闭鉴权（{host}:{STATE.PORT}）。仅限完全可信的内网使用。")
     print("=" * 50)
     print("  B站下载器 已启动！")
-    print(f"  浏览器打开: http://localhost:{PORT}  (端口来源: {port_src})")
+    print(f"  浏览器打开: http://localhost:{STATE.PORT}  (端口来源: {port_src})")
     print(f"  下载目录:   {get_download_base()}")
     print("  按 Ctrl+C 停止服务器")
     print("=" * 50)
@@ -4091,16 +4092,16 @@ def main():
         不注册这个 handler 时正在跑的同步上传/自动检查会被硬杀，任务停在中间态。"""
         print("\n正在停止服务器…")
         stop_auto_scheduler()
-        if SYNC is not None:
+        if STATE.SYNC is not None:
             try:
-                SYNC.stop()
+                STATE.SYNC.stop()
             except Exception:
                 pass
         # 录制进程必须先收尾：它们各自跑着 ffmpeg，进程被杀会留下没有文件尾的
         # flv（无法 seek、duration=0）。shutdown 会给每个 ffmpeg 发 q 并等它退出。
-        if LIVEREC is not None:
+        if STATE.LIVEREC is not None:
             try:
-                LIVEREC.shutdown()
+                STATE.LIVEREC.shutdown()
             except Exception:
                 pass
         get_download_executor().shutdown(wait=True)

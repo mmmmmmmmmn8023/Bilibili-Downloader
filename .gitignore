@@ -27,6 +27,7 @@
 !/blbl/cloudsync.py
 !/blbl/blblbdy.py
 !/blbl/liverecord.py
+!/blbl/state.py
 
 # ---- static/ 前端静态资源 ----
 /static/*
