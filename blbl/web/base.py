@@ -16,9 +16,11 @@ Handler 改为继承 BaseHandler，所有框架方法经由继承获得，方法
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import os
 import threading
+import time
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
@@ -37,6 +39,14 @@ STATIC_DIR = os.path.join(BASE_DIR, "static")
 _STATIC_GZ_CACHE = {}
 _STATIC_GZ_CACHE_LOCK = threading.Lock()
 _STATIC_GZ_CACHE_MAX = 32   # 静态文件就十来个，32 足够，防异常膨胀
+
+# SESSDATA 预检结果短缓存：{cookie 哈希: (检查时刻, 错误文案或 None)}
+# 每次提交下载都新建 BilibiliAPI 并打 3 次 B 站接口（spi+nav+nav），
+# 批量提交 10 个任务时会把提交拖到秒级、还会触发风控；60 秒内复用同一次结果。
+_PREFLIGHT_CACHE = {}
+_PREFLIGHT_LOCK = threading.Lock()
+_PREFLIGHT_TTL = 60.0
+_PREFLIGHT_CACHE_MAX = 64
 
 # 需要 B 站登录态（SESSDATA）才能用的接口：未配置时走 412 提示
 _BILI_ROUTES = frozenset({
@@ -394,16 +404,41 @@ class BaseHandler(BaseHTTPRequestHandler):
         返回错误提示字符串（应直接拦截下载）；返回 None 表示可继续。
         仅当明确判定为『未登录/过期』(-101 或 nav 成功但 isLogin=False) 才拦截，
         风控类错误(-352/-412 等)不拦截，留给实际下载流程处理。
+
+        结果按 cookie 内容哈希做 60 秒短缓存：批量提交时 10 个请求并发进来，
+        每个都新建 BilibiliAPI 打 3 次 B 站接口既慢又容易触发风控；而且
+        真正有效的 SESSDATA 在 60 秒内不可能变成过期，复用检查结果安全。
         """
         if not cookie:
             return None
         try:
+            ck = hashlib.sha256(str(cookie).encode("utf-8", "ignore")).hexdigest()[:32]
+        except Exception:
+            ck = ""
+        now = time.time()
+        if ck:
+            with _PREFLIGHT_LOCK:
+                hit = _PREFLIGHT_CACHE.get(ck)
+            if hit and (now - hit[0]) < _PREFLIGHT_TTL:
+                return hit[1]
+        try:
             st = BilibiliAPI(cookie).check_login()
             if not st.get("login") and st.get("code") in (-101, 0):
-                return (f"SESSDATA 已失效或过期（{st.get('msg', '')}），"
-                        f"请在右上角「设置 → 账号设置」重新填入有效的 SESSDATA 后再下载。")
+                err = (f"SESSDATA 已失效或过期（{st.get('msg', '')}），"
+                       f"请在右上角「设置 → 账号设置」重新填入有效的 SESSDATA 后再下载。")
+                if ck:
+                    with _PREFLIGHT_LOCK:
+                        if len(_PREFLIGHT_CACHE) >= _PREFLIGHT_CACHE_MAX:
+                            _PREFLIGHT_CACHE.clear()
+                        _PREFLIGHT_CACHE[ck] = (now, err)
+                return err
         except Exception:
             pass
+        if ck:
+            with _PREFLIGHT_LOCK:
+                if len(_PREFLIGHT_CACHE) >= _PREFLIGHT_CACHE_MAX:
+                    _PREFLIGHT_CACHE.clear()
+                _PREFLIGHT_CACHE[ck] = (now, None)
         return None
     def log_message(self, *args):
         pass

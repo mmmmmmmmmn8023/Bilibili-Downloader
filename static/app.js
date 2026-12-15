@@ -16,6 +16,8 @@ let prevActiveCount = 0;   // 上一轮"进行中"任务数（用于完成提示
 let pollTimer = null;      // 轮询定时器
 let downloadedItems = new Set();  // 已下载记录：{data-dyid}|{bvid} 键集合
 let autoUpList = [];              // 监控UP主列表 [{uid, name, enabled}]（自动化下载弹窗共用）
+const dlInflightKeys = new Set(); // 提交下载请求中的目标，防双击/请求中断后重复提交
+const doneTasksNoMappingHandled = new Set(); // 已处理过的「无本地映射」终态任务（重载前提交的任务）
 
 function markDownloaded(dataDyid, bvid) {
   if (dataDyid && dataDyid !== "0") downloadedItems.add("dy:" + dataDyid);
@@ -1535,50 +1537,68 @@ function getFolderDynType(v) {
 }
 
 async function downloadVideo(bvid, title, username, silent, page, dynType, source = null, favName = "") {
-  let isCharge = false;
-  if (currentData && currentData.videos) {
-    const v = currentData.videos.find(x => x.bvid === bvid);
-    if (v) isCharge = v.charge_only;
-  }
-  if (!checkDownloadType("投稿视频", isCharge, silent)) {
-    // 静默模式（批量/自动）直接拒绝；用户手动点下载时给「仍要下载」的机会
-    if (silent) return false;
-    if (!(await askForceDownload(isCharge ? "充电专属" : "投稿视频"))) return false;
-  }
-  username = username || (currentData ? currentData.user.name : "未知UP主");
-  try {
-    const payload = { bvid, title, username, cookie, uid: currentData ? currentData.user.uid : "", qn: getVideoQn(), self_name: (typeof selfInfo !== "undefined" && selfInfo.name) ? selfInfo.name : "" };
-    if (dynType) payload.dynType = dynType;
-    if (source) { payload.source = source; payload.self_name = selfInfo.name || "我"; }
-    if (source === "favorites") { payload.fav_name = favName || ""; }
-    if (page) payload.page = page;
-    const resp = await fetch("/api/download/video", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    if (!resp.ok) throw new Error("HTTP " + resp.status);
-    const data = await resp.json();
-    if (data.error) {
-      await askNotice({ message: data.error });
-      return false;
-    }
-    if (data.already_downloaded) {
-      // 已下载过，标记并刷新列表
-      markDownloaded("0", bvid);
-      rerenderCurrentTab();
-      return false;
-    }
-    // 记录任务ID→项目映射，下载成功后才标记
-    if (data.task_id) {
-      taskItemMap[data.task_id] = { type: "video", id: bvid, title };
-    }
-    toggleDownloadPanel(true);
-    startPolling();
-    return true;
-  } catch (e) {
-    await askNotice({ message: "下载请求失败: " + e.message });
+  const inflightKey = "v:" + bvid + (page ? "#P" + page : "");
+  if (dlInflightKeys.has(inflightKey)) {
+    if (!silent) showToast("正在提交下载请求，请稍候…");
     return false;
+  }
+  dlInflightKeys.add(inflightKey);
+  try {
+    let isCharge = false;
+    if (currentData && currentData.videos) {
+      const v = currentData.videos.find(x => x.bvid === bvid);
+      if (v) isCharge = v.charge_only;
+    }
+    if (!checkDownloadType("投稿视频", isCharge, silent)) {
+      // 静默模式（批量/自动）直接拒绝；用户手动点下载时给「仍要下载」的机会
+      if (silent) return false;
+      if (!(await askForceDownload(isCharge ? "充电专属" : "投稿视频"))) return false;
+    }
+    username = username || (currentData ? currentData.user.name : "未知UP主");
+    try {
+      const payload = { bvid, title, username, cookie, uid: currentData ? currentData.user.uid : "", qn: getVideoQn(), self_name: (typeof selfInfo !== "undefined" && selfInfo.name) ? selfInfo.name : "" };
+      if (dynType) payload.dynType = dynType;
+      if (source) { payload.source = source; payload.self_name = selfInfo.name || "我"; }
+      if (source === "favorites") { payload.fav_name = favName || ""; }
+      if (page) payload.page = page;
+      const resp = await fetch("/api/download/video", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const data = await resp.json();
+      if (data.error) {
+        await askNotice({ message: data.error });
+        return false;
+      }
+      if (data.already_active) {
+        // 后端已有同目标的进行中任务（重复提交/请求中断后重试）
+        if (data.task_id) taskItemMap[data.task_id] = { type: "video", id: bvid, title };
+        if (!silent) showToast("该内容正在下载中，已跳过重复提交");
+        toggleDownloadPanel(true);
+        startPolling();
+        return false;
+      }
+      if (data.already_downloaded) {
+        // 已下载过，标记并刷新列表
+        markDownloaded("0", bvid);
+        rerenderCurrentTab();
+        return false;
+      }
+      // 记录任务ID→项目映射，下载成功后才标记
+      if (data.task_id) {
+        taskItemMap[data.task_id] = { type: "video", id: bvid, title };
+      }
+      toggleDownloadPanel(true);
+      startPolling();
+      return true;
+    } catch (e) {
+      await askNotice({ message: "下载请求失败: " + e.message });
+      return false;
+    }
+  } finally {
+    dlInflightKeys.delete(inflightKey);
   }
 }
 
@@ -1597,42 +1617,59 @@ async function downloadDynamic(dynamic, silent, page) {
     await askNotice({ message: "动态数据已失效，请刷新后重试" });
     return false;
   }
-  // 映射到下载类型标签（联合投稿为独立下载分类，和 TAB 栏筛选胶囊一致）
-  const label = getDynDownloadLabel(dynamic);
-  if (!checkDownloadType(label, dynamic.charge_only, silent)) {
-    if (silent) return false;
-    if (!(await askForceDownload(dynamic.charge_only ? "充电专属" : label))) return false;
-  }
-  const username = currentData ? currentData.user.name : "未知UP主";
-  try {
-    const payload = { dynamic, username, cookie, uid: currentData ? currentData.user.uid : "", qn: getVideoQn(), self_name: (typeof selfInfo !== "undefined" && selfInfo.name) ? selfInfo.name : "" };
-    if (page) payload.page = page;
-    const resp = await fetch("/api/download/dynamic", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    if (!resp.ok) throw new Error("HTTP " + resp.status);
-    const data = await resp.json();
-    if (data.error) {
-      await askNotice({ message: data.error });
-      return false;
-    }
-    if (data.already_downloaded) {
-      markDownloaded(dynamic.id, "0");
-      rerenderCurrentTab();
-      return false;
-    }
-    // 记录任务ID→项目映射，下载成功后才标记
-    if (data.task_id) {
-      taskItemMap[data.task_id] = { type: "dynamic", id: dynamic.id, bvid: dynamic.bvid || "0", title: dynamic.title || dynamic.text?.slice(0, 30) };
-    }
-    toggleDownloadPanel(true);
-    startPolling();
-    return true;
-  } catch (e) {
-    await askNotice({ message: "下载请求失败: " + e.message });
+  const inflightKey = "d:" + String(dynamic.id || dynamic.bvid || "") + (page ? "#P" + page : "");
+  if (dlInflightKeys.has(inflightKey)) {
+    if (!silent) showToast("正在提交下载请求，请稍候…");
     return false;
+  }
+  dlInflightKeys.add(inflightKey);
+  try {
+    // 映射到下载类型标签（联合投稿为独立下载分类，和 TAB 栏筛选胶囊一致）
+    const label = getDynDownloadLabel(dynamic);
+    if (!checkDownloadType(label, dynamic.charge_only, silent)) {
+      if (silent) return false;
+      if (!(await askForceDownload(dynamic.charge_only ? "充电专属" : label))) return false;
+    }
+    const username = currentData ? currentData.user.name : "未知UP主";
+    try {
+      const payload = { dynamic, username, cookie, uid: currentData ? currentData.user.uid : "", qn: getVideoQn(), self_name: (typeof selfInfo !== "undefined" && selfInfo.name) ? selfInfo.name : "" };
+      if (page) payload.page = page;
+      const resp = await fetch("/api/download/dynamic", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const data = await resp.json();
+      if (data.error) {
+        await askNotice({ message: data.error });
+        return false;
+      }
+      if (data.already_active) {
+        if (data.task_id) taskItemMap[data.task_id] = { type: "dynamic", id: dynamic.id, bvid: dynamic.bvid || "0", title: dynamic.title || dynamic.text?.slice(0, 30) };
+        if (!silent) showToast("该内容正在下载中，已跳过重复提交");
+        toggleDownloadPanel(true);
+        startPolling();
+        return false;
+      }
+      if (data.already_downloaded) {
+        markDownloaded(dynamic.id, "0");
+        rerenderCurrentTab();
+        return false;
+      }
+      // 记录任务ID→项目映射，下载成功后才标记
+      if (data.task_id) {
+        taskItemMap[data.task_id] = { type: "dynamic", id: dynamic.id, bvid: dynamic.bvid || "0", title: dynamic.title || dynamic.text?.slice(0, 30) };
+      }
+      toggleDownloadPanel(true);
+      startPolling();
+      return true;
+    } catch (e) {
+      await askNotice({ message: "下载请求失败: " + e.message });
+      return false;
+    }
+  } finally {
+    dlInflightKeys.delete(inflightKey);
   }
 }
 
@@ -2509,9 +2546,18 @@ async function pollStatus() {
     }
     // 检查是否有任务完成，只有真正完成（status=done）才标记已下载
     let needRefresh = false;
+    let needIndexSync = false;
     for (const [taskId, task] of Object.entries(downloadTasks)) {
       const mapping = taskItemMap[taskId];
-      if (!mapping) continue;
+      if (!mapping) {
+        // 页面刷新/重载前提交的任务：本地没有 task_id → 项目映射。
+        // 完成后（或终态）需要重新拉一次已下载索引，才能把卡片上的「下载」刷成「已下载」。
+        if (task.status === "done" && task.type !== "live" && !doneTasksNoMappingHandled.has(taskId)) {
+          doneTasksNoMappingHandled.add(taskId);
+          needIndexSync = true;
+        }
+        continue;
+      }
       if (task.status === "done" && !mapping.done) {
         // 下载成功，标记为已下载
         const mid = String(mapping.id);
@@ -2540,6 +2586,24 @@ async function pollStatus() {
       }
     }
     renderDownloadPanel();
+    if (needIndexSync) {
+      // 后端会先把任务标成 done（下载器内）再写下载历史，两者之间有短暂时间差。
+      // 用增量方式多补拉几次新写入的已下载键（after_id 游标，常态只回新增行），
+      // 命中后即可把卡片上的「下载」刷成「已下载」。
+      [0, 1500, 5000].forEach((delay) => {
+        setTimeout(() => {
+          refreshDownloadedIndex().then(() => {
+            if (currentTab === "videos") {
+              refreshVideoDownloadedBadges();
+            } else if (currentTab === "dynamics") {
+              refreshDynDownloadedBadges();
+            } else if (selfActive) {
+              refreshSelfDownloadedBadges();
+            }
+          });
+        }, delay);
+      });
+    }
     // 有任务状态变化时刷新列表（按当前所在视图：我的视图用 switchSelfTab，UP主视图用 switchTab）
     if (needRefresh) {
       // 轮询只做「卡片级已下载徽标就地更新」，绝不整页重绘，避免干扰翻页/滚动/筛选。
@@ -3826,6 +3890,43 @@ async function toggleLiveRecord(uid) {
   markAutoUidsDirty();
   renderAutoList();
   if (turningOn) {
+    // 逐 UP 的「录播」标记只是名单，真正自动录制还受「直播录制」里的全局总开关控制。
+    // 总开关没开时，这里明确提示并让用户一键开启，避免「按钮亮了但开播不录」的错觉。
+    try {
+      let cfg = (liveStatusInfo && liveStatusInfo.config) || null;
+      if (!cfg) {
+        const sr = await fetch("/api/live/status");
+        if (sr.ok) {
+          const sd = await sr.json();
+          if (sd && sd.ok) {
+            liveStatusInfo = sd;
+            cfg = sd.config || null;
+          }
+        }
+      }
+      if (!cfg || !cfg.live_record_enabled) {
+        const ok = await askConfirm({
+          title: "自动录播总开关未开启",
+          message: "已为这个 UP 打开录播标记，但「直播录制」里的总开关还没开启，开播后不会自动录制。",
+          foot: "现在开启总开关后，所有在监控列表里标记了「录播」的 UP 开播时都会自动录制。",
+          okText: "现在开启",
+        });
+        if (ok) {
+          const cr = await fetch("/api/live/config", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ live_record_enabled: true }),
+          });
+          const cd = await cr.json();
+          if (cd && cd.ok) {
+            if (liveStatusInfo) liveStatusInfo.config = cd.config;
+            showToast("已开启自动录播总开关");
+            kickLivePoll();
+          } else {
+            showToast("总开关开启失败：" + ((cd && cd.error) || "未知错误"));
+          }
+        }
+      }
+    } catch (e) { /* 查不到状态不影响下面的立即开录尝试 */ }
     // 打开后立刻试一次：若他此刻正在直播，马上开录，不用等下一次定时检查
     try {
       const r = await fetch("/api/live/start", {

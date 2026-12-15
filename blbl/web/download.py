@@ -8,9 +8,16 @@
 
 from __future__ import annotations
 
+import threading
+
 from ..core.bindutil import bind_namespace
 
 _NAMES = ('DEFAULT_USER', 'STATE', 'TASK_ACTIVE_STATUS', '_DEFAULT_QN', 'cancel_task', 'clear_cancel', 'db', 'download_tasks', 'get_task', 'load_config', 'snapshot_tasks', 'submit_download', 'tasks_lock', 'update_task')
+
+# 活跃任务去重 + 入队的串行化锁：两个并发请求同时通过去重检查后都入队，
+# 会留下两条同目标的任务。只在「再查一次 + submit」这一小段持锁，
+# 不包含预检网络请求，避免把提交拖慢。
+_DL_SUBMIT_LOCK = threading.Lock()
 
 
 def bind(ns):
@@ -20,6 +27,50 @@ def bind(ns):
 
 class DownloadMixin:
     """下载提交/取消/重试/清理 的 HTTP 接口（混入 Handler）。"""
+
+    @staticmethod
+    def _dl_dedupe_keys(params, kind):
+        """给一条任务的 params 计算「同一目标」去重键集合（含分P，整视频与单集互不影响）。
+
+        video 任务：v:<bvid>[#p<n>]
+        dynamic 任务：d:<动态id>[#p<n>]；若带 bvid 再加一个 v:<bvid>[#p<n>]，
+        这样动态视频与同 bvid 的视频下载也能互相去重。
+        """
+        params = params or {}
+        page = params.get("page")
+        suffix = f"#p{page}" if page else ""
+        keys = set()
+        if kind == "video" or params.get("task_type") == "video":
+            bvid = str(params.get("bvid") or "")
+            if bvid:
+                keys.add("v:" + bvid + suffix)
+            return keys
+        dyn = params.get("dynamic") or {}
+        did = str(dyn.get("id") or "")
+        if did:
+            keys.add("d:" + did + suffix)
+        bvid = str(dyn.get("bvid") or "")
+        if bvid:
+            keys.add("v:" + bvid + suffix)
+        return keys
+
+    def _find_active_dup(self, target_keys):
+        """在活跃任务里找与 target_keys 有交集的同目标任务，返回 task_id 或 ""。"""
+        target_keys = set(target_keys or ())
+        if not target_keys:
+            return ""
+        for tid, ot in snapshot_tasks(public=False).items():
+            if ot.get("status") not in TASK_ACTIVE_STATUS:
+                continue
+            ttype = ot.get("type") or ""
+            if ttype == "live":
+                continue
+            kind = "video" if ttype == "video" else "dynamic"
+            if kind == "dynamic" and not (ot.get("params") or {}).get("dynamic"):
+                continue
+            if self._dl_dedupe_keys(ot.get("params") or {}, kind) & target_keys:
+                return tid
+        return ""
 
     def _api_download_video(self, data):
         """发起视频下载（进入并发队列）。支持 page 参数只下载指定分P。"""
@@ -47,6 +98,17 @@ class DownloadMixin:
                 self._json({"task_id": "", "already_downloaded": True})
                 return
 
+        # 活跃任务去重：同一视频/分P已在排队或下载中时复用原任务，避免重复入队。
+        # 也覆盖「请求发出后客户端断开（499）、用户又点一次」的场景。
+        _dup_keys = set()
+        _suffix = f"#p{page}" if page else ""
+        if bvid:
+            _dup_keys.add("v:" + str(bvid) + _suffix)
+        _dup = self._find_active_dup(_dup_keys)
+        if _dup:
+            self._json({"task_id": _dup, "already_active": True})
+            return
+
         # 下载前预检 SESSDATA 有效性（过期直接提示，避免白等）
         err = self._preflight_check(cookie)
         if err:
@@ -63,7 +125,12 @@ class DownloadMixin:
             "fav_name": data.get("fav_name") or "",       # 收藏夹名字（仅 favorites 来源，用于二级子目录）
             "user": DEFAULT_USER,                                # 下载归属用户（历史写入与去重都按它）
         }
-        task_id = submit_download("video", params)
+        with _DL_SUBMIT_LOCK:
+            _dup = self._find_active_dup(_dup_keys)
+            if _dup:
+                self._json({"task_id": _dup, "already_active": True})
+                return
+            task_id = submit_download("video", params)
         self._json({"task_id": task_id})
     def _api_download_dynamic(self, data):
         """发起动态下载（进入并发队列）"""
@@ -92,6 +159,18 @@ class DownloadMixin:
             self._json({"task_id": "", "already_downloaded": True})
             return
 
+        # 活跃任务去重（同视频/同动态/同分P复用原任务）
+        _dup_keys = set()
+        _suffix = f"#p{page}" if page else ""
+        if dynamic_id and dynamic_id != "unknown":
+            _dup_keys.add("d:" + str(dynamic_id) + _suffix)
+        if bvid:
+            _dup_keys.add("v:" + str(bvid) + _suffix)
+        _dup = self._find_active_dup(_dup_keys)
+        if _dup:
+            self._json({"task_id": _dup, "already_active": True})
+            return
+
         # 下载前预检 SESSDATA 有效性（过期直接提示，避免白等）
         err = self._preflight_check(cookie)
         if err:
@@ -109,7 +188,12 @@ class DownloadMixin:
             "task_type": type_label, "page": page or None,
             "user": DEFAULT_USER,                                # 下载归属用户（历史写入与去重都按它）
         }
-        task_id = submit_download("dynamic", params)
+        with _DL_SUBMIT_LOCK:
+            _dup = self._find_active_dup(_dup_keys)
+            if _dup:
+                self._json({"task_id": _dup, "already_active": True})
+                return
+            task_id = submit_download("dynamic", params)
         self._json({"task_id": task_id})
     def _api_cancel_task(self, data):
         """取消一条进行中/排队的下载任务。"""
