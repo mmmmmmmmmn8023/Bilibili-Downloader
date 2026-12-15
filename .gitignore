@@ -29,6 +29,7 @@
 !/blbl/liverecord.py
 !/blbl/state.py
 !/blbl/dynbuf.py
+!/blbl/autodl.py
 
 # ---- blbl/web/ 子包：路由表 / BaseHandler / 业务 mixin ----
 # 白名单模式下目录与其中每个文件都要放行，否则 git 完全看不见它们

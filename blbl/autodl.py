@@ -1,0 +1,518 @@
+# -*- coding: utf-8 -*-
+"""autodl.py - 自动化下载后台线程（A.8 下半）。
+
+从 server.py 搬出 11 个函数（469 行）+ 8 个模块状态/常量：
+
+  _auto_log / _auto_log_lock / _auto_check_lock / _auto_schedule_lock
+  DEFAULT_AUTO_INTERVAL / MIN_AUTO_INTERVAL
+  _auto_fail_count / _auto_fail_time
+
+状态只在 autodl 函数内使用（已核实无外部引用），随函数一起搬入本模块。
+外部依赖（server.py 的 STATE、load_config、_logger、_server_base_url 等，
+以及 dynbuf 的 _auto_content_label）由 server.py 末尾调用 bind(globals())
+注入本模块全局，方法体一字未改。
+"""
+
+from __future__ import annotations
+
+import threading
+
+_NAMES = ('BilibiliAPI', 'DEFAULT_DOWNLOAD_TYPES', 'DEFAULT_USER', 'STATE', '_auto_content_label', '_current_access_token', '_logger', '_mask_secret', '_mask_webhook', '_server_base_url', 'db', 'dyn_folder_type_from_dynamic', 'json', 'load_config', 'time', 'urllib')
+
+
+def bind(ns):
+    """把 server.py 的命名空间挂进本模块（只挂方法体真正用到的名字）。"""
+    g = globals()
+    for name in _NAMES:
+        if name in ns:
+            g[name] = ns[name]
+
+
+# ---- 自动化下载实时日志缓冲（前端轮询拉取）----
+_auto_log = []            # 最近日志，元素 {"id","ts","msg","level"}
+
+_auto_log_lock = threading.Lock()
+# 串行化所有"检查"操作（手动检查 / 立即检查 / 定期检查），避免并发线程同时下载同一UP
+# 导致重复下载、历史误判和 part 文件/视频流竞争（[Errno 2] / "视频流文件不存在"）。
+_auto_check_lock = threading.Lock()
+
+# 后台定时调度器：单用户版只有一条 Timer。
+_auto_schedule_lock = threading.Lock()
+
+DEFAULT_AUTO_INTERVAL = 1800    # 默认 30 分钟
+MIN_AUTO_INTERVAL = 300         # 最短 5 分钟，防止误设过短触发风控
+
+# 单 UP 主自动检查连续失败计数（用于风控冷却退避，见 _auto_download_up）
+_auto_fail_count = {}
+_auto_fail_time = {}
+
+
+def _safe_auto_interval(cfg):
+    """安全解析自动检查间隔：非法值回落到默认值，不让一次手滑毁掉整条调度链。"""
+    try:
+        v = int(cfg.get("auto_interval", DEFAULT_AUTO_INTERVAL) or DEFAULT_AUTO_INTERVAL)
+        return max(MIN_AUTO_INTERVAL, v)
+    except Exception:
+        try:
+            auto_log(f"auto_interval 配置非法（{cfg.get('auto_interval')!r}），已回落到 {DEFAULT_AUTO_INTERVAL} 秒", "warn")
+        except Exception:
+            pass
+        return DEFAULT_AUTO_INTERVAL
+def _sanitize_auto_uids(uids):
+    """清洗监控列表：只保留数字 UID、去重保序、忽略空项/畸形结构。
+
+    前端虽已做正则校验，但 /api/config 可被脚本直接调用，
+    后端必须自己把关，否则 "abc" / {"uid": "../x"} 会打进 B站接口。
+    """
+    out, seen = [], set()
+    for u in uids or []:
+        v = u.get("uid") if isinstance(u, dict) else u
+        v = str(v or "").strip()
+        if not v.isdigit() or v in seen:
+            continue
+        seen.add(v)
+        if isinstance(u, dict):
+            item = dict(u)
+            item["uid"] = v
+            out.append(item)
+        else:
+            out.append(v)
+    return out
+def _auto_notify(cfg, label, total_new):
+    """自动检查结束后推送通知到微信（企业微信群机器人）。
+
+    配置 wecom_webhook（企业微信群机器人的 webhook 完整 URL，含 ?key= 参数）。
+    未配置则静默跳过。发送失败只记日志，不影响检查主流程。
+
+    企业微信群机器人消息接口：
+      POST https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=<KEY>
+      请求体 {"msgtype": "text", "text": {"content": "..."}}
+      响应 {"errcode": 0, "errmsg": "ok"}（0=成功）
+    """
+    webhook = str(cfg.get("wecom_webhook") or "").strip()
+    if not webhook:
+        return
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    content = f"[{label}] 自动下载完成\n时间：{now}\n本次新增：{total_new} 条"
+    # 日志里绝不落 webhook key 明文：只保留 host + 打码的 key
+    masked = _mask_webhook(webhook)
+    try:
+        body = json.dumps({
+            "msgtype": "text",
+            "text": {"content": content},
+        }, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            webhook, data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            resp_data = json.loads(resp.read().decode("utf-8"))
+        if resp_data.get("errcode") == 0:
+            auto_log(f"通知已发送(企业微信机器人 {masked})")
+        else:
+            auto_log(f"通知发送失败(企业微信 {masked}) errcode={resp_data.get('errcode')} "
+                     f"errmsg={_mask_secret(str(resp_data.get('errmsg') or ''))}", "error")
+    except Exception as e:
+        auto_log(f"通知发送失败(企业微信 {masked}): {_mask_secret(str(e)[:300])}", "error")
+def _do_auto_check(label="定时检查"):
+    """执行一次完整的自动化检查（所有启用 UP 主）。
+    供手动触发和定时调度共用，内部加锁保证串行。
+    label: 日志前缀（"手动检查"/"定时检查"）。
+    """
+
+    if not _auto_check_lock.acquire(timeout=300):
+        auto_log("上一次自动化检查仍在执行（超过 5 分钟），跳过本次", "warn")
+        return
+    STATE.auto_busy = True
+    # 先给默认值：下面 try 里若在赋值前就抛异常（load_config 读库失败等），
+    # 后面的通知块仍能拿到 cfg / total_new，不会因 NameError 被裸 except 吞掉。
+    cfg = {}
+    total_new = 0
+    try:
+        cfg = load_config()
+        uids = _sanitize_auto_uids(cfg.get("auto_uids") or [])
+        if not uids:
+            auto_log("监控列表为空或全部无效，跳过检查")
+            return
+        cookie = cfg.get("sessdata", "")
+        proxy = cfg.get("proxy", "")
+        # 没有 Cookie 就别打接口：匿名请求 B站基本直接回 412，
+        # 定时任务一天几百次会把出口 IP 的风控分刷上去，还什么都没查到。
+        if not cookie:
+            auto_log("%s 跳过：未配置 B站 Cookie，请先到「账号」里扫码登录" % label, "warn")
+            return
+        # 注：拉动态列表不下载，speed_limit 对 fetch_dynamics_batch 无意义，故不传（下载由 _run_download 内部另行读取）。
+        api = BilibiliAPI(cookie, proxy=proxy)
+        seen = set()
+        total_new = 0
+        for u in uids:
+            if not isinstance(u, dict):
+                uid = str(u) if u else ""
+                uname = uid
+            else:
+                if not u.get("enabled", True):
+                    continue
+                uid = u.get("uid", "")
+                uname = u.get("name", uid)
+            if uid:
+                auto_log(f"{label} {uname}({uid})")
+                total_new += _auto_download_up(api, uid, uname, seen)
+        # 直播录制：检查完动态后，顺带过一遍「勾了录直播」的监控 UP。
+        # 放在同一轮里做，复用已有检查周期，不额外增加调度链；
+        # 独立 try —— 直播接口/ffmpeg 出错不能影响动态检查的结果与通知。
+        try:
+            if STATE.LIVEREC is not None and cfg.get("live_record_enabled"):
+                started = STATE.LIVEREC.poll_live_states(uids)
+                if started:
+                    auto_log(f"{label}：检测到 {started} 个 UP 主开播，已自动开始录制")
+        except Exception as e:
+            auto_log(f"{label}直播检测失败: {e}", "error")
+        auto_log(f"{label}完成，本次新增 {total_new} 条")
+    except Exception as e:
+        auto_log(f"{label}异常: {e}", "error")
+    finally:
+        _auto_check_lock.release()
+        STATE.auto_busy = False
+    # 完成通知必须放在检查锁外：每条 webhook 可能同步等待 10 秒，
+    # 放在锁内会把后续所有定时/手动检查一起堵住。
+    try:
+        _auto_notify(cfg, label, total_new)
+    except Exception as e:
+        # 不 raise（通知失败不该影响调度链），但要留痕：
+        # 裸 except: pass 会让「通知为什么没发」永远查不到原因。
+        auto_log(f"完成通知发送异常: {e}", "error")
+def _schedule_next_check():
+    """安排下一次定时检查（由前一次检查完成时调用，形成闭环）。单用户版只有一条链。"""
+
+    try:
+        cfg = load_config()
+        if not cfg.get("auto_schedule_enabled", False):
+            auto_log("定时检查已关闭，停止调度")
+            with _auto_schedule_lock:
+                t = STATE.auto_schedule_timer
+                STATE.auto_schedule_timer = None
+                if t and t is not True:
+                    t.cancel()
+            return
+        interval = _safe_auto_interval(cfg)
+        with _auto_schedule_lock:
+            old = STATE.auto_schedule_timer
+            if old and old is not True:
+                old.cancel()  # 换掉旧 Timer，避免重入时出现两条链
+            t = threading.Timer(interval, _run_scheduled_check)
+            t.daemon = True
+            STATE.auto_schedule_timer = t
+            t.start()
+        auto_log(f"下一次定时检查: {interval // 60} 分钟后")
+    except Exception as e:
+        with _auto_schedule_lock:
+            t = STATE.auto_schedule_timer
+            STATE.auto_schedule_timer = None
+            if t and t is not True:
+                t.cancel()
+        auto_log(f"安排定时检查失败：{e}", "error")
+def _run_scheduled_check():
+    """定时器回调：执行检查，无论成功失败都安排下一次（异常不终结调度链）。"""
+    try:
+        _do_auto_check(label="定时检查")
+    except Exception as e:
+        auto_log(f"定时检查异常：{e}", "error")
+    finally:
+        # 关键：即便本次检查抛异常，也要重新排下一次，否则整条链永久静默停摆
+        try:
+            _schedule_next_check()
+        except Exception as e:
+            auto_log(f"重建定时检查失败：{e}", "error")
+def start_auto_scheduler():
+    """启动定时检查调度器（由 main() 调用），幂等。单用户版只检查 default 配置一次。"""
+
+    cfg = load_config()
+    if not cfg.get("auto_schedule_enabled", False):
+        # 明确打一行：否则日志里只有「下一次定时检查」消失，运维无法分清
+        # 是「被关掉了」还是「调度链断了」。
+        auto_log("定时检查未启用（auto_schedule_enabled=false），不启动调度")
+        return
+    with _auto_schedule_lock:
+        if STATE.auto_schedule_timer:
+            return
+        STATE.auto_schedule_timer = True  # 占位，防重入
+    # 首次不立即检查，等一个间隔后再开始（避免启动时立即消耗请求额度）
+    _schedule_next_check()
+def stop_auto_scheduler():
+    """停止定时检查调度器。"""
+
+    with _auto_schedule_lock:
+        t = STATE.auto_schedule_timer
+        STATE.auto_schedule_timer = None
+        if t and t is not True:
+            t.cancel()
+def auto_log(msg, level="info"):
+    """记录一条自动化日志：同时输出到控制台/文件、存入环形缓冲供前端轮询展示"""
+
+    with _auto_log_lock:
+        STATE.auto_log_seq += 1
+        _auto_log.append({
+            "id": STATE.auto_log_seq,
+            "ts": time.strftime("%H:%M:%S"),
+            "msg": msg,
+            "level": level,
+        })
+        # 仅保留最近 1000 条，避免内存无限增长
+        if len(_auto_log) > 1000:
+            del _auto_log[:len(_auto_log) - 1000]
+    if level == "error":
+        _logger.error(msg)
+    else:
+        _logger.info(msg)
+def _auto_submit(kind, params, retry_on_full=True):
+    """通过内部 HTTP 复用统一下载队列（与前端点击下载走完全相同的代码路径）。
+
+    这样自动下载也能：进「下载任务」面板（可见 / 可取消 / 重试）、使用全局画质 / 文件夹 /
+    文件设置、独立缓存目录、与手动下载行为完全一致。
+    kind: 'video' | 'dynamic'。server 是 ThreadingHTTPServer，内部 HTTP 自调用会开新线程处理，
+    不会死锁。
+
+    地址不再写死 127.0.0.1:8000，而是走 _server_base_url()（PORT 由 env/config 解析，
+    绑定后以真实端口回填），因此改端口不会再让自动下载静默全挂。
+    """
+    url = f"{_server_base_url()}/api/download/{kind}"
+    data = json.dumps(params, ensure_ascii=False).encode("utf-8")
+
+    def _do_post():
+        # 自带 X-Access-Token：非回环监听时 _guard 只认令牌，
+        # 自调用没有浏览器注入的头，不带令牌会被 401 挡住（自动下载静默全挂）。
+        headers = {"Content-Type": "application/json"}
+        _tok = _current_access_token()
+        if _tok:
+            headers["X-Access-Token"] = _tok
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+            try:
+                payload = json.loads(raw) if raw else {}
+            except Exception:
+                payload = {}
+            if payload.get("error"):
+                auto_log(f"自动提交被拒绝({kind}): {payload['error']}", "error")
+                return False
+            if payload.get("already_downloaded"):
+                # 已存在（多因历史归错 default）——不是失败，但不该记成「本次新增」
+                return False
+            if not payload.get("task_id"):
+                auto_log(f"自动提交未获得任务ID({kind}): {raw[:200]}", "error")
+                return False
+            return True
+
+    try:
+        return _do_post()
+    except urllib.error.HTTPError as e:
+        # 队列满：做 1 次轻量延迟重试（其他错误直接失败）
+        if retry_on_full and getattr(e, "code", 0) == 429:
+            auto_log(f"自动提交队列已满({kind})，2 秒后重试 1 次")
+            time.sleep(2)
+            try:
+                return _do_post()
+            except Exception as e2:
+                auto_log(f"自动提交下载重试失败({kind}): {e2}", "error")
+                return False
+        auto_log(f"自动提交下载失败({kind}): {e}", "error")
+        return False
+    except Exception as e:
+        auto_log(f"自动提交下载失败({kind}): {e}（服务地址 {_server_base_url()}）", "error")
+        return False
+def _auto_download_up(api, uid, uname, seen=None):
+    """自动下载UP主的最新内容（遵循下载类型设置）。
+    逐批检查，遇到全部已下载的批就停止，不继续向后翻。
+    seen: 本次检查的去重集合（跨UP主共享）。
+    """
+    if seen is None:
+        seen = set()
+    _user = DEFAULT_USER
+    try:
+        cfg = load_config()
+        types = cfg.get("download_types") if "download_types" in cfg else list(DEFAULT_DOWNLOAD_TYPES)
+        cookie = cfg.get("sessdata", "")
+        # 风控冷却：连续失败达到阈值则该 UP 冷却 N 分钟，本次跳过（避免被风控时全量狂打）
+        cooldown_min = int(cfg.get("auto_cooldown_minutes", 30) or 0)
+        # 多 P 集数上限：0 表示不限（仅视频类生效）
+        max_pages = int(cfg.get("max_pages", 0) or 0)
+
+        # 起始日期过滤
+        cutoff_end = None
+        cd = cfg.get("auto_cutoff_date", "")
+        if cd:
+            try:
+                from datetime import datetime
+                cutoff_end = datetime.strptime(cd, "%Y-%m-%d").timestamp() + 86400
+            except Exception:
+                pass
+
+        # —— 风控冷却检查 ——
+        if cooldown_min > 0 and uid in _auto_fail_time:
+            last_fail = _auto_fail_time[uid]
+            fails = _auto_fail_count.get(uid, 0)
+            if fails >= 3 and (time.time() - last_fail) < cooldown_min * 60:
+                auto_log(f"{uname}({uid}): 近期连续失败 {fails} 次，冷却中（{cooldown_min} 分钟），本次跳过")
+                return 0
+            elif fails >= 3 and (time.time() - last_fail) >= cooldown_min * 60:
+                # 冷却结束，重置计数再试
+                _auto_fail_count[uid] = 0
+                _auto_fail_time.pop(uid, None)
+
+        offset = ""
+        total_new = 0
+        empty_batch_count = 0  # 连续空批计数，稳定后停止
+
+        for batch_no in range(1, 51):  # 安全上限 50 批
+            dyns, next_offset, has_more = api.fetch_dynamics_batch(uid, offset)
+            if not dyns:
+                empty_batch_count += 1
+                if empty_batch_count >= 3:
+                    break
+                if not has_more:
+                    break
+                offset = next_offset or ""
+                if not offset:
+                    break
+                continue
+
+            empty_batch_count = 0
+            # cutoff_date 早停：整批动态都比截止日期还老时，后续批次只会更老，
+            # 直接停。否则这些批全被日期过滤 → passed_filter=False → 一路翻满 50 批，
+            # 每轮每 UP 空打 50 次接口，既费额度又极易触发风控。
+            all_older_than_cutoff = False
+            if cutoff_end is not None and dyns:
+                _times = [int(d.get("timestamp") or 0) for d in dyns]
+                if _times and max(_times) <= cutoff_end:
+                    all_older_than_cutoff = True
+            # passed_filter：本批是否有「通过类型+日期过滤」的动态。
+            # 与旧版 batch_all_old（是否有提交下载）不同 —— 即便本批全因类型/日期被跳过，
+            # 只要确实扫到了「该类型/日期范围内」的动态，就不应误判整批已下载而 break，
+            # 否则可能漏掉排在批后面、真正通过过滤的新内容。
+            passed_filter = False
+            sub_new = 0
+
+            for d in dyns:
+                dtype = d.get("type", "")
+                # 类型标签：统一走 _auto_content_label，与监控胶囊的计数口径一致
+                label = _auto_content_label(d)
+
+                # 日期过滤
+                if cutoff_end is not None:
+                    pub_ts = d.get("timestamp") or 0
+                    if not pub_ts or int(pub_ts) <= cutoff_end:
+                        continue
+                # 类型过滤
+                if label not in types:
+                    continue
+
+                # 已通过类型+日期过滤，标记本批确有相关内容（用于「提前停」判据）
+                passed_filter = True
+
+                # 去重检查（按归属用户）
+                is_old = False
+                if dtype == "video" and d.get("bvid"):
+                    is_old = db.is_downloaded(data_dyid=str(d.get("id", "")), bvid=str(d.get("bvid", "")), user=_user)
+                elif dtype == "forward" and d.get("bvid"):
+                    is_old = db.is_downloaded(data_dyid=str(d.get("id", "")), bvid=str(d.get("bvid", "")), user=_user)
+                else:
+                    did = d.get("id", "")
+                    is_old = bool(did) and db.is_downloaded(data_dyid=did, user=_user)
+
+                if is_old:
+                    continue
+
+                sub_new += 1
+
+                # --- 提交下载 ---
+                if dtype == "video" and d.get("bvid"):
+                    bvid = d["bvid"]
+                    # 原创视频与转发视频用不同 key 区分，避免互相“吃掉”下载
+                    key = ("video", bvid)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    params = {
+                        "dynamic": d,
+                        "title": (d.get("title") or d.get("text") or "")[:30],
+                        "username": uname, "uid": uid, "cookie": cookie,
+                        "task_type": "dynamic", "max_pages": max_pages,
+                        "user": DEFAULT_USER,
+                    }
+                    if _auto_submit("dynamic", params):
+                        auto_log(f"{label} 已提交下载: {bvid} {d.get('title','')}")
+                        total_new += 1
+                    else:
+                        auto_log(f"{label} 提交失败: {bvid}", "error")
+                elif dtype == "forward" and d.get("bvid"):
+                    bvid = d["bvid"]
+                    key = ("forward", bvid)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    params = {
+                        "bvid": bvid,
+                        "title": d.get("title", ""),
+                        "username": uname, "uid": uid,
+                        "dynType": dyn_folder_type_from_dynamic(d),
+                        "cookie": cookie, "task_type": "video", "max_pages": max_pages,
+                        "user": DEFAULT_USER,
+                    }
+                    if _auto_submit("video", params):
+                        auto_log(f"{label} 已提交下载: {bvid} {d.get('title','')}")
+                        total_new += 1
+                    else:
+                        auto_log(f"{label} 提交失败: {bvid}", "error")
+                else:
+                    did = d.get("id", "")
+                    key = ("dyn", str(did))
+                    if not did or key in seen:
+                        continue
+                    seen.add(key)
+                    params = {
+                        "dynamic": d,
+                        "title": (d.get("title") or d.get("text") or "")[:30],
+                        "username": uname, "uid": uid, "cookie": cookie,
+                        "task_type": "dynamic", "max_pages": max_pages,
+                        "user": DEFAULT_USER,
+                    }
+                    if _auto_submit("dynamic", params):
+                        auto_log(f"{label} 已提交下载: {did}")
+                        total_new += 1
+                    else:
+                        auto_log(f"{label} 提交失败: {did}", "error")
+
+            # 整批扫完：若本批「有通过过滤的动态、且全部已下载」，则后续批次更老 -> 提前停止。
+            # 注意判据是 passed_filter（而非“有提交下载”）—— 即便本批全因去重/已下载被跳过，
+            # 只要它确属该类型+日期范围，就说明已扫到历史边界；反之若整批都被类型/日期过滤掉
+            # （passed_filter=False），则不提前停，继续翻页找真正的目标内容。
+            if all_older_than_cutoff:
+                auto_log(f"{uname}({uid}): 第 {batch_no} 批均早于截止日期，停止继续扫描")
+                break
+            if passed_filter and sub_new == 0 and dyns:
+                auto_log(f"{uname}({uid}): 第 {batch_no} 批均为已下载内容，停止继续扫描")
+                break
+
+            if not has_more or not next_offset:
+                auto_log(f"{uname}({uid}): 已翻到底，共 {total_new} 条新内容")
+                break
+
+            offset = next_offset
+            time.sleep(0.3)
+
+        # 成功扫完（无论是否有新内容都算本次成功），清除该 UP 失败计数
+        _auto_fail_count[uid] = 0
+        _auto_fail_time.pop(uid, None)
+
+        if total_new == 0:
+            auto_log(f"{uname}({uid}): 无新内容")
+
+        return total_new
+
+    except Exception as e:
+        auto_log(f"获取动态失败 uid={uid}: {e}", "error")
+        # 记录风控/接口失败，用于冷却退避
+        _auto_fail_count[uid] = _auto_fail_count.get(uid, 0) + 1
+        _auto_fail_time[uid] = time.time()
+        return 0
