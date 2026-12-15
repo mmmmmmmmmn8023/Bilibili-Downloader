@@ -62,7 +62,3 @@
 !/.github/workflows/
 /.github/workflows/*
 !/.github/workflows/release.yml
-
-# ---- 开发文档（放 .github/ 下，不会被 git archive 打进发行包）----
-!/.github/REFACTOR-MEMO.md
-!/.github/SERVER-SPLIT-MEMO.md
