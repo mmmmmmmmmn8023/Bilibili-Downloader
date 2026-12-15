@@ -62,3 +62,4 @@
 !/.github/workflows/
 /.github/workflows/*
 !/.github/workflows/release.yml
+!/.github/workflows/ci.yml

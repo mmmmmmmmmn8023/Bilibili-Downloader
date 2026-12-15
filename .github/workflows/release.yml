@@ -9,97 +9,21 @@ name: 打包发布（服务器版 + 本地版）
 #
 # 本 workflow 不用任何第三方 action（仓库策略限制只能用自己的 action）：
 # checkout 用 git 命令 + 预装的 gh CLI 完成，发布也走 gh release 命令。
+# 日常代码检查见 ci.yml。
 
 on:
   push:
-    branches:
-      - '**'
     tags:
       - 'v*'
-  pull_request:
   workflow_dispatch:          # 支持手动触发（不依赖 tag）
 
 permissions:
-  contents: read
+  contents: write             # 创建 Release + 上传附件
 
 jobs:
-  check:
-    name: 静态检查与启动冒烟
-    runs-on: ubuntu-latest
-    steps:
-      - name: 拉取代码（git 命令替代 actions/checkout）
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          git init -q
-          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          git fetch -q --depth 1 origin "${GITHUB_SHA}" || git fetch -q --depth 1 origin "${GITHUB_REF}"
-          git checkout -q FETCH_HEAD
-
-      - name: 安装依赖
-        run: |
-          python3 -m pip install --upgrade pip
-          python3 -m pip install -r requirements.txt
-
-      - name: 语法编译
-        run: python3 -m compileall -q server.py blbl/
-
-      - name: 导入与结构断言
-        run: |
-          python3 - <<'PY'
-          import ast, glob, importlib, sys
-          sys.path.insert(0, '.')
-          import server
-          from blbl.bilibili import BilibiliAPI, sanitize_filename
-          from blbl.core import auth as auth_core
-          from blbl.core.util import _as_bool
-
-          expected = set()
-          for f in glob.glob('blbl/bili/*.py'):
-              t = ast.parse(open(f, encoding='utf-8').read())
-              for c in t.body:
-                  if isinstance(c, ast.ClassDef) and c.name.endswith('Mixin'):
-                      expected |= {m.name for m in c.body if isinstance(m, ast.FunctionDef)}
-          assert not (expected - set(dir(BilibiliAPI))), expected - set(dir(BilibiliAPI))
-
-          for mod in ('auth', 'auto', 'bili_api', 'config', 'download',
-                      'history', 'live', 'misc', 'qr', 'sync'):
-              m = importlib.import_module('blbl.web.' + mod)
-              missing = [n for n in m._NAMES if not hasattr(m, n)]
-              assert not missing, (mod, missing)
-          from blbl.auto import autodl
-          assert not [n for n in autodl._NAMES if not hasattr(autodl, n)]
-
-          assert BilibiliAPI.parse_uid('https://space.bilibili.com/123456') == '123456'
-          assert BilibiliAPI.extract_bvids('xx BV1mxsj6dELK yy') == ['BV1mxsj6dELK']
-          assert sanitize_filename('a/b:c*?"<>|.mp4') == 'a_b_c______.mp4'
-          assert (_as_bool('false'), _as_bool('TRUE'), _as_bool(0)) == (False, True, False)
-          h = auth_core._hash_password('secret')
-          assert auth_core._is_password_hash(h)
-          assert auth_core._verify_password('secret', h)
-          assert not auth_core._verify_password('wrong', h)
-          print('STRUCTURE OK')
-          PY
-
-      - name: 启动冒烟（隔离目录 + 高位端口）
-        run: |
-          TMPDATA=$(mktemp -d)
-          BILI_DL_PORT=18091 BILI_DL_DATA_DIR="$TMPDATA" BIND_HOST=127.0.0.1 BILI_DL_AUTH=off python3 -u server.py > /tmp/ci-server.log 2>&1 &
-          SPID=$!
-          trap 'kill $SPID 2>/dev/null || true; rm -rf "$TMPDATA"' EXIT
-          for i in $(seq 1 30); do
-            curl -fsS -m 2 http://127.0.0.1:18091/api/health >/dev/null 2>&1 && break
-            sleep 1
-          done
-          curl -fsS -m 5 http://127.0.0.1:18091/api/health | grep -q '"ok": true'
-          echo "SMOKE OK"
-
   package:
     name: 打包并发布
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
-    permissions:
-      contents: write           # 创建 Release + 上传附件
 
     steps:
       - name: 拉取代码（git 命令替代 actions/checkout）
