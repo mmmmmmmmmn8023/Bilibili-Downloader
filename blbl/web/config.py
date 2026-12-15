@@ -1,0 +1,319 @@
+# -*- coding: utf-8 -*-
+"""config.py - 配置读写与备份导入导出 的 HTTP 接口 mixin（A.5）。
+
+从 server.py 的 Handler 搬出：4 个方法。
+方法体内直接引用 server.py 的模块级名字，由 server.py 末尾调用 bind(globals())
+注入本模块全局（同一对象，方法体一字未改）。
+"""
+
+from __future__ import annotations
+
+_NAMES = ('STATE', '_CONFIG_CACHE', '_CONFIG_CACHE_LOCK', '_CONFIG_VER', '_CONFIG_WRITABLE_KEYS', '_bump_config_version', '_mask_secret', 'bilibili', 'db', 'json', 'load_config', 'os', 'start_auto_scheduler', 'stop_auto_scheduler', 'time', 'validate_download_dir')
+
+
+def bind(ns):
+    """把 server.py 的命名空间挂进本模块（只挂方法体真正用到的名字）。"""
+    g = globals()
+    for name in _NAMES:
+        if name in ns:
+            g[name] = ns[name]
+
+
+class ConfigMixin:
+    """配置读写与备份导入导出 的 HTTP 接口（混入 Handler）。"""
+
+    # 备份/导入设置的键分组：只备份「用户可迁移的配置」，不含服务行为键
+    _BACKUP_CONFIG_KEYS = (
+        "download_dir", "folder_template", "file_template", "qn",
+        "max_duration", "download_threads", "max_concurrent", "max_pages",
+        "speed_limit", "proxy", "download_types", "ffmpeg_timeout", "insecure_tls",
+        "auto_uids", "auto_cutoff_date", "auto_schedule_enabled", "auto_interval",
+        "auto_cooldown_minutes",
+        "live_record_enabled", "live_qn", "live_segment_minutes",
+        "live_reconnect_delay", "live_max_retry",
+        "fav_ups", "sessdata", "wecom_webhook",
+    )
+
+    def _api_backup_export(self, params=None):
+        """导出设置备份：下载设置 + 网盘同步设置 + B站登录态 + 下载记录。
+
+        返回 JSON，前端下载成文件。下载记录可按 include_history 控制（可能很大）。
+        SESSDATA 明文导出 —— 这是「用户自己的备份」，不是下发给前端页面的常规配置，
+        请求已过登录鉴权；普通 /api/config 仍然永远不下发明文。
+        """
+        if not self._require_sync_admin():
+            return
+        cfg = load_config()
+        opts = dict(params or {})
+        include_history = str(opts.get("include_history") or "")[:1] in ("1", "t", "T")
+        try:
+            history_limit = max(0, min(100000, int(opts.get("history_limit") or 0)))
+        except (TypeError, ValueError):
+            history_limit = 0
+
+        out = {
+            "kind": "bili-downloader-backup",
+            "version": 1,
+            "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+
+        # 1) 下载/自动/直播/常用UP 等设置
+        app_cfg = {}
+        for k in self._BACKUP_CONFIG_KEYS:
+            if k in cfg:
+                app_cfg[k] = cfg.get(k)
+        out["app_config"] = app_cfg
+
+        # 2) 网盘同步设置
+        sync_cfg = {}
+        try:
+            if STATE.SYNC is not None:
+                sync_cfg = dict(STATE.SYNC._load() or {})
+        except Exception as e:
+            out["sync_error"] = str(e)[:120]
+        out["sync_config"] = sync_cfg
+
+        # 3) 百度网盘凭据（应用凭据 + token）——可选，便于整机迁移
+        # 路径一律通过 SYNC.credential_path() 解析，避免这里和 cloudsync 各写一份
+        # 路径常量（早期凭据在程序目录，现在统一放 data/，硬编码会漏掉老部署）。
+        try:
+            for fn, key in ((".baidu_app.json", "baidu_app"),
+                            (".blblbdy_token.json", "baidu_token")):
+                p = STATE.SYNC.credential_path(fn) if STATE.SYNC is not None else None
+                if p and os.path.isfile(p):
+                    with open(p, "r", encoding="utf-8") as f:
+                        out[key] = json.load(f)
+        except Exception as e:
+            out["credential_error"] = str(e)[:120]
+
+        # 4) 下载记录（可选）
+        if include_history:
+            rows = []
+            try:
+                with db._db_lock:
+                    conn = db._connect()
+                    try:
+                        sql = ("SELECT data_dyid,bvid,title,up_uid,up_name,time "
+                               "FROM downloads ORDER BY id")
+                        if history_limit:
+                            sql += " LIMIT ?"
+                            cur = conn.execute(sql, (history_limit,))
+                        else:
+                            cur = conn.execute(sql)
+                        for r in cur:
+                            rows.append({"data_dyid": r[0], "bvid": r[1], "title": r[2],
+                                         "up_uid": r[3], "up_name": r[4], "time": r[5]})
+                    finally:
+                        conn.close()
+            except Exception as e:
+                out["history_error"] = str(e)[:120]
+            out["history"] = rows
+            out["history_count"] = len(rows)
+
+        self._json(out)
+    def _api_backup_import(self, data):
+        """导入设置备份。只接受 kind=bili-downloader-backup 的文件。
+
+        可选项（默认全开）：apply_app / apply_sync / apply_credentials / apply_history。
+        导入是「合并 + 覆盖」，不会删除现有记录；下载记录按 (bvid|dyid) 去重插入。
+        """
+        if not self._require_sync_admin():
+            return
+        data = dict(data or {})
+        payload = data.get("backup")
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except Exception:
+                self._json({"ok": False, "error": "备份内容不是合法 JSON"}, 400)
+                return
+        if not isinstance(payload, dict):
+            self._json({"ok": False, "error": "备份内容格式不对"}, 400)
+            return
+        if payload.get("kind") != "bili-downloader-backup":
+            self._json({"ok": False, "error": "不是本应用的备份文件（kind 不符）"}, 400)
+            return
+
+        applied, skipped = [], []
+        want_app = data.get("apply_app", True)
+        want_sync = data.get("apply_sync", True)
+        want_cred = data.get("apply_credentials", True)
+        want_hist = data.get("apply_history", True)
+
+        # 1) 应用设置：只写白名单键，避免备份文件塞入 host/insecure_tls 之外的怪键
+        if want_app and isinstance(payload.get("app_config"), dict):
+            incoming = {k: v for k, v in payload["app_config"].items()
+                        if k in _CONFIG_WRITABLE_KEYS}
+            if incoming:
+                ok, _cfg = db.update_config(lambda c: dict(c, **incoming))
+                if ok:
+                    _bump_config_version()
+                    applied.append(f"设置 {len(incoming)} 项")
+                else:
+                    skipped.append("设置写入失败")
+            dropped = set(payload["app_config"]) - set(incoming)
+            if dropped:
+                skipped.append(f"忽略非白名单键 {len(dropped)} 个")
+
+        # 2) 网盘同步设置
+        if want_sync and isinstance(payload.get("sync_config"), dict) and STATE.SYNC is not None:
+            try:
+                r = STATE.SYNC.update_config(payload["sync_config"])
+                if r.get("ok"):
+                    applied.append("网盘同步设置")
+                else:
+                    skipped.append("网盘同步设置失败")
+            except Exception as e:
+                skipped.append(f"网盘同步设置异常:{str(e)[:80]}")
+
+        # 3) 百度网盘凭据
+        if want_cred and (payload.get("baidu_app") or payload.get("baidu_token")):
+            for key, fn in (("baidu_app", ".baidu_app.json"),
+                            ("baidu_token", ".blblbdy_token.json")):
+                blob = payload.get(key)
+                if not isinstance(blob, dict):
+                    continue
+                try:
+                    # 导入一律写到 data/（新位置），不覆盖程序目录里的老文件
+                    if STATE.SYNC is not None:
+                        d = STATE.SYNC.credential_dir()
+                        p = os.path.join(d, fn)
+                    else:
+                        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), fn)
+                    os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
+                    with open(p, "w", encoding="utf-8") as f:
+                        json.dump(blob, f, ensure_ascii=False, indent=1)
+                    os.chmod(p, 0o600)
+                    applied.append(f"凭据 {key}")
+                except Exception as e:
+                    skipped.append(f"凭据 {key} 写入失败:{str(e)[:80]}")
+
+        # 4) 下载记录：去重插入
+        if want_hist and isinstance(payload.get("history"), list):
+            added, dup = 0, 0
+            try:
+                for item in payload["history"]:
+                    if not isinstance(item, dict):
+                        continue
+                    ok = db.add_to_history(
+                        data_dyid=str(item.get("data_dyid") or "0"),
+                        bvid=str(item.get("bvid") or "0"),
+                        title=str(item.get("title") or ""),
+                        up_uid=str(item.get("up_uid") or ""),
+                        up_name=str(item.get("up_name") or ""),
+                    )
+                    if ok:
+                        added += 1
+                    else:
+                        dup += 1
+                applied.append(f"下载记录 +{added}（跳过重复 {dup}）")
+            except Exception as e:
+                skipped.append(f"下载记录导入失败:{str(e)[:80]}")
+
+        self._json({"ok": True, "applied": applied, "skipped": skipped,
+                    "history_total": db.count_history("default")})
+    def _api_get_config(self, params):
+        """返回配置。**SESSDATA 与访问令牌永远不出现明文**，只给 has_sessdata / 掩码。
+
+        前端已改为「cookie 留空 → 后端从 config 兜底」，所以不再需要明文同步；
+        这同时堵住了 README 里承诺过、代码却一直没做到的泄漏点。
+
+        结果做内存缓存：读一次配置要开 SQLite 连接 + 读 30 行 + 逐行 json.loads
+        （实测 0.62ms）。前端每次打开设置类弹窗都会调这个接口，而配置绝大多数
+        时间不变。用版本号失效：任何写配置的路径都会调 _bump_config_version()。
+        """
+        with _CONFIG_CACHE_LOCK:
+            _ver = _CONFIG_VER[0]
+            cached = _CONFIG_CACHE["data"]
+            if cached is not None and _CONFIG_CACHE["ver"] == _ver:
+                self._json(cached)
+                return
+            cached_ver = _ver
+
+        config = load_config()
+        cfg_out = dict(config)
+        raw = cfg_out.pop("sessdata", "") or ""
+        cfg_out.pop("access_token", None)
+        # 登录凭据绝不下发（P0）：固定盐派生令牌可被算出，等于把登录门送给任何
+        # 能读 /api/config 的人；前端也不需要这两个键。
+        cfg_out.pop("login_password", None)
+        cfg_out.pop("login_user", None)
+        cfg_out["sessdata"] = ""
+        cfg_out["has_sessdata"] = bool(raw)
+        cfg_out["sessdata_masked"] = _mask_secret(raw)
+        # `host` 曾经是「库内 0.0.0.0、实际却监听 127.0.0.1」的误导源：真正生效的是
+        # 环境变量 BIND_HOST（见 main()），而 host 又不在可写键里，界面上怎么改都不生效。
+        # 这里下发**实际生效值**，另给两个字段说明来源与是否可写，避免再被误读。
+        cfg_out["host"] = STATE.EFFECTIVE_HOST or cfg_out.get("host") or "127.0.0.1"
+        cfg_out["host_effective"] = cfg_out["host"]
+        cfg_out["host_writable"] = False
+        cfg_out["host_source"] = ("env:BIND_HOST" if STATE.EFFECTIVE_HOST_FROM_ENV
+                                  else "config:host")
+        # 回填缓存：用读之前记下的版本号，若期间有写入则这份缓存自然会失效
+        try:
+            with _CONFIG_CACHE_LOCK:
+                _CONFIG_CACHE["data"] = cfg_out
+                _CONFIG_CACHE["ver"] = cached_ver
+        except Exception:
+            pass
+        self._json(cfg_out)
+    def _api_save_config(self, data):
+        data = dict(data or {})
+        # 防止前端把脱敏值原样回传覆盖真实 SESSDATA；令牌只允许服务端生成
+        if "*" in str(data.get("sessdata") or ""):
+            data.pop("sessdata", None)
+        # 键白名单：以前是 config.update(data) 全盘合并，任何键都能写进去，
+        # 于是 host / download_dir / proxy 这类「能改服务行为」的键也变成了可写
+        # （CSRF 演示过：跨站一个 text/plain 请求就能把 download_dir 改成任意路径）。
+        # 这里只放行前端「设置」页真正会改的键；未知键直接丢弃。
+        _allowed = _CONFIG_WRITABLE_KEYS
+        dropped = [k for k in data if k not in _allowed]
+        if dropped:
+            data = {k: v for k, v in data.items() if k in _allowed}
+        # 不参与热更新、或只允许服务端/环境决定的键，单独拦掉
+        data.pop("access_token", None)
+        # 下载目录必须过边界校验：空串=默认目录；非空必须落在允许的根目录之内。
+        # 以前这里只判断「键在不在白名单」，值可以是任意路径（实测可直接写成
+        # /etc/nginx），等于给登录者一个任意目录写入能力。
+        if "download_dir" in data:
+            ok_dir, dir_msg = validate_download_dir(data.get("download_dir"))
+            if not ok_dir:
+                self._json({"error": dir_msg, "field": "download_dir"}, 400)
+                return
+            data["download_dir"] = dir_msg
+        # ffmpeg 超时：非数字/越界一律拒掉，而不是静默钳到默认值——
+        # 用户填错时应当立刻看到错误，否则会以为设置生效了。
+        if "ffmpeg_timeout" in data:
+            try:
+                _ff = int(data.get("ffmpeg_timeout"))
+            except (TypeError, ValueError):
+                self._json({"error": "ffmpeg 超时必须是整数秒", "field": "ffmpeg_timeout"}, 400)
+                return
+            if _ff < 60 or _ff > 7200:
+                self._json({"error": "ffmpeg 超时需在 60~7200 秒之间", "field": "ffmpeg_timeout"}, 400)
+                return
+            data["ffmpeg_timeout"] = _ff
+        # TLS 校验开关做布尔归一：前端/脚本可能传 "false"/"0"/"off"，
+        # 而 bool("false") 是 True —— 不收敛就会把「关闭校验」当成「开启校验」的反面。
+        if "insecure_tls" in data:
+            _it = data.get("insecure_tls")
+            if isinstance(_it, str):
+                _it = _it.strip().lower() in ("1", "true", "yes", "on")
+            else:
+                _it = bool(_it)
+            data["insecure_tls"] = _it
+        # 读-改-写放在 db 的同一把文件锁内（P1-4）：并发保存不再互相覆盖
+        def _apply(cfg):
+            cfg.update(data)
+            return cfg
+        _, config = db.update_config(_apply)
+        _bump_config_version()
+        # 若涉及 TLS 校验开关，立即同步到运行中的 API 客户端
+        if "insecure_tls" in data:
+            bilibili.VERIFY_SSL = not config.get("insecure_tls", False)
+        # 如果保存的配置涉及定时检查，重建调度器
+        if "auto_interval" in data or "auto_schedule_enabled" in data:
+            stop_auto_scheduler()
+            start_auto_scheduler()
+        self._json({"ok": True, "has_sessdata": bool(config.get("sessdata")),
+                    "dropped_keys": dropped})
