@@ -24,7 +24,7 @@ from urllib.parse import parse_qs, urlparse
 
 from ..bilibili import BilibiliAPI
 from ..db import DEFAULT_USER
-from ..state import STATE
+from ..core.state import STATE
 from .routes import GET_ROUTES, POST_ROUTES
 
 # 程序根目录：blbl/web/base.py -> blbl/web -> blbl -> 根

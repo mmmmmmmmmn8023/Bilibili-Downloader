@@ -29,21 +29,21 @@ import urllib.request
 # 业务模块统一放在 blbl/ 包内（按类型归拢），入口 server.py 留在根目录。
 # 宝塔/命令行启动指向的仍是 <程序目录>/server.py，故 BASE_DIR 语义不变。
 from blbl import bilibili
-from blbl.dynbuf import (
+from blbl.bili.dynbuf import (
     _DYN_STATE, _dyn_lock, _DYN_TTL, _DYN_MAX_UIDS, JOINT_SUBMISSION_KEYWORDS,
     _evict_dyn_state_locked, _reset_dyn_state, _drop_expired_dyn_state,
     _ensure_dyn_buffer, _dyn_buffer_snapshot, _dyn_type_label,
     _is_joint_submission, _auto_content_label, _dyn_type_counts,
     _fallback_videos_from_dynamics,
 )
-from blbl.autodl import (
+from blbl.auto.autodl import (
     _auto_log, _auto_log_lock, _auto_check_lock, _auto_schedule_lock,
     DEFAULT_AUTO_INTERVAL, MIN_AUTO_INTERVAL, _auto_fail_count, _auto_fail_time,
     _safe_auto_interval, _sanitize_auto_uids, _auto_notify, _do_auto_check,
     _schedule_next_check, _run_scheduled_check, start_auto_scheduler,
     stop_auto_scheduler, auto_log, _auto_submit, _auto_download_up,
 )
-from blbl import autodl as _autodl_mod
+from blbl.auto import autodl as _autodl_mod
 from blbl.web.base import (
     BaseHandler, _log_internal_error, _is_loopback_host,
     _BILI_ROUTES, _TOKEN_EXEMPT, STATIC_DIR,
@@ -59,7 +59,7 @@ from blbl.web import config as _config_mixin
 from blbl.web import download as _download_mixin
 from blbl.web import auth as _auth_mixin
 from blbl.web import bili_api as _bili_query_mixin
-from blbl.state import STATE
+from blbl.core.state import STATE
 from blbl import db
 from blbl import cloudsync
 from blbl import liverecord
