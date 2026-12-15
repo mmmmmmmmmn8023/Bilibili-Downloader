@@ -1,0 +1,127 @@
+# -*- coding: utf-8 -*-
+"""qr.py - 扫码登录（二维码） 的 HTTP 接口 mixin（A.4）。
+
+从 server.py 的 Handler 搬出：3 个方法。
+方法体内直接引用 server.py 的模块级名字，由 server.py 末尾调用 bind(globals())
+注入本模块全局（名字与对象完全一致，方法体一字未改）。
+"""
+
+from __future__ import annotations
+
+_NAMES = ('BilibiliAPI', 'QR_TTL', '_bump_config_version', '_get_qr_state', '_log_internal_error', '_mask_secret', '_qr_lock', 'base64', 'bilibili', 'db', 'load_config', 'time')
+
+
+def bind(ns):
+    """把 server.py 的命名空间挂进本模块（只挂方法体真正用到的名字）。"""
+    g = globals()
+    for name in _NAMES:
+        if name in ns:
+            g[name] = ns[name]
+
+
+class QrMixin:
+    """扫码登录（二维码） 的 HTTP 接口（混入 Handler）。"""
+
+    def _api_qr_generate(self, _payload=None):
+        """生成登录二维码：返回 base64 PNG 图片 + 票据 key。
+        若 qrcode 库缺失，返回 qr_unavailable 提示前端改用 Cookie 输入。
+        """
+        if not _QR_AVAILABLE:
+            self._json({"qr_unavailable": True,
+                        "error": "后端未安装 qrcode 库，无法生成二维码，请使用 Cookie 登录"})
+            return
+        try:
+            api = BilibiliAPI()
+            gen = api.qr_generate()
+            qr = qrcode.QRCode(box_size=8, border=2,
+                               error_correction=qrcode.constants.ERROR_CORRECT_M)
+            qr.add_data(gen["url"])
+            qr.make(fit=True)
+            img = qr.make_image(fill_color="black", back_color="white")
+            buf = BytesIO()
+            img.save(buf, format="PNG")
+            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            st = _get_qr_state()
+            with _qr_lock:
+                st["qrcode_key"] = gen["qrcode_key"]
+                st["image"] = b64
+                st["expires_at"] = time.time() + QR_TTL
+                st["last_status"] = "scanning"
+                st["last_message"] = "等待扫码"
+            self._json({"ok": True, "qrcode_key": gen["qrcode_key"],
+                        "image": b64, "expires_in": QR_TTL})
+        except Exception as e:
+            _log_internal_error("POST", "/api/qr/generate", e)
+            self._json({"ok": False, "error": "生成二维码失败，详情见服务端日志"})
+    def _api_qr_poll(self, data):
+        """轮询扫码状态。前端传入 qrcode_key（或直接用服务端缓存的）。
+        成功时把完整 cookie 同步进配置（sessdata 取 SESSDATA 值），并回传登录信息。
+        """
+        st = _get_qr_state()
+        key = (data or {}).get("qrcode_key") or st.get("qrcode_key")
+        if not key:
+            self._json({"ok": False, "error": "请先生成二维码"})
+            return
+        # 只接受服务端本轮生成的 key，且二维码未过期（P1）
+        with _qr_lock:
+            expected = st.get("qrcode_key") or ""
+            expires = float(st.get("expires_at") or 0)
+        if expected and key != expected:
+            self._json({"ok": False, "error": "二维码已失效，请重新生成"})
+            return
+        if expires and time.time() > expires:
+            self._json({"ok": False, "error": "二维码已过期，请重新生成"})
+            return
+        try:
+            api = BilibiliAPI()
+            res = api.qr_poll(key)
+        except Exception as e:
+            _log_internal_error("POST", "/api/qr/poll", e)
+            self._json({"ok": False, "error": "轮询失败，详情见服务端日志"})
+            return
+
+        with _qr_lock:
+            st["last_status"] = res["status"]
+            st["last_message"] = res.get("message", "")
+
+        if res["status"] == "success" and res.get("cookie"):
+            cookie = res["cookie"]
+            # 解析 SESSDATA 值（兼容将来多字段并存），写入 config.sessdata
+            sess = ""
+            for part in cookie.split(";"):
+                part = part.strip()
+                if part.startswith("SESSDATA="):
+                    sess = part[len("SESSDATA="):]
+                    break
+            if not sess:
+                # 理论上不会走到这里（qr_poll 已校验 cookie 含 SESSDATA）
+                self._json({"ok": False, "error": "登录成功但未取到 SESSDATA，登录态无效"})
+                return
+            # sessdata 字段只存 SESSDATA 的值本身（不含 "SESSDATA=" 前缀）。
+            # 读-改-写放进同一把配置锁（P1），避免与设置保存互相覆盖。
+            db.update_config(lambda cfg: dict(cfg, sessdata=sess))
+            _bump_config_version()
+            bilibili.VERIFY_SSL = not load_config().get("insecure_tls", False)
+            # 用新 cookie 取登录信息，回传前端
+            info = BilibiliAPI(cookie).get_self_info() if cookie else {"login": False}
+            # 只回传登录结果与掩码：明文 SESSDATA 已写入配置存储，前端不需要也不该持有。
+            self._json({"ok": True, "status": "success", "has_sessdata": bool(sess),
+                        "sessdata_masked": _mask_secret(sess), "self": info})
+            return
+
+        # 未成功：回传当前状态（含失效/待确认/未扫码）
+        self._json({"ok": True, "status": res["status"],
+                    "message": res.get("message", ""),
+                    "code": res.get("code")})
+    def _api_qr_status(self, _payload=None):
+        """查询当前二维码的剩余有效期与最近状态（供前端刷新倒计时/过期判定）。"""
+        st = _get_qr_state()
+        with _qr_lock:
+            expires = st.get("expires_at", 0)
+            remain = max(0, int(expires - time.time()))
+            self._json({
+                "ok": True,
+                "has_qr": bool(st.get("qrcode_key")),
+                "expires_in": remain,
+                "status": st.get("last_status"),
+            })

@@ -34,6 +34,11 @@ from blbl.web.base import (
     _BILI_ROUTES, _TOKEN_EXEMPT, STATIC_DIR,
     _STATIC_GZ_CACHE, _STATIC_GZ_CACHE_LOCK, _STATIC_GZ_CACHE_MAX,
 )
+from blbl.web import sync as _sync_mixin
+from blbl.web import live as _live_mixin
+from blbl.web import qr as _qr_mixin
+from blbl.web import auto as _auto_mixin
+from blbl.web import misc as _misc_mixin
 from blbl.state import STATE
 from blbl import db
 from blbl import cloudsync
@@ -1755,7 +1760,9 @@ def _run_download(task_id, kind, params):
         clear_cancel(task_id)
 
 
-class Handler(BaseHandler):
+class Handler(_sync_mixin.SyncMixin, _live_mixin.LiveMixin,
+              _qr_mixin.QrMixin, _auto_mixin.AutoMixin, _misc_mixin.MiscMixin,
+              BaseHandler):
 
     def _bili_login_ready(self):
         """当前用户是否已配置 SESSDATA（仅判空，不发起网络请求）。"""
@@ -2310,47 +2317,6 @@ class Handler(BaseHandler):
         task_id = submit_download("dynamic", params)
         self._json({"task_id": task_id})
 
-    def _api_status(self, params=None):
-        """查询下载任务状态（前端轮询这个接口获取进度）。
-
-        两种模式：
-          1) 无 since 参数 → 全量下发 {"tasks": {...}}（兼容老调用方 & 首次拉取）
-          2) 带 since=<JSON> → 增量下发 {"changed", "removed", "versions"}
-
-        增量是性能关键：150 个任务全量约 61KB/轮，1.5 秒一轮就是 143MB/小时；
-        而实际通常只有 1~2 个任务在变。客户端传上次的 {"task_id": _v}，
-        服务端只回版本号变大的任务，每轮降到几百字节。
-
-        走 snapshot_tasks*()：只下发公开字段，params（含 SESSDATA 与整包动态
-        JSON）不会出现在响应里。前端本来也不用 params，重试在服务端用完整字典。
-        """
-        _autoclean_tasks()
-
-        since_raw = None
-        try:
-            if isinstance(params, dict):
-                v = params.get("since")
-                if v:
-                    since_raw = v[0] if isinstance(v, (list, tuple)) else v
-        except Exception:
-            since_raw = None
-
-        if not since_raw:
-            self._json({"tasks": snapshot_tasks()})
-            return
-
-        # 解析客户端版本表：格式 {"task_id": version, ...}
-        try:
-            since_versions = json.loads(since_raw) if isinstance(since_raw, str) else since_raw
-            if not isinstance(since_versions, dict):
-                since_versions = {}
-        except Exception:
-            # 解析失败就退回全量，不能让一次坏的游标把面板卡死
-            self._json({"tasks": snapshot_tasks()})
-            return
-
-        changed, removed, versions = snapshot_tasks_incremental(since_versions)
-        self._json({"changed": changed, "removed": removed, "versions": versions})
     def _api_cancel_task(self, data):
         """取消一条进行中/排队的下载任务。"""
         task_id = data.get("task_id", "")
@@ -2486,11 +2452,6 @@ class Handler(BaseHandler):
             after_id = None
         self._json(db.history_keys(DEFAULT_USER, after_id=after_id))
 
-    def _api_clear_history(self, data=None):
-        data = data or {}
-        uid = str(data.get("uid") or "").strip()
-        db.clear_history(uid, DEFAULT_USER)
-        self._json({"ok": True, "uid": uid or None})
 
     def _api_history_remove(self, data):
         dyid = db._norm_val(data.get("dyid") or data.get("id"))
@@ -2502,92 +2463,7 @@ class Handler(BaseHandler):
         self._json({"ok": True})
 
     # ==================== 直播录制 ====================
-    def _live_guard(self):
-        """统一的前置检查：录制器未初始化则回 503。"""
-        if STATE.LIVEREC is None:
-            self._json({"ok": False, "error": "直播录制模块未初始化"}, 503)
-            return False
-        return True
 
-    def _api_live_status(self, _payload=None):
-        """录制会话状态 + 当前配置 + 画质档位（前端轮询这个接口）。"""
-        if not self._live_guard():
-            return
-        self._json(STATE.LIVEREC.status())
-
-    def _api_live_log(self, params):
-        """录制实时日志（增量轮询，after 之后的新行）。"""
-        if not self._live_guard():
-            return
-        try:
-            after = int((params.get("after") or ["0"])[0])
-        except (TypeError, ValueError):
-            after = 0
-        self._json(STATE.LIVEREC.log_after(after))
-
-    def _api_live_start(self, data):
-        """手动开始录制。data: {mid, uname}"""
-        if not self._live_guard():
-            return
-        data = data or {}
-        mid = str(data.get("mid") or "").strip()
-        uname = str(data.get("uname") or "").strip()
-        if not mid.isdigit():
-            self._json({"ok": False, "error": "缺少有效的 UP 主 UID"}, 400)
-            return
-        self._json(STATE.LIVEREC.start(mid, uname))
-
-    def _api_live_stop(self, data):
-        """停止录制。data: {mid}"""
-        if not self._live_guard():
-            return
-        mid = str((data or {}).get("mid") or "").strip()
-        if not mid:
-            self._json({"ok": False, "error": "缺少 mid"}, 400)
-            return
-        self._json(STATE.LIVEREC.stop(mid))
-
-    def _api_live_config(self, data):
-        """保存直播录制配置。只接受 live_* 键，值由 normalize_config 收敛。"""
-        if not self._live_guard():
-            return
-        data = dict(data or {})
-        patch = {k: v for k, v in data.items()
-                 if k in liverecord.DEFAULT_CONFIG}
-        if not patch:
-            self._json({"ok": False, "error": "没有可保存的直播设置项"}, 400)
-            return
-        def _apply(cfg):
-            cfg = dict(cfg or {})
-            cfg.update(patch)
-            # 收敛后再回写，保证库内始终是合法值
-            norm = liverecord.normalize_config(cfg)
-            cfg.update(norm)
-            return cfg
-        ok, cfg = db.update_config(_apply)
-        if not ok:
-            self._json({"ok": False, "error": "写入数据库失败"}, 500)
-            return
-        _bump_config_version()
-        self._json({"ok": True, "config": liverecord.normalize_config(cfg)})
-
-    def _api_sync_reset_failed(self, _payload=None):
-        if STATE.SYNC is None:
-            self._json({"error": "同步模块未启用"}, 404)
-            return
-        self._json(STATE.SYNC.reset_failed())
-
-    def _api_sync_reset_auth(self, _payload=None):
-        """取消百度网盘授权（删除本地凭据）。
-
-        前端需二次确认：删除后必须重新走一遍 OAuth 授权才能继续同步。
-        """
-        if STATE.SYNC is None:
-            self._json({"error": "同步模块未启用"}, 404)
-            return
-        if not self._require_sync_admin():
-            return
-        self._json(STATE.SYNC.reset_auth())
 
     # 备份/导入设置的键分组：只备份「用户可迁移的配置」，不含服务行为键
     _BACKUP_CONFIG_KEYS = (
@@ -2888,106 +2764,10 @@ class Handler(BaseHandler):
         self._json({"ok": True, "has_sessdata": bool(config.get("sessdata")),
                     "dropped_keys": dropped})
 
-    def _api_auto_check(self, _payload=None):
-        """手动触发一次检查（后台线程执行，不阻塞响应）。
-
-        前端连点「立即检查」会在 1 秒内起十几个线程抢同一把锁，
-        后面的全排队等着，界面却显示一堆「已触发」。这里做 5 秒节流。
-        """
-
-        now = time.time()
-        if now - STATE.last_auto_check_ts < 5:
-            wait = max(1, int(5 - (now - STATE.last_auto_check_ts) + 0.5))
-            self.send_response(429)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Retry-After", str(wait))
-            self.end_headers()
-            self.wfile.write(json.dumps({"ok": False, "error": "检查过于频繁，请 %d 秒后再试" % wait,
-                                         "retry_after": wait}, ensure_ascii=False).encode("utf-8"))
-            return
-        STATE.last_auto_check_ts = now
-        threading.Thread(target=lambda: _do_auto_check(label="手动检查"), daemon=True).start()
-        self._json({"ok": True})
-
-    def _api_auto_status(self, data):
-        """查询监控UP主的最新内容状态。
-
-        复用动态缓冲(_ensure_dyn_buffer / _DYN_STATE，TTL 5 分钟)，与手动检查/动态页共享，
-        前端每切到监控页不会狂打接口（同一 UP 5 分钟内只打一次真实请求）。
-        """
-        _cfg = load_config()
-        uids_data = _sanitize_auto_uids(data.get("uids") or _cfg.get("auto_uids") or [])
-        cookie = _cfg.get("sessdata", "")
-        types = _cfg.get("download_types") if "download_types" in _cfg else list(DEFAULT_DOWNLOAD_TYPES)
-        api = BilibiliAPI(cookie, proxy=_cfg.get("proxy", "")) if cookie else BilibiliAPI(proxy=_cfg.get("proxy", ""))
-        result = {}
-        for u in uids_data:
-            uid = u.get("uid", u) if isinstance(u, dict) else str(u)
-            if not uid: continue
-            try:
-                # 仅预拉首批（与自动化下载取最新内容的视角一致），命中缓冲则不打接口
-                _ensure_dyn_buffer(uid, api, 12, max_batches=1)
-                items, _, _, _ = _dyn_buffer_snapshot(uid)
-                # 先批量查一次已下载，避免逐条 is_downloaded 打 N 次数据库
-                hit_d, hit_b = db.is_downloaded_many(
-                    [str(d.get("id", "")) for d in (items or [])],
-                    [str(d.get("bvid", "")) for d in (items or []) if d.get("bvid")],
-                    user=DEFAULT_USER,
-                )
-                new = []
-                for d in (items or []):
-                    # 与手动检查同一份类型映射，保证「胶囊未下载数」和「检查日志」口径一致
-                    label = _auto_content_label(d)
-                    if label not in types:
-                        continue
-                    if str(d.get("id", "")) in hit_d or (d.get("bvid") and str(d.get("bvid")) in hit_b):
-                        continue
-                    new.append(d)
-                result[uid] = {"has_new": len(new) > 0, "count": len(new)}
-            except Exception as e:
-                _log_internal_error("POST", "/api/auto/status", e)
-                result[uid] = {"has_new": False, "count": 0, "error": "检查失败，详情见服务端日志"}
-        self._json(result)
-
-    def _api_auto_log(self, params):
-        """返回 after 之后的新日志，供前端实时轮询展示自动化下载进度"""
-        try:
-            after = int(params.get("after", ["0"])[0])
-        except Exception:
-            after = 0
-        with _auto_log_lock:
-            logs = [x for x in _auto_log if x["id"] > after]
-            last_id = _auto_log[-1]["id"] if _auto_log else 0
-        running = STATE.auto_busy
-        self._json({"logs": logs, "last_id": last_id, "running": running})
-
-    def _api_logs_download(self, _payload=None):
-        """下载日志文件（最多 8MB，避免大日志拖垮服务）"""
-        log_path = os.path.join(LOGS_DIR, "server.log")
-        if not os.path.isfile(log_path):
-            self._json({"error": "日志文件不存在"}, 404)
-            return
-        _max_bytes = 8 * 1024 * 1024
-        with open(log_path, "r", encoding="utf-8", errors="replace") as f:
-            if os.path.getsize(log_path) > _max_bytes:
-                f.seek(-_max_bytes, os.SEEK_END)
-                content = f.read()
-            else:
-                content = f.read()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
-        self.send_header("Content-Disposition",
-                         f'attachment; filename="bili-dl-log-{time.strftime("%Y%m%d")}.log"')
-        self.send_header("Content-Length", str(len(content.encode("utf-8"))))
-        self.end_headers()
-        self.wfile.write(content.encode("utf-8"))
 
     # ========================================================
     # 系统状态 / 令牌门禁探测端点
     # ========================================================
-    def _api_health(self, _payload=None):
-        """容器健康探针：匿名可访问、不碰任何用户数据，只报存活。"""
-        self._json({"ok": True})
 
     def _api_me(self, _payload=None):
         """前端据此决定是否弹登录框（账号+密码）。
@@ -3156,96 +2936,6 @@ class Handler(BaseHandler):
         self._login_result(True)
         self._json({"ok": True, "token": _derive_login_token(_nu, _np)})
 
-    # ---- 云端同步（百度网盘）----
-    def _require_sync_admin(self):
-        """单用户版：同步接口对已通过令牌门的请求放行。"""
-        return True
-
-    def _api_sync_status(self, params=None):
-        if not self._require_sync_admin():
-            return
-        if STATE.SYNC is None:
-            self._json({"ok": False, "enabled": False, "error": "云同步未初始化"}, 503)
-            return
-        self._json(STATE.SYNC.status())
-
-    def _api_sync_log(self, params):
-        """返回 after 之后的新同步日志，供前端实时轮询展示"""
-        if not self._require_sync_admin():
-            return
-        if STATE.SYNC is None:
-            self._json({"ok": False, "logs": [], "last_id": 0, "running": False}, 503)
-            return
-        try:
-            after = int(params.get("after", ["0"])[0])
-        except Exception:
-            after = 0
-        self._json(STATE.SYNC.log_after(after))
-
-    def _api_sync_log_export(self, _payload=None):
-        """导出同步日志全文（内存环形缓冲，不是页面当前可见的 300 行）。"""
-        if not self._require_sync_admin():
-            return
-        if STATE.SYNC is None:
-            self._json({"ok": False, "error": "云同步未初始化"}, 503)
-            return
-        self._json({"ok": True, "text": STATE.SYNC.export_logs()})
-
-    def _api_sync_config(self, data):
-        if STATE.SYNC is None:
-            self._json({"ok": False, "error": "云同步未初始化"}, 503)
-            return
-        if not self._require_sync_admin():
-            return
-        self._json(STATE.SYNC.update_config(data))
-
-    def _api_sync_scan(self, data=None):
-        if STATE.SYNC is None:
-            self._json({"ok": False, "error": "云同步未初始化"}, 503)
-            return
-        if not self._require_sync_admin():
-            return
-        self._json(STATE.SYNC.scan_now())
-
-    def _api_sync_auth_url(self, params=None):
-        if not self._require_sync_admin():
-            return
-        if STATE.SYNC is None:
-            self._json({"ok": False, "error": "云同步未初始化"}, 503)
-            return
-        # 以前这里不捕获异常，缺凭据时直接 500「服务器内部错误」，
-        # 前端只能弹一句没信息量的提示，用户根本不知道该去配 AppKey。
-        # 现在把可预期的失败原因原样回给前端（200 + ok:false），
-        # 真正的意外异常仍走 500 并记录日志。
-        try:
-            url = STATE.SYNC.auth_url()
-        except RuntimeError as e:
-            self._log_sync_auth_reason(e)
-            self._json({"ok": False, "error": str(e) or "无法生成授权链接"})
-            return
-        except Exception as e:
-            _log_internal_error("GET", "/api/sync/auth_url", e)
-            self._json({"ok": False, "error": "生成授权链接失败，详情见服务端日志"})
-            return
-        self._json({"ok": True, "url": url,
-                    "token_file": STATE.SYNC.token_file(),
-                    "authorized": STATE.SYNC.authorized()})
-
-    def _log_sync_auth_reason(self, exc):
-        """把授权失败的可读原因同时写进服务日志，便于事后回溯。"""
-        try:
-            _logger.warning("[云同步] 无法生成授权链接：%s", exc)
-        except Exception:
-            pass
-
-    def _api_sync_auth_code(self, data):
-        if STATE.SYNC is None:
-            self._json({"ok": False, "error": "云同步未初始化"}, 503)
-            return
-        if not self._require_sync_admin():
-            return
-        self._json(STATE.SYNC.authorize((data or {}).get("code") or ""))
-
     def _api_check_cookie(self, src):
         """验证 SESSDATA 是否有效，返回登录状态（供前端显示 + 下载前预检）"""
         # 兼容 GET(parse_qs, 值为列表) 和 POST(dict)
@@ -3362,114 +3052,6 @@ class Handler(BaseHandler):
             self._json({"error": "获取收藏夹失败，详情见服务端日志"})
             return
         self._json({"folders": folders})
-
-    # ---- 扫码登录（二维码）----
-
-    def _api_qr_generate(self, _payload=None):
-        """生成登录二维码：返回 base64 PNG 图片 + 票据 key。
-        若 qrcode 库缺失，返回 qr_unavailable 提示前端改用 Cookie 输入。
-        """
-        if not _QR_AVAILABLE:
-            self._json({"qr_unavailable": True,
-                        "error": "后端未安装 qrcode 库，无法生成二维码，请使用 Cookie 登录"})
-            return
-        try:
-            api = BilibiliAPI()
-            gen = api.qr_generate()
-            qr = qrcode.QRCode(box_size=8, border=2,
-                               error_correction=qrcode.constants.ERROR_CORRECT_M)
-            qr.add_data(gen["url"])
-            qr.make(fit=True)
-            img = qr.make_image(fill_color="black", back_color="white")
-            buf = BytesIO()
-            img.save(buf, format="PNG")
-            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-            st = _get_qr_state()
-            with _qr_lock:
-                st["qrcode_key"] = gen["qrcode_key"]
-                st["image"] = b64
-                st["expires_at"] = time.time() + QR_TTL
-                st["last_status"] = "scanning"
-                st["last_message"] = "等待扫码"
-            self._json({"ok": True, "qrcode_key": gen["qrcode_key"],
-                        "image": b64, "expires_in": QR_TTL})
-        except Exception as e:
-            _log_internal_error("POST", "/api/qr/generate", e)
-            self._json({"ok": False, "error": "生成二维码失败，详情见服务端日志"})
-
-    def _api_qr_poll(self, data):
-        """轮询扫码状态。前端传入 qrcode_key（或直接用服务端缓存的）。
-        成功时把完整 cookie 同步进配置（sessdata 取 SESSDATA 值），并回传登录信息。
-        """
-        st = _get_qr_state()
-        key = (data or {}).get("qrcode_key") or st.get("qrcode_key")
-        if not key:
-            self._json({"ok": False, "error": "请先生成二维码"})
-            return
-        # 只接受服务端本轮生成的 key，且二维码未过期（P1）
-        with _qr_lock:
-            expected = st.get("qrcode_key") or ""
-            expires = float(st.get("expires_at") or 0)
-        if expected and key != expected:
-            self._json({"ok": False, "error": "二维码已失效，请重新生成"})
-            return
-        if expires and time.time() > expires:
-            self._json({"ok": False, "error": "二维码已过期，请重新生成"})
-            return
-        try:
-            api = BilibiliAPI()
-            res = api.qr_poll(key)
-        except Exception as e:
-            _log_internal_error("POST", "/api/qr/poll", e)
-            self._json({"ok": False, "error": "轮询失败，详情见服务端日志"})
-            return
-
-        with _qr_lock:
-            st["last_status"] = res["status"]
-            st["last_message"] = res.get("message", "")
-
-        if res["status"] == "success" and res.get("cookie"):
-            cookie = res["cookie"]
-            # 解析 SESSDATA 值（兼容将来多字段并存），写入 config.sessdata
-            sess = ""
-            for part in cookie.split(";"):
-                part = part.strip()
-                if part.startswith("SESSDATA="):
-                    sess = part[len("SESSDATA="):]
-                    break
-            if not sess:
-                # 理论上不会走到这里（qr_poll 已校验 cookie 含 SESSDATA）
-                self._json({"ok": False, "error": "登录成功但未取到 SESSDATA，登录态无效"})
-                return
-            # sessdata 字段只存 SESSDATA 的值本身（不含 "SESSDATA=" 前缀）。
-            # 读-改-写放进同一把配置锁（P1），避免与设置保存互相覆盖。
-            db.update_config(lambda cfg: dict(cfg, sessdata=sess))
-            _bump_config_version()
-            bilibili.VERIFY_SSL = not load_config().get("insecure_tls", False)
-            # 用新 cookie 取登录信息，回传前端
-            info = BilibiliAPI(cookie).get_self_info() if cookie else {"login": False}
-            # 只回传登录结果与掩码：明文 SESSDATA 已写入配置存储，前端不需要也不该持有。
-            self._json({"ok": True, "status": "success", "has_sessdata": bool(sess),
-                        "sessdata_masked": _mask_secret(sess), "self": info})
-            return
-
-        # 未成功：回传当前状态（含失效/待确认/未扫码）
-        self._json({"ok": True, "status": res["status"],
-                    "message": res.get("message", ""),
-                    "code": res.get("code")})
-
-    def _api_qr_status(self, _payload=None):
-        """查询当前二维码的剩余有效期与最近状态（供前端刷新倒计时/过期判定）。"""
-        st = _get_qr_state()
-        with _qr_lock:
-            expires = st.get("expires_at", 0)
-            remain = max(0, int(expires - time.time()))
-            self._json({
-                "ok": True,
-                "has_qr": bool(st.get("qrcode_key")),
-                "expires_in": remain,
-                "status": st.get("last_status"),
-            })
 
 
 # ========================================================
@@ -3679,6 +3261,19 @@ def main():
         server.serve_forever()
     except KeyboardInterrupt:
         _graceful_stop()
+
+
+# ========================================================
+# mixin 依赖绑定（拆分后的注入点）
+# ========================================================
+# 各 web/*.py mixin 的方法体直接引用本模块的顶层名字（STATE、_logger 等）。
+# 它们不能 import server（循环导入），所以在模块顶层对象全部定义完之后，
+# 把命名空间注入进去。必须位于 main() 之前、所有顶层定义之后。
+_sync_mixin.bind(globals())
+_live_mixin.bind(globals())
+_qr_mixin.bind(globals())
+_auto_mixin.bind(globals())
+_misc_mixin.bind(globals())
 
 
 if __name__ == "__main__":
