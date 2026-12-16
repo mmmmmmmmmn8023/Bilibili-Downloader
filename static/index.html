@@ -1639,16 +1639,21 @@
     .dl-btn.cancel:hover { background: #f85149; color: #fff; }
     .dl-btn.retry { background: #58a6ff30; color: #58a6ff; }
     .dl-btn.retry:hover { background: #58a6ff; color: #fff; }
-    /* 完成提示 toast */
+    /* 完成 / 操作提示 toast：支持多行（message 用 \n 分行）与语义色。
+       原先强制 nowrap + ellipsis，录播总开关等较长提示会被截断看不全。 */
     .dl-toast {
       position: fixed; top: 70px; right: 24px; z-index: 400;
       background: #1f6f43; color: #fff; padding: 10px 16px; border-radius: 8px;
-      font-size: 13px; box-shadow: 0 4px 16px rgba(0,0,0,0.4);
+      font-size: 13px; line-height: 1.6; box-shadow: 0 4px 16px rgba(0,0,0,0.4);
       opacity: 0; transform: translateY(-8px); pointer-events: none;
       transition: opacity 0.3s, transform 0.3s;
-      max-width: 90vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      max-width: min(360px, calc(100vw - 32px));
+      white-space: pre-line; word-break: break-word; text-align: left;
     }
     .dl-toast.show { opacity: 1; transform: translateY(0); }
+    .dl-toast.warn { background: #8a5a00; }
+    .dl-toast.err { background: #a12a2a; }
+    .dl-toast.info { background: #1f4f7a; }
 
     /* 弹窗打开时（body.modal-open，由 app.js 的观察器同步）：
        锁住背景滚动 —— 否则移动端在遮罩上滑动会把底下的页面一起滚走。
@@ -3521,7 +3526,7 @@
             <button class="btn-secondary" onclick="addAutoUpManually()">添加</button>
             <button id="autoCheckBtn" class="btn-primary" onclick="manualAutoCheck()">立即检查</button>
           </div>
-          <div class="auto-adv-foot">点击 UP 主切换启用/停用；右侧「录播」可让其开播时自动录制；点 × 移出列表。</div>
+          <div class="auto-adv-foot">点击 UP 主切换启用/停用（只影响自动下载）；右侧「录播」标记该 UP 开播时自动录制（需先在「直播录制」打开录播总开关才会自动开录）；点 × 移出列表。</div>
         </div>
 
         <div class="sync-block">
@@ -3622,7 +3627,7 @@
           </div>
           <label class="auto-check-label">
             <input type="checkbox" id="liveEnabled">
-            <span>开启自动录播（监控 UP 开播即录）</span>
+            <span>开启录播总开关（关闭时禁止任何录制）</span>
           </label>
           <div class="live-cfg-row">
             <label class="auto-adv-input-label" for="liveQn">画质</label>
@@ -3646,8 +3651,10 @@
             <span class="live-unit">次</span>
           </div>
           <div class="auto-adv-foot">
-            分段填 0 表示整场一个文件；断流重连仅针对「流中断但人还在播」的情况。
-            录播保存到「下载目录/<账号B站昵称>/录播/<UP昵称>/」，跟随下载设置里的位置。
+            分段填 0 表示整场一个文件；断流重连仅针对「流中断但人还在播」的情况。<br>
+            总开关关闭时所有录制入口（含手动录制）都会被拒绝。<br>
+            自动录播还需在「自动下载 → 监控 UP 主」给对应 UP 点亮「录播」，系统每 90 秒独立检测一次开播（不受「定时检查」开关影响）。<br>
+            保存位置：下载目录/&lt;账号B站昵称&gt;/录播/&lt;UP昵称&gt;/。
           </div>
         </div>
 
@@ -3657,7 +3664,7 @@
           </div>
           <div class="sync-auth-form">
             <input type="text" id="liveManualMid" placeholder="输入 UP 主 UID（纯数字）">
-            <button class="btn-secondary" onclick="liveStartManual()">开始录制</button>
+            <button class="btn-secondary" id="liveManualBtn" onclick="liveStartManual()">开始录制</button>
           </div>
           <div class="auto-adv-foot">录到「下载目录/<账号B站昵称>/录播/<UP名>/」下，原流直录 .flv 不转码。</div>
         </div>
@@ -3734,6 +3741,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261215-fixes2"></script>
+  <script src="/static/app.js?v=20261216-strict6"></script>
 </body>
 </html>

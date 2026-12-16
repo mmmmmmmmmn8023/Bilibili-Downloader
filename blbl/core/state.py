@@ -47,6 +47,7 @@ class ServerState:
         # ---- 自动化下载 ----
         "auto_busy",
         "auto_schedule_timer",
+        "live_schedule_timer",
         "auto_log_seq",
         "last_auto_check_ts",
     )
@@ -72,6 +73,7 @@ class ServerState:
         # 自动化下载
         self.auto_busy = False
         self.auto_schedule_timer = None
+        self.live_schedule_timer = None
         self.auto_log_seq = 0
         self.last_auto_check_ts = 0.0
 

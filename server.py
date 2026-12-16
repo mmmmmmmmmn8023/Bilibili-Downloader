@@ -1059,6 +1059,13 @@ def main():
     print("=" * 50)
     # 启动定时检查调度器（若配置启用）
     start_auto_scheduler()
+    # 独立直播检测定时器：不依赖「定时检查」开关，只要录播总开关打开
+    # 且 UP 标了「录播」，开播后最多 90 秒内自动开录。
+    try:
+        if STATE.LIVEREC is not None:
+            STATE.LIVEREC.start_scheduler()
+    except Exception as _e:
+        _logger.warning("[直播] 启动直播检测定时器失败：%s", _e)
     # 恢复上次进程退出时没跑完的下载任务（不再静默丢失）。
     # 放在服务开始监听之后：恢复过程本身会往线程池里投任务，不该阻塞启动。
     try:
@@ -1071,6 +1078,11 @@ def main():
         不注册这个 handler 时正在跑的同步上传/自动检查会被硬杀，任务停在中间态。"""
         print("\n正在停止服务器…")
         stop_auto_scheduler()
+        if STATE.LIVEREC is not None:
+            try:
+                STATE.LIVEREC.stop_scheduler()
+            except Exception:
+                pass
         if STATE.SYNC is not None:
             try:
                 STATE.SYNC.stop()

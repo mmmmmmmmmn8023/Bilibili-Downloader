@@ -57,6 +57,17 @@ LIVE_QN_LABEL = dict(LIVE_QN_TABLE)
 
 _MAX_RETENTION_DAYS = 365
 
+# 内存里保留的已结束录制会话上限（录制中的会话永不清理）。
+# 之前 _sessions 只增不减：每场直播结束都留一张会话卡片，弹窗越积越长，
+# 长时间运行还会让 /api/live/status 的响应持续变大。
+_MAX_FINISHED_SESSIONS = 20
+
+# 独立直播检测周期（秒）：只轮询「监控列表里标了录播」的 UP，与自动下载的
+# 「定时检查」解耦 —— 以前直播检测挂在定时检查里，关掉定时检查后即使总开关
+# 和逐 UP 录播标记都开着也不会自动录，和界面上「开启录播总开关+标记录播」
+# 的直觉不符。90 秒一次：每个标记录播的 UP 一次轻量 room 接口。
+_LIVE_POLL_INTERVAL = 90
+
 
 def normalize_config(cfg):
     """把直播录制配置收敛到合法范围。读和写都要过一遍。
@@ -100,6 +111,10 @@ class LiveRecorder:
         self._live_state = {}              # mid -> 上次探测到的直播状态
         self._logs = []                    # 最近日志（供前端轮询）
         self._log_seq = 0
+        self._poll_lock = threading.Lock() # poll_live_states 防并发（定时检查 + 独立定时器）
+        self._sched_lock = threading.Lock()
+        self._sched_timer = None
+        self._sched_stopped = False
 
     # ------------------------- 配置 / 日志 -------------------------
     def config(self):
@@ -237,12 +252,32 @@ class LiveRecorder:
         mid = str(mid or "").strip()
         if not mid.isdigit():
             return {"ok": False, "error": "缺少有效的 UP 主 UID"}
+        cfg = self.config()
+        # 严格模式：总开关关闭时任何入口都不允许开录
+        # （包括手动录制、监控列表逐 UP「录播」的立即开录）。
+        # 开关只在「直播录制 → 录制设置」里开启并保存。
+        if not cfg.get("live_record_enabled"):
+            return {
+                "ok": False,
+                "need_enable": True,
+                "error": "录播总开关已关闭，请先在「直播录制」里勾选「开启录播总开关」并保存设置",
+            }
         with self._lock:
             cur = self._sessions.get(mid)
-            if cur and cur.get("status") in ("recording", "reconnecting"):
+            if cur and cur.get("status") in ("recording", "reconnecting") and not cur.get("stop_flag"):
                 return {"ok": True, "already": True, "session": self._public(cur)}
+            _wait_old = bool(cur and cur.get("status") in ("recording", "reconnecting") and cur.get("stop_flag"))
+        if _wait_old:
+            # 旧会话正在被停止（例如刚关掉总开关又马上打开）：等它收尾再开新会话，
+            # 否则 start 会误判「已在录制中」返回旧会话，而旧会话几秒后变成 cancelled。
+            _deadline = time.time() + 5
+            while time.time() < _deadline:
+                with self._lock:
+                    _cur2 = self._sessions.get(mid)
+                    if not (_cur2 and _cur2.get("status") in ("recording", "reconnecting")):
+                        break
+                time.sleep(0.2)
 
-        cfg = self.config()
         ffmpeg = bilibili.find_ffmpeg()
         if not ffmpeg:
             return {"ok": False, "error": "未找到 ffmpeg，无法录制直播"}
@@ -426,6 +461,27 @@ class LiveRecorder:
             if _task_id:
                 bilibili.update_task(_task_id, _final, 100 if _final == "done" else 0, _fm,
                                      file_path=os.path.join(sess["dir"], "") if _final == "done" else None)
+            # 会话结束后裁剪过旧的历史会话，只留最近 N 条（失败也要执行，避免残留）
+            try:
+                self._prune_sessions()
+            except Exception:
+                pass
+
+    def _prune_sessions(self):
+        """只保留最近 _MAX_FINISHED_SESSIONS 条已结束会话；录制中的会话绝不清理。
+
+        返回本次移除的数量。
+        """
+        with self._lock:
+            finished = [(m, s) for m, s in self._sessions.items()
+                        if s.get("status") not in ("recording", "reconnecting")]
+            if len(finished) <= _MAX_FINISHED_SESSIONS:
+                return 0
+            finished.sort(key=lambda kv: kv[1].get("ended_at") or kv[1].get("started_at") or 0)
+            drop = finished[:len(finished) - _MAX_FINISHED_SESSIONS]
+            for m, _ in drop:
+                self._sessions.pop(m, None)
+            return len(drop)
 
     def _collect_segments(self, sess):
         """扫描录制目录，把已生成的分段文件记入会话（供前端展示与统计）。"""
@@ -600,29 +656,125 @@ class LiveRecorder:
         cfg = self.config()
         if not cfg.get("live_record_enabled"):
             return 0
-        started = 0
-        for u in (uids or []):
-            if not isinstance(u, dict):
-                continue
-            if u.get("enabled") is False or not u.get("live_record"):
-                continue
-            mid = str(u.get("uid") or "").strip()
-            if not mid.isdigit():
-                continue
-            live = self._is_live(mid)
-            prev = self._live_state.get(mid)
-            self._live_state[mid] = live
-            if live and prev is not True:
-                r = self.start(mid, u.get("name") or mid)
-                if r.get("ok") and not r.get("already"):
-                    started += 1
-            elif not live and prev is True:
-                # 主播下播：录制线程通常已自行退出，这里只做状态记录
-                self._log("info", f"[{u.get('name') or mid}] 检测到下播")
-        return started
+        # 定时检查线程与独立定时器可能同时触发：拿不到锁就跳过本次，避免重复探测。
+        if not self._poll_lock.acquire(blocking=False):
+            return 0
+        try:
+            started = 0
+            for u in (uids or []):
+                if not isinstance(u, dict):
+                    continue
+                # 录播只看逐 UP 的 live_record 标记，与「监控」的 enabled 开关无关：
+                # 停用监控只停自动下载，不影响已勾选的录播；否则界面上两个独立按钮
+                # 语义不一致（录播按钮点亮了却因停用监控而不自动录）。
+                if not u.get("live_record"):
+                    continue
+                mid = str(u.get("uid") or "").strip()
+                if not mid.isdigit():
+                    continue
+                live = self._is_live(mid)
+                prev = self._live_state.get(mid)
+                self._live_state[mid] = live
+                if live and prev is not True:
+                    r = self.start(mid, u.get("name") or mid)
+                    if r.get("ok") and not r.get("already"):
+                        started += 1
+                elif not live and prev is True:
+                    # 主播下播：录制线程通常已自行退出，这里只做状态记录
+                    self._log("info", f"[{u.get('name') or mid}] 检测到下播")
+            return started
+        finally:
+            self._poll_lock.release()
+
+    # ------------------------- 独立直播检测定时器 -------------------------
+    def start_scheduler(self):
+        """启动独立直播检测定时器（幂等）。总开关关闭时定时器仍转，但每次跳过网络请求。"""
+        with self._sched_lock:
+            if self._sched_timer is not None:
+                return
+            self._sched_stopped = False
+            t = threading.Timer(_LIVE_POLL_INTERVAL, self._scheduled_tick)
+            t.daemon = True
+            self._sched_timer = t
+            t.start()
+
+    def stop_scheduler(self):
+        """停止独立直播检测定时器。"""
+        with self._sched_lock:
+            self._sched_stopped = True
+            t = self._sched_timer
+            self._sched_timer = None
+            if t is not None:
+                try:
+                    t.cancel()
+                except Exception:
+                    pass
+
+    def _scheduled_tick(self):
+        """定时器回调：按配置里的监控列表做一次直播检测，然后重排下一次。"""
+        try:
+            cfg = self.config()
+            if cfg.get("live_record_enabled"):
+                try:
+                    raw = self._get_cfg() or {}
+                    uids = raw.get("auto_uids") or []
+                except Exception:
+                    uids = []
+                started = self.poll_live_states(uids)
+                if started:
+                    self._log("info", f"定时直播检测：检测到 {started} 个 UP 主开播，已自动开始录制")
+        except Exception as e:
+            self._log("warn", f"定时直播检测失败：{e}")
+        with self._sched_lock:
+            if self._sched_stopped:
+                return
+            t = threading.Timer(_LIVE_POLL_INTERVAL, self._scheduled_tick)
+            t.daemon = True
+            self._sched_timer = t
+            t.start()
+
+    def poll_now(self):
+        """立即在后台做一次直播检测（打开录播总开关后调用，不用等下一个 90 秒周期）。"""
+        try:
+            raw = self._get_cfg() or {}
+            uids = raw.get("auto_uids") or []
+        except Exception:
+            uids = []
+
+        def _run():
+            try:
+                started = self.poll_live_states(uids)
+                if started:
+                    self._log("info", f"开启总开关后立即检测：{started} 个 UP 主正在开播，已开始录制")
+            except Exception:
+                pass
+
+        threading.Thread(target=_run, name="liverecord-poll-now", daemon=True).start()
+
+    def stop_all_sessions(self):
+        """停掉所有进行中的录制并清空直播状态缓存（总开关关闭时调用）。
+
+        清空 _live_state 很关键：若不清，正在直播的 UP 会被记为 True，
+        开关关闭再打开后 poll_live_states 看到 prev=True 不会重新开录。
+        返回实际停止的会话数。
+        """
+        with self._lock:
+            self._live_state.clear()
+            mids = [m for m, s in self._sessions.items()
+                    if s.get("status") in ("recording", "reconnecting")]
+        stopped = 0
+        for mid in mids:
+            try:
+                r = self.stop(mid)
+                if r.get("ok"):
+                    stopped += 1
+            except Exception:
+                pass
+        return stopped
 
     def shutdown(self):
         """进程退出时清理所有录制进程。"""
+        self.stop_scheduler()
         with self._lock:
             mids = list(self._sessions.keys())
         for mid in mids:

@@ -2911,7 +2911,9 @@ function updateDlItem(node, id, t) {
   }
 }
 
-function showToast(msg) {
+// 操作提示 toast：type 可选 ok（默认，绿）/ info（蓝）/ warn（橙）/ err（红）。
+// 支持用 \n 分行；停留时间按文案长度自适应（最长 9 秒），避免长提示来不及看。
+function showToast(msg, type) {
   let el = document.getElementById("dlToast");
   if (!el) {
     el = document.createElement("div");
@@ -2919,10 +2921,13 @@ function showToast(msg) {
     el.className = "dl-toast";
     document.body.appendChild(el);
   }
+  const t = type === "ok" ? "" : (type || "");
+  el.className = "dl-toast" + (t ? " " + t : "");
   el.textContent = msg;
   el.classList.add("show");
   clearTimeout(el._timer);
-  el._timer = setTimeout(() => el.classList.remove("show"), 6000);
+  const dur = Math.min(9000, Math.max(4000, String(msg).length * 90));
+  el._timer = setTimeout(() => el.classList.remove("show"), dur);
 }
 
 async function cancelTask(taskId) {
@@ -3885,74 +3890,55 @@ function isLivePanelOpen() {
 async function toggleLiveRecord(uid) {
   const u = autoUpList.find((x) => String(x.uid) === String(uid));
   if (!u) return;
+  const sess = liveSessionByMid[String(uid)];
+  if (sess && (sess.status === "recording" || sess.status === "reconnecting")) {
+    // 正在录制：这个按钮显示「录制中」，点击就是停止当前录制（与悬停提示一致）
+    await liveStop(uid);
+    return;
+  }
   const turningOn = !u.live_record;
-  u.live_record = turningOn;
+  if (!turningOn) {
+    u.live_record = false;
+    markAutoUidsDirty();
+    renderAutoList();
+    showToast("已关闭自动录播");
+    return;
+  }
+  // 逐 UP 的「录播」标记：直接开启，不弹总开关提示（总开关是否开启由「直播录制」面板单独管理）
+  u.live_record = true;
   markAutoUidsDirty();
   renderAutoList();
-  if (turningOn) {
-    // 逐 UP 的「录播」标记只是名单，真正自动录制还受「直播录制」里的全局总开关控制。
-    // 总开关没开时，这里明确提示并让用户一键开启，避免「按钮亮了但开播不录」的错觉。
-    try {
-      let cfg = (liveStatusInfo && liveStatusInfo.config) || null;
-      if (!cfg) {
-        const sr = await fetch("/api/live/status");
-        if (sr.ok) {
-          const sd = await sr.json();
-          if (sd && sd.ok) {
-            liveStatusInfo = sd;
-            cfg = sd.config || null;
-          }
-        }
-      }
-      if (!cfg || !cfg.live_record_enabled) {
-        const ok = await askConfirm({
-          title: "自动录播总开关未开启",
-          message: "已为这个 UP 打开录播标记，但「直播录制」里的总开关还没开启，开播后不会自动录制。",
-          foot: "现在开启总开关后，所有在监控列表里标记了「录播」的 UP 开播时都会自动录制。",
-          okText: "现在开启",
-        });
-        if (ok) {
-          const cr = await fetch("/api/live/config", {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ live_record_enabled: true }),
-          });
-          const cd = await cr.json();
-          if (cd && cd.ok) {
-            if (liveStatusInfo) liveStatusInfo.config = cd.config;
-            showToast("已开启自动录播总开关");
-            kickLivePoll();
-          } else {
-            showToast("总开关开启失败：" + ((cd && cd.error) || "未知错误"));
-          }
-        }
-      }
-    } catch (e) { /* 查不到状态不影响下面的立即开录尝试 */ }
-    // 打开后立刻试一次：若他此刻正在直播，马上开录，不用等下一次定时检查
-    try {
-      const r = await fetch("/api/live/start", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mid: String(uid), uname: u.name || "" }),
-      });
-      const d = await r.json();
-      if (d.ok) {
-        showToast(d.already ? "已在录制中" : `已开始录制 ${u.name || uid}`);
-        kickLivePoll();
-      } else if (d.error && d.error !== "当前未开播") {
-        showToast("录播已开启；" + d.error);
-      } else {
-        showToast("录播已开启，该 UP 开播时会自动录制");
-      }
-    } catch (e) {
-      showToast("录播已开启，该 UP 开播时会自动录制");
+  // 打开后立刻试一次：若他此刻正在直播，马上开录，不用等下一次定时检查
+  try {
+    const r = await fetch("/api/live/start", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mid: String(uid), uname: u.name || "" }),
+    });
+    const d = await r.json();
+    if (d.ok) {
+      if (d.already) showToast("该 UP 正在录制中", "info");
+      else showToast(`开始录制\n${u.name || uid}`, "ok");
+      kickLivePoll();
+    } else if (d.need_enable) {
+      // 总开关未开启：录播标记已保留，但不再弹提示（总开关由「直播录制」面板单独管理）
+      kickLivePoll();
+    } else if (d.error && d.error !== "当前未开播") {
+      showToast(`已开启自动录播\n${d.error}`, "warn");
+    } else {
+      showToast(`已开启自动录播\n${u.name || uid} 开播后会自动录制`, "ok");
     }
-  } else {
-    showToast("已关闭自动录播");
+  } catch (e) {
+    showToast(`已开启自动录播\n${u.name || uid} 开播后会自动录制`, "ok");
   }
 }
 
 // 手动开始/停止录制（录制面板里用，不限于监控列表）
 async function liveStartManual() {
   const midEl = document.getElementById("liveManualMid");
+  if (!(liveStatusInfo && liveStatusInfo.config && liveStatusInfo.config.live_record_enabled)) {
+    // 总开关关闭时手动录制按钮是禁用的；这里兜底直接返回，不弹任何提示
+    return;
+  }
   const mid = (midEl ? midEl.value : "").trim();
   if (!/^\d+$/.test(mid)) { showToast("请输入有效的 UP 主 UID（纯数字）"); return; }
   const u = autoUpList.find((x) => String(x.uid) === mid);
@@ -3963,13 +3949,14 @@ async function liveStartManual() {
     });
     const d = await r.json();
     if (d.ok) {
-      showToast(d.already ? "已在录制中" : "已开始录制");
+      if (d.already) showToast("该 UP 正在录制中", "info");
+      else showToast(`开始录制\n${u ? (u.name || mid) : mid}`, "ok");
       if (midEl) midEl.value = "";
       kickLivePoll();
     } else {
-      showToast(d.error || "开始录制失败");
+      showToast(`无法开始录制\n${d.error || "开始录制失败"}`, "warn");
     }
-  } catch (e) { showToast("开始录制失败: " + e.message); }
+  } catch (e) { showToast(`无法开始录制\n${e.message}`, "err"); }
 }
 
 async function liveStop(mid) {
@@ -3979,9 +3966,10 @@ async function liveStop(mid) {
       body: JSON.stringify({ mid: String(mid) }),
     });
     const d = await r.json();
-    showToast(d.ok ? "已停止录制" : (d.error || "停止失败"));
+    if (d.ok) showToast("已停止录制", "ok");
+    else showToast(`停止失败\n${d.error || "该 UP 没有进行中的录制"}`, "warn");
     kickLivePoll();
-  } catch (e) { showToast("停止失败: " + e.message); }
+  } catch (e) { showToast(`停止失败\n${e.message}`, "err"); }
 }
 
 // 渲染录制面板：会话列表 + 配置
@@ -3999,9 +3987,9 @@ function renderLivePanel() {
     listEl.innerHTML = `<div class="live-empty">
       <div class="live-empty-title">暂无录制任务</div>
       <ol class="live-empty-steps">
-        <li>${autoOn ? "自动录播已开启 ✓" : "在下方勾选「开启自动录播」"}</li>
+        <li>${autoOn ? "录播总开关已开启 ✓" : "先在「录制设置」勾选「开启录播总开关」并保存"}</li>
         <li>到「自动下载」的监控列表里，点某个 UP 的「录播」按钮</li>
-        <li>该 UP 开播后会自动开始录制；也可用上方「手动录制」立即开录</li>
+        <li>该 UP 开播后会自动开始录制；也可在「手动录制」输入 UID 立即开录</li>
       </ol>
     </div>`;
   } else {
@@ -4055,6 +4043,22 @@ function renderLivePanel() {
     const on = !!d.config.live_record_enabled;
     cfgEl.textContent = on ? "已开启" : "已关闭";
     cfgEl.classList.toggle("on", on);
+    // 手动录制按钮跟着总开关状态禁用/启用，避免点了才弹失败提示
+    updateLiveManualState(on);
+  }
+}
+
+// 手动录制区域随录播总开关状态联动：关闭时输入框与按钮置灰，不弹提示。
+function updateLiveManualState(enabled) {
+  const btn = document.getElementById("liveManualBtn");
+  const inp = document.getElementById("liveManualMid");
+  if (btn) {
+    btn.disabled = !enabled;
+    btn.title = enabled ? "" : "录播总开关已关闭：请先在「录制设置」勾选「开启录播总开关」并保存";
+  }
+  if (inp) {
+    inp.disabled = !enabled;
+    inp.placeholder = enabled ? "输入 UP 主 UID（纯数字）" : "请先开启录播总开关";
   }
 }
 
@@ -4083,7 +4087,7 @@ function renderLiveStatusBox(d) {
   const totalSize = sessions.reduce((a, x) => a + (x.total_size || 0), 0);
   const pill = (text, cls) => `<span class="status-pill${cls ? " " + cls : ""}"><i class="dot"></i>${escapeHtml(text)}</span>`;
   box.innerHTML = [
-    pill(cfg.live_record_enabled ? "自动录播已开启" : "自动录播已关闭", cfg.live_record_enabled ? "ok" : ""),
+    pill(cfg.live_record_enabled ? "录播总开关已开启" : "录播总开关已关闭", cfg.live_record_enabled ? "ok" : ""),
     running ? pill(`录制中 ${running}`, "ok") : pill("空闲"),
     sessions.length ? pill(`共 ${sessions.length} 个会话 · ${fmtBytes(totalSize)}`) : "",
   ].filter(Boolean).join("");
@@ -4129,6 +4133,7 @@ function loadLiveConfigForm() {
   if (g("liveSegment")) g("liveSegment").value = String(c.live_segment_minutes ?? 30);
   if (g("liveDelay")) g("liveDelay").value = String(c.live_reconnect_delay ?? 30);
   if (g("liveMaxRetry")) g("liveMaxRetry").value = String(c.live_max_retry ?? 10);
+  updateLiveManualState(!!c.live_record_enabled);
 }
 
 
@@ -4147,10 +4152,10 @@ async function saveLiveConfig() {
       body: JSON.stringify(payload),
     });
     const d = await r.json();
-    if (!d.ok) { showToast(d.error || "保存失败"); return; }
-    showToast("直播设置已保存");
+    if (!d.ok) { showToast(d.error || "保存失败", "err"); return; }
+    showToast(d.stopped ? `直播设置已保存\n总开关已关闭，已停止 ${d.stopped} 个录制中的任务` : "直播设置已保存", d.stopped ? "warn" : "ok");
     kickLivePoll();
-  } catch (e) { showToast("保存失败: " + e.message); }
+  } catch (e) { showToast(`保存失败\n${e.message}`, "err"); }
 }
 
 // ==================== Cookie 管理 ====================
@@ -4423,10 +4428,11 @@ function renderAutoList() {
     const avatar = u.face
       ? `<img class="au-avatar" src="${escapeAttr(u.face)}" onerror="var p=this.nextElementSibling;if(p){this.style.display='none';p.style.display='flex';}else{this.style.visibility='hidden';}"><span class="au-avatar" style="display:none;align-items:center;justify-content:center;background:#fb7299;color:#fff;font-size:11px;">${init}</span>`
       : `<span class="au-avatar" style="display:flex;align-items:center;justify-content:center;background:#fb7299;color:#fff;font-size:11px;">${init}</span>`;
-    // 「录直播」开关：仅当该 UP 在这轮直播状态里有会话或用户勾选时点亮。
+    // 「录直播」开关：仅当该 UP 在这轮直播状态里正在录制或用户勾选时点亮。
     // 用独立按钮而不是整行点击 —— 整行点击已用于开关「监控」，
     // 两者语义完全不同，混在一起会误触。
-    const recording = liveSessionByMid[uid];
+    const _sess = liveSessionByMid[uid];
+    const recording = !!(_sess && (_sess.status === "recording" || _sess.status === "reconnecting"));
     const liveOn = !!(u.live_record);
     const liveBtn = liveOn
       ? `<button class="au-live on" onclick="event.stopPropagation(); toggleLiveRecord('${escapeAttr(uid)}')"

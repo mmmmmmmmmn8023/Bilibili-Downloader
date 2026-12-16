@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from ..core.bindutil import bind_namespace
 
-_NAMES = ('STATE', '_CONFIG_CACHE', '_CONFIG_CACHE_LOCK', '_CONFIG_VER', '_CONFIG_WRITABLE_KEYS', '_bump_config_version', '_mask_secret', 'bilibili', 'db', 'json', 'load_config', 'os', 'start_auto_scheduler', 'stop_auto_scheduler', 'time', 'validate_download_dir')
+_NAMES = ('STATE', '_CONFIG_CACHE', '_CONFIG_CACHE_LOCK', '_CONFIG_VER', '_CONFIG_WRITABLE_KEYS', '_bump_config_version', '_mask_secret', '_sanitize_auto_uids', 'bilibili', 'db', 'json', 'load_config', 'os', 'start_auto_scheduler', 'stop_auto_scheduler', 'time', 'validate_download_dir')
 
 
 def bind(ns):
@@ -148,6 +148,13 @@ class ConfigMixin:
                 if ok:
                     _bump_config_version()
                     applied.append(f"设置 {len(incoming)} 项")
+                    # 与 /api/config 一致：导入的配置把录播总开关关掉时停掉正在进行的录制
+                    if "live_record_enabled" in incoming and not _cfg.get("live_record_enabled"):
+                        try:
+                            if STATE.LIVEREC is not None:
+                                STATE.LIVEREC.stop_all_sessions()
+                        except Exception:
+                            pass
                 else:
                     skipped.append("设置写入失败")
             dropped = set(payload["app_config"]) - set(incoming)
@@ -301,6 +308,10 @@ class ConfigMixin:
             else:
                 _it = bool(_it)
             data["insecure_tls"] = _it
+        # 监控列表在写入侧也清洗一遍：读取侧虽然会清洗，但直接调 /api/config 的脚本
+        # 能往库里塞非法 UID / 畸形字典，导致列表渲染异常或反复无效请求。
+        if "auto_uids" in data:
+            data["auto_uids"] = _sanitize_auto_uids(data.get("auto_uids") or [])
         # 读-改-写放在 db 的同一把文件锁内（P1-4）：并发保存不再互相覆盖
         def _apply(cfg):
             cfg.update(data)
@@ -314,5 +325,12 @@ class ConfigMixin:
         if "auto_interval" in data or "auto_schedule_enabled" in data:
             stop_auto_scheduler()
             start_auto_scheduler()
+        # 严格模式：通过 /api/config 把录播总开关关掉时，同样停掉进行中的录制
+        if "live_record_enabled" in data and not config.get("live_record_enabled"):
+            try:
+                if STATE.LIVEREC is not None:
+                    STATE.LIVEREC.stop_all_sessions()
+            except Exception:
+                pass
         self._json({"ok": True, "has_sessdata": bool(config.get("sessdata")),
                     "dropped_keys": dropped})

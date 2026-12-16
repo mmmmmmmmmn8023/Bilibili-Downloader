@@ -83,4 +83,22 @@ class LiveMixin:
             self._json({"ok": False, "error": "写入数据库失败"}, 500)
             return
         _bump_config_version()
-        self._json({"ok": True, "config": liverecord.normalize_config(cfg)})
+        norm = liverecord.normalize_config(cfg)
+        # 严格模式：总开关关闭后不能继续录制。保存为关闭时，顺带停掉
+        # 正在进行的会话（优雅停止，ffmpeg 会写完文件尾）。
+        stopped = 0
+        if not norm.get("live_record_enabled"):
+            try:
+                stopped = STATE.LIVEREC.stop_all_sessions()
+            except Exception:
+                pass
+        out = {"ok": True, "config": norm}
+        if stopped:
+            out["stopped"] = stopped
+        # 打开总开关时立刻做一次直播检测，不用等定时器的下个 90 秒周期
+        if norm.get("live_record_enabled"):
+            try:
+                STATE.LIVEREC.poll_now()
+            except Exception:
+                pass
+        self._json(out)
