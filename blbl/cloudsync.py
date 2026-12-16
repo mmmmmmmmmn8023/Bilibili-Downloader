@@ -263,7 +263,7 @@ class CloudSync:
     def update_config(self, patch):
         """更新同步配置（只认已知键，做基本类型收敛）。
 
-        读-改-写全程持本实例 RLock（P1-13），避免与扫描线程的 _load 交错。
+        读-改-写全程持本实例 RLock，避免与扫描线程的 _load 交错。
         """
         with self._lock:
             return self._update_config_locked(patch)
@@ -459,7 +459,7 @@ class CloudSync:
             self._wake.set()
 
     def _is_fresh(self, path, now):
-        """fresh 只认精确文件（P1-14）：下载通知传来的是每个具体文件，
+        """fresh 只认精确文件：下载通知传来的是每个具体文件，
         不再用目录前缀让整棵子树跳过 settle——否则刚开写的文件会被误判稳定。"""
         with self._lock:
             ts = self._fresh.get(os.path.abspath(path))

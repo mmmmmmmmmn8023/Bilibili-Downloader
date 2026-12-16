@@ -1,4 +1,4 @@
-"""bili 包 - B站 API 与下载逻辑（阶段 B 拆分产物）。
+"""bili 包 - B站 API 与下载逻辑。
 
 - api.py        BilibiliAPI 多继承组装类
 - client/user/dynamic/video/login/favorite/stream/downloader.py

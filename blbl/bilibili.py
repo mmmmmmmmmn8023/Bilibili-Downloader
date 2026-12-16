@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""bilibili.py - 兼容门面（B.3）。
+"""bilibili.py - 兼容门面。
 
 BilibiliAPI 的 46 个方法已按功能拆到 blbl/bili/ 下的 mixin：
 
@@ -31,7 +31,7 @@ import types
 from .bili.constants import DEFAULT_HEADERS, MIXIN_KEY_ENC_TAB
 from .bili.runtime import RUNTIME, set_ffmpeg_timeout
 
-# ---- B.1 纯函数模块 ----
+# ---- 纯函数模块 ----
 from .bili.naming import _RESERVED_NAMES, sanitize_filename, render_template
 from .bili.errors import _is_conn_error, _classify_error, _redact_error_text
 from .bili.labels import (
@@ -46,7 +46,7 @@ from .bili.tasks import (
     cleanup_finished_tasks, cancel_task, is_cancelled, clear_cancel,
 )
 
-# ---- B.3 从 BilibiliAPI 拆出的辅助函数与类 ----
+# ---- 从 BilibiliAPI 拆出的辅助函数与类 ----
 from .bili.files import _valid_video_file, _free_bytes, _ensure_disk_space
 from .bili.downloader import _sort_cdn_urls
 from .bili.login import _extract_cookie_from_headers

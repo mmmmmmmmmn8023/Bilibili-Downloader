@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""autodl.py - 自动化下载后台线程（A.8 下半）。
+"""autodl.py - 自动化下载后台线程。
 
 从 server.py 搬出 11 个函数（469 行）+ 8 个模块状态/常量：
 
@@ -320,6 +320,131 @@ def _auto_submit(kind, params, retry_on_full=True):
     except Exception as e:
         auto_log(f"自动提交下载失败({kind}): {e}（服务地址 {_server_base_url()}）", "error")
         return False
+def _auto_should_cooldown(uid, cooldown_min):
+    """风控冷却检查：连续失败达阈值且仍在冷却期则返回 True（本次跳过该 UP）。"""
+    if cooldown_min <= 0 or uid not in _auto_fail_time:
+        return False
+    last_fail = _auto_fail_time[uid]
+    fails = _auto_fail_count.get(uid, 0)
+    if fails >= 3 and (time.time() - last_fail) < cooldown_min * 60:
+        return True
+    if fails >= 3 and (time.time() - last_fail) >= cooldown_min * 60:
+        # 冷却结束，重置计数再试
+        _auto_fail_count[uid] = 0
+        _auto_fail_time.pop(uid, None)
+    return False
+
+
+def _auto_cutoff_ts(cfg):
+    """解析 auto_cutoff_date（YYYY-MM-DD），返回截止时间戳（含当天）或 None。"""
+    cd = cfg.get("auto_cutoff_date", "")
+    if not cd:
+        return None
+    try:
+        from datetime import datetime
+        return datetime.strptime(cd, "%Y-%m-%d").timestamp() + 86400
+    except Exception:
+        return None
+
+
+def _auto_item_old(d, dtype, user):
+    """按已下载记录判断单条动态是否已处理。"""
+    if dtype in ("video", "forward") and d.get("bvid"):
+        return db.is_downloaded(data_dyid=str(d.get("id", "")), bvid=str(d.get("bvid", "")), user=user)
+    did = d.get("id", "")
+    return bool(did) and db.is_downloaded(data_dyid=did, user=user)
+
+
+def _auto_submit_one(d, dtype, label, uid, uname, cookie, max_pages, seen):
+    """处理一条通过过滤的动态：去重后按类型提交下载；返回 1 表示新提交，0 表示跳过/失败。"""
+    if dtype == "video" and d.get("bvid"):
+        bvid = d["bvid"]
+        key = ("video", bvid)
+        if key in seen:
+            return 0
+        seen.add(key)
+        params = {
+            "dynamic": d,
+            "title": (d.get("title") or d.get("text") or "")[:30],
+            "username": uname, "uid": uid, "cookie": cookie,
+            "task_type": "dynamic", "max_pages": max_pages,
+            "user": DEFAULT_USER,
+        }
+        if _auto_submit("dynamic", params):
+            auto_log(f"{label} 已提交下载: {bvid} {d.get('title','')}")
+            return 1
+        auto_log(f"{label} 提交失败: {bvid}", "error")
+        return 0
+    if dtype == "forward" and d.get("bvid"):
+        bvid = d["bvid"]
+        key = ("forward", bvid)
+        if key in seen:
+            return 0
+        seen.add(key)
+        params = {
+            "bvid": bvid,
+            "title": d.get("title", ""),
+            "username": uname, "uid": uid,
+            "dynType": dyn_folder_type_from_dynamic(d),
+            "cookie": cookie, "task_type": "video", "max_pages": max_pages,
+            "user": DEFAULT_USER,
+        }
+        if _auto_submit("video", params):
+            auto_log(f"{label} 已提交下载: {bvid} {d.get('title','')}")
+            return 1
+        auto_log(f"{label} 提交失败: {bvid}", "error")
+        return 0
+    did = d.get("id", "")
+    key = ("dyn", str(did))
+    if not did or key in seen:
+        return 0
+    seen.add(key)
+    params = {
+        "dynamic": d,
+        "title": (d.get("title") or d.get("text") or "")[:30],
+        "username": uname, "uid": uid, "cookie": cookie,
+        "task_type": "dynamic", "max_pages": max_pages,
+        "user": DEFAULT_USER,
+    }
+    if _auto_submit("dynamic", params):
+        auto_log(f"{label} 已提交下载: {did}")
+        return 1
+    auto_log(f"{label} 提交失败: {did}", "error")
+    return 0
+
+
+def _auto_process_batch(dyns, cfg, cutoff_end, types, uid, uname, cookie, max_pages, seen):
+    """处理一批动态：返回 (sub_new, passed_filter, all_older_than_cutoff)。"""
+    all_older_than_cutoff = False
+    if cutoff_end is not None and dyns:
+        _times = [int(d.get("timestamp") or 0) for d in dyns]
+        if _times and max(_times) <= cutoff_end:
+            all_older_than_cutoff = True
+    passed_filter = False
+    sub_new = 0
+    for d in dyns:
+        dtype = d.get("type", "")
+        # 类型标签：统一走 _auto_content_label，与监控胶囊的计数口径一致
+        label = _auto_content_label(d)
+        # 日期过滤
+        if cutoff_end is not None:
+            pub_ts = d.get("timestamp") or 0
+            if not pub_ts or int(pub_ts) <= cutoff_end:
+                continue
+        # 类型过滤
+        if label not in types:
+            continue
+        # 已通过类型+日期过滤，标记本批确有相关内容（用于「提前停」判据）
+        passed_filter = True
+        # 去重检查（按归属用户）
+        if _auto_item_old(d, dtype, DEFAULT_USER):
+            continue
+        sub_new += 1
+        # --- 提交下载 ---
+        _auto_submit_one(d, dtype, label, uid, uname, cookie, max_pages, seen)
+    return sub_new, passed_filter, all_older_than_cutoff
+
+
 def _auto_download_up(api, uid, uname, seen=None):
     """自动下载UP主的最新内容（遵循下载类型设置）。
     逐批检查，遇到全部已下载的批就停止，不继续向后翻。
@@ -327,37 +452,16 @@ def _auto_download_up(api, uid, uname, seen=None):
     """
     if seen is None:
         seen = set()
-    _user = DEFAULT_USER
     try:
         cfg = load_config()
         types = cfg.get("download_types") if "download_types" in cfg else list(DEFAULT_DOWNLOAD_TYPES)
         cookie = cfg.get("sessdata", "")
-        # 风控冷却：连续失败达到阈值则该 UP 冷却 N 分钟，本次跳过（避免被风控时全量狂打）
         cooldown_min = int(cfg.get("auto_cooldown_minutes", 30) or 0)
-        # 多 P 集数上限：0 表示不限（仅视频类生效）
         max_pages = int(cfg.get("max_pages", 0) or 0)
-
-        # 起始日期过滤
-        cutoff_end = None
-        cd = cfg.get("auto_cutoff_date", "")
-        if cd:
-            try:
-                from datetime import datetime
-                cutoff_end = datetime.strptime(cd, "%Y-%m-%d").timestamp() + 86400
-            except Exception:
-                pass
-
-        # —— 风控冷却检查 ——
-        if cooldown_min > 0 and uid in _auto_fail_time:
-            last_fail = _auto_fail_time[uid]
-            fails = _auto_fail_count.get(uid, 0)
-            if fails >= 3 and (time.time() - last_fail) < cooldown_min * 60:
-                auto_log(f"{uname}({uid}): 近期连续失败 {fails} 次，冷却中（{cooldown_min} 分钟），本次跳过")
-                return 0
-            elif fails >= 3 and (time.time() - last_fail) >= cooldown_min * 60:
-                # 冷却结束，重置计数再试
-                _auto_fail_count[uid] = 0
-                _auto_fail_time.pop(uid, None)
+        cutoff_end = _auto_cutoff_ts(cfg)
+        if _auto_should_cooldown(uid, cooldown_min):
+            auto_log(f"{uname}({uid}): 近期连续失败 {_auto_fail_count.get(uid, 0)} 次，冷却中（{cooldown_min} 分钟），本次跳过")
+            return 0
 
         offset = ""
         total_new = 0
@@ -377,110 +481,9 @@ def _auto_download_up(api, uid, uname, seen=None):
                 continue
 
             empty_batch_count = 0
-            # cutoff_date 早停：整批动态都比截止日期还老时，后续批次只会更老，
-            # 直接停。否则这些批全被日期过滤 → passed_filter=False → 一路翻满 50 批，
-            # 每轮每 UP 空打 50 次接口，既费额度又极易触发风控。
-            all_older_than_cutoff = False
-            if cutoff_end is not None and dyns:
-                _times = [int(d.get("timestamp") or 0) for d in dyns]
-                if _times and max(_times) <= cutoff_end:
-                    all_older_than_cutoff = True
-            # passed_filter：本批是否有「通过类型+日期过滤」的动态。
-            # 与旧版 batch_all_old（是否有提交下载）不同 —— 即便本批全因类型/日期被跳过，
-            # 只要确实扫到了「该类型/日期范围内」的动态，就不应误判整批已下载而 break，
-            # 否则可能漏掉排在批后面、真正通过过滤的新内容。
-            passed_filter = False
-            sub_new = 0
-
-            for d in dyns:
-                dtype = d.get("type", "")
-                # 类型标签：统一走 _auto_content_label，与监控胶囊的计数口径一致
-                label = _auto_content_label(d)
-
-                # 日期过滤
-                if cutoff_end is not None:
-                    pub_ts = d.get("timestamp") or 0
-                    if not pub_ts or int(pub_ts) <= cutoff_end:
-                        continue
-                # 类型过滤
-                if label not in types:
-                    continue
-
-                # 已通过类型+日期过滤，标记本批确有相关内容（用于「提前停」判据）
-                passed_filter = True
-
-                # 去重检查（按归属用户）
-                is_old = False
-                if dtype == "video" and d.get("bvid"):
-                    is_old = db.is_downloaded(data_dyid=str(d.get("id", "")), bvid=str(d.get("bvid", "")), user=_user)
-                elif dtype == "forward" and d.get("bvid"):
-                    is_old = db.is_downloaded(data_dyid=str(d.get("id", "")), bvid=str(d.get("bvid", "")), user=_user)
-                else:
-                    did = d.get("id", "")
-                    is_old = bool(did) and db.is_downloaded(data_dyid=did, user=_user)
-
-                if is_old:
-                    continue
-
-                sub_new += 1
-
-                # --- 提交下载 ---
-                if dtype == "video" and d.get("bvid"):
-                    bvid = d["bvid"]
-                    # 原创视频与转发视频用不同 key 区分，避免互相“吃掉”下载
-                    key = ("video", bvid)
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    params = {
-                        "dynamic": d,
-                        "title": (d.get("title") or d.get("text") or "")[:30],
-                        "username": uname, "uid": uid, "cookie": cookie,
-                        "task_type": "dynamic", "max_pages": max_pages,
-                        "user": DEFAULT_USER,
-                    }
-                    if _auto_submit("dynamic", params):
-                        auto_log(f"{label} 已提交下载: {bvid} {d.get('title','')}")
-                        total_new += 1
-                    else:
-                        auto_log(f"{label} 提交失败: {bvid}", "error")
-                elif dtype == "forward" and d.get("bvid"):
-                    bvid = d["bvid"]
-                    key = ("forward", bvid)
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    params = {
-                        "bvid": bvid,
-                        "title": d.get("title", ""),
-                        "username": uname, "uid": uid,
-                        "dynType": dyn_folder_type_from_dynamic(d),
-                        "cookie": cookie, "task_type": "video", "max_pages": max_pages,
-                        "user": DEFAULT_USER,
-                    }
-                    if _auto_submit("video", params):
-                        auto_log(f"{label} 已提交下载: {bvid} {d.get('title','')}")
-                        total_new += 1
-                    else:
-                        auto_log(f"{label} 提交失败: {bvid}", "error")
-                else:
-                    did = d.get("id", "")
-                    key = ("dyn", str(did))
-                    if not did or key in seen:
-                        continue
-                    seen.add(key)
-                    params = {
-                        "dynamic": d,
-                        "title": (d.get("title") or d.get("text") or "")[:30],
-                        "username": uname, "uid": uid, "cookie": cookie,
-                        "task_type": "dynamic", "max_pages": max_pages,
-                        "user": DEFAULT_USER,
-                    }
-                    if _auto_submit("dynamic", params):
-                        auto_log(f"{label} 已提交下载: {did}")
-                        total_new += 1
-                    else:
-                        auto_log(f"{label} 提交失败: {did}", "error")
+            sub_new, passed_filter, all_older_than_cutoff = _auto_process_batch(
+                dyns, cfg, cutoff_end, types, uid, uname, cookie, max_pages, seen)
+            total_new += sub_new
 
             # 整批扫完：若本批「有通过过滤的动态、且全部已下载」，则后续批次更老 -> 提前停止。
             # 注意判据是 passed_filter（而非“有提交下载”）—— 即便本批全因去重/已下载被跳过，
@@ -492,26 +495,20 @@ def _auto_download_up(api, uid, uname, seen=None):
             if passed_filter and sub_new == 0 and dyns:
                 auto_log(f"{uname}({uid}): 第 {batch_no} 批均为已下载内容，停止继续扫描")
                 break
-
             if not has_more or not next_offset:
                 auto_log(f"{uname}({uid}): 已翻到底，共 {total_new} 条新内容")
                 break
-
             offset = next_offset
             time.sleep(0.3)
 
         # 成功扫完（无论是否有新内容都算本次成功），清除该 UP 失败计数
         _auto_fail_count[uid] = 0
         _auto_fail_time.pop(uid, None)
-
         if total_new == 0:
             auto_log(f"{uname}({uid}): 无新内容")
-
         return total_new
-
     except Exception as e:
         auto_log(f"获取动态失败 uid={uid}: {e}", "error")
-        # 记录风控/接口失败，用于冷却退避
         _auto_fail_count[uid] = _auto_fail_count.get(uid, 0) + 1
         _auto_fail_time[uid] = time.time()
         return 0

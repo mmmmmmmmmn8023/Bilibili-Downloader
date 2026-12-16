@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""video.py - BilibiliAPI 的「视频元信息 / 分P / 批量查询（带分P缓存）」mixin（B.3）。
+"""video.py - BilibiliAPI 的「视频元信息 / 分P / 批量查询（带分P缓存）」mixin。
 
 从 blbl/bilibili.py 的 BilibiliAPI 类按功能拆出；方法体保持原样
 （仅把可变全局 VERIFY_SSL / FFMPEG_TIMEOUT 改为读写 runtime.RUNTIME）。

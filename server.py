@@ -19,6 +19,7 @@ import time
 import base64
 import threading
 import logging
+import sys
 from logging.handlers import TimedRotatingFileHandler
 from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
@@ -140,7 +141,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 def _kick_sync(paths=None):
     """通知同步线程有新文件（下载成功后调用，绝不抛异常影响下载）。
 
-    只把「本次真正落盘的具体文件」标记为 fresh（P1-14）：传入目录时在此展开为
+    只把「本次真正落盘的具体文件」标记为 fresh：传入目录时在此展开为
     其中的文件，不再用目录前缀让整棵子树都跳过 settle——否则刚开写的文件会被
     误判为已稳定，可能在未写完时就被上传并被 delete_local 删掉。
     """
@@ -628,7 +629,7 @@ def validate_download_dir(value):
 #   还容易漏（例如 GET/POST 同名不同处理）。现在集中成两张表：
 #   路径 → Handler 方法名。新增接口 = 加一行；测试会校验每个名字在 Handler 上存在。
 # ========================================================
-# 路由表已移入 blbl/web/routes.py（A.3），此处 import 保持引用不变
+# 路由表在 blbl/web/routes.py，此处 import 保持引用不变
 from blbl.web.routes import GET_ROUTES, POST_ROUTES
 
 
@@ -640,240 +641,215 @@ from blbl.web.routes import GET_ROUTES, POST_ROUTES
 # ========================================================
 
 
+def _dl_precheck(task_id, kind, params, owner):
+    """下载执行前的最后一道去重校验；返回 True 表示已存在、任务直接标完成。"""
+    if kind == "video":
+        bvid = params.get("bvid", "")
+        page = params.get("page")
+        hist_id = f"{bvid}#P{page}" if page else bvid
+        if bvid and db.is_downloaded(bvid=hist_id, user=owner):
+            update_task(task_id, "done", 100, "已完成（资源已下载，已跳过）")
+            return True
+        return False
+    dyn = params.get("dynamic") or {}
+    dtype = dyn.get("type", "")
+    did = dyn.get("id", "")
+    dbvid = dyn.get("bvid", "")
+    if dtype == "video" and dbvid:
+        if db.is_downloaded(data_dyid=str(did), bvid=str(dbvid), user=owner):
+            update_task(task_id, "done", 100, "已完成（资源已下载，已跳过）")
+            return True
+    elif did and db.is_downloaded(data_dyid=did, user=owner):
+        update_task(task_id, "done", 100, "已完成（资源已下载，已跳过）")
+        return True
+    return False
+
+
+def _dl_config_options(cfg):
+    """从配置里提取单个下载任务要用的参数（画质/命名模板/时长/线程数/分P上限）。"""
+    return {
+        "qn": int(cfg.get("qn") or _DEFAULT_QN),
+        "folder_tpl": cfg.get("folder_template") or None,
+        "file_tpl": cfg.get("file_template") or None,
+        "max_dur": max(0, int(cfg.get("max_duration", 0) or 0)),
+        "num_threads": max(1, min(8, int(cfg.get("download_threads", 2) or 2))),
+        "max_pages": max(0, int(cfg.get("max_pages", 0) or 0)),
+    }
+
+
+def _dl_acct_dir(params, owner, cookie, api):
+    """解析归档目录：下载根/<B站昵称>/（多用户版再带账号层）。"""
+    dl_root = os.path.normpath(get_download_base())
+    if os.path.basename(dl_root) == str(owner):
+        dl_root = os.path.dirname(dl_root)
+    bili_name = params.get("self_name") or ""
+    if cookie:
+        try:
+            _self = api.get_self_info()
+            if _self and _self.get("login") and _self.get("name"):
+                bili_name = _self["name"]
+        except Exception:
+            pass
+    bili_name = bili_name or str(owner)
+    if str(owner) != DEFAULT_USER:
+        return os.path.join(dl_root, sanitize_filename(owner), sanitize_filename(bili_name))
+    return os.path.join(dl_root, sanitize_filename(bili_name))
+
+
+def _dl_run_video(task_id, params, owner, api, opts, acct_dir):
+    """执行视频下载并写历史；返回本次落盘的文件列表。"""
+    bvid = params["bvid"]
+    page = params.get("page")
+    source = params.get("source") or ""
+    if source:
+        if source == "watchlater":
+            base_dir = os.path.join(acct_dir, "稍后再看")
+        else:
+            fav_name = params.get("fav_name") or "收藏夹"
+            base_dir = os.path.join(acct_dir, "收藏夹", sanitize_filename(fav_name))
+        os.makedirs(base_dir, exist_ok=True)
+        out_files = api.download_video(bvid, base_dir, task_id, qn=opts["qn"],
+                                       folder_template=opts["folder_tpl"], file_template=opts["file_tpl"],
+                                       max_duration=opts["max_dur"], num_threads=opts["num_threads"],
+                                       target_page=page, use_stage=True, cache_root=opts["cache_root"],
+                                       max_pages=opts["max_pages"])
+    else:
+        base_dir = os.path.join(acct_dir, sanitize_filename(params.get("username", "未知UP主")))
+        os.makedirs(base_dir, exist_ok=True)
+        extra = {"dynType": params["dynType"]} if params.get("dynType") else None
+        out_files = api.download_video(bvid, base_dir, task_id, qn=opts["qn"],
+                                       folder_template=opts["folder_tpl"], file_template=opts["file_tpl"],
+                                       max_duration=opts["max_dur"], num_threads=opts["num_threads"],
+                                       target_page=page, extra_vars=extra,
+                                       use_stage=True, cache_root=opts["cache_root"],
+                                       max_pages=opts["max_pages"])
+    hist_id = f"{bvid}#P{page}" if page else bvid
+    db.add_to_history(data_dyid="0", bvid=hist_id, title=params.get("title", ""),
+                      up_uid=params.get("uid", ""), up_name=params.get("username", ""), user=owner)
+    return out_files
+
+
+def _dl_run_dynamic(task_id, params, owner, api, opts, acct_dir):
+    """执行动态下载并写历史；返回本次落盘的文件列表。"""
+    dynamic = params["dynamic"]
+    save_dir = os.path.join(acct_dir, sanitize_filename(params.get("username", "未知UP主")))
+    os.makedirs(save_dir, exist_ok=True)
+    dtype = dynamic.get("type", "")
+    if dtype == "video" and dynamic.get("bvid"):
+        page = params.get("page")
+        out_files = api.download_video(dynamic["bvid"], save_dir, task_id, qn=opts["qn"],
+                                       folder_template=opts["folder_tpl"], file_template=opts["file_tpl"],
+                                       max_duration=opts["max_dur"], num_threads=opts["num_threads"],
+                                       extra_vars={"dynType": dyn_folder_type_from_dynamic(dynamic), "dynamicId": str(dynamic.get("id", ""))},
+                                       target_page=page, use_stage=True, cache_root=opts["cache_root"],
+                                       max_pages=opts["max_pages"])
+        dyn_hist_id = f"{dynamic.get('id')}#P{page}" if page else dynamic.get("id")
+        vid_hist_id = f"{dynamic['bvid']}#P{page}" if page else dynamic["bvid"]
+        db.add_to_history(data_dyid=dyn_hist_id, bvid=vid_hist_id,
+                          title=dynamic.get("title", "")[:30],
+                          up_uid=params.get("uid", ""), up_name=params.get("username", ""), user=owner)
+    else:
+        out_files = api.download_dynamic(dynamic, save_dir, task_id, qn=opts["qn"],
+                                         folder_template=opts["folder_tpl"], file_template=opts["file_tpl"],
+                                         uid=str(params.get("uid", "")), up_name=params.get("username", ""),
+                                         use_stage=True, cache_root=opts["cache_root"])
+        db.add_to_history(data_dyid=dynamic.get("id"), bvid="0",
+                          title=dynamic.get("title", dynamic.get("text", "")[:30]),
+                          up_uid=params.get("uid", ""), up_name=params.get("username", ""), user=owner)
+    return out_files
+
+
+_RETRYABLE_ERROR_CODES = frozenset({"CURL 7", "CURL 28", "CURL 92", "CURL 18", "CURL 35", "CURL 56", "CURL 6",
+                                     "TIMEOUT", "CONN",
+                                     "HTTP 500", "HTTP 502", "HTTP 503",
+                                     "BILI -352", "HTTP 412", "BILI -509", "BILI -799",
+                                     # 风控验证页（200+HTML）：与 412 同类，属临时性拦截，退避重试有效
+                                     "BLOCKED_HTML"})
+_MAX_AUTO_RETRIES = 3
+_RETRY_DELAYS = (30, 60, 120)
+
+
+def _dl_schedule_retry(task_id, kind, params, retry_count, delay, reason, exc):
+    """标记 retrying 并在 delay 秒后重新入队（复用同一个 task_id）。"""
+    update_task(task_id, "retrying", 0,
+                f"下载失败，{delay}秒后自动重试 ({retry_count}/{_MAX_AUTO_RETRIES})：{reason}",
+                error_code=_classify_error(exc)[0], error_detail=_safe_error_detail(exc))
+    with tasks_lock:
+        t = download_tasks.get(task_id, {})
+        t["retry"] = retry_count
+        download_tasks[task_id] = t
+
+    def _retry(task_id=task_id, kind=kind, params=params):
+        if is_cancelled(task_id):
+            auto_log(f"任务 {task_id[:8]} 已取消，跳过自动重试")
+            update_task(task_id, "cancelled", 0, "已取消（重试等待期）")
+            clear_cancel(task_id)
+            return
+        with tasks_lock:
+            cur = download_tasks.get(task_id, {})
+        if cur.get("status") not in ("retrying", "queued"):
+            return  # 状态已被外部改动（取消/删除/手动重试）
+        clear_cancel(task_id)
+        update_task(task_id, "queued", 0, f"正在重试 ({retry_count}/{_MAX_AUTO_RETRIES})...")
+        try:
+            _run_download_limited(get_concurrency_semaphore(), task_id, kind, params)
+        except Exception:
+            pass  # 已由 _run_download 自身处理
+
+    t = threading.Timer(delay, _retry)
+    t.daemon = True
+    t.start()
+
+
+def _dl_handle_failure(task_id, kind, params, exc):
+    """下载异常处理：可恢复错误按退避重试，否则标 error。"""
+    code, reason = _classify_error(exc)
+    with tasks_lock:
+        t = download_tasks.get(task_id, {})
+        retry_count = t.get("retry", 0)
+    if code in _RETRYABLE_ERROR_CODES and retry_count < _MAX_AUTO_RETRIES:
+        delay = _RETRY_DELAYS[retry_count] if retry_count < len(_RETRY_DELAYS) else 120
+        _dl_schedule_retry(task_id, kind, params, retry_count + 1, delay, reason, exc)
+        return
+    detail = _safe_error_detail(exc)
+    if retry_count >= _MAX_AUTO_RETRIES:
+        detail = f"[已重试{_MAX_AUTO_RETRIES}次] " + detail
+    update_task(task_id, "error", 0, f"下载失败：{reason}", error_code=code, error_detail=detail)
+
+
 def _run_download(task_id, kind, params):
     """在 executor 线程中真正执行下载。取消/失败都会被正确标记。"""
     try:
-        # 入队后、未启动时就被取消
         if is_cancelled(task_id):
             update_task(task_id, "cancelled", 0, "已取消")
             clear_cancel(task_id)
             return
-        # 下载执行前的最后一道去重校验（防并发竞态/重复提交导致的重复落盘）。
-        # 此处复用与提交时一致的『互认』逻辑，历史写入发生在下载成功后，
-        # 因此第一遍下载写历史前不会误伤；仅拦截真正已存在的资源。
-        # 归属用户来自提交时写进 params 的 user（executor 线程里没有 handler/会话）。
-        _owner = params.get("user") or DEFAULT_USER
-        if kind == "video":
-            _bvid = params.get("bvid", "")
-            _page = params.get("page")
-            _hid = f"{_bvid}#P{_page}" if _page else _bvid
-            if _bvid and db.is_downloaded(bvid=_hid, user=_owner):
-                update_task(task_id, "done", 100, "已完成（资源已下载，已跳过）")
-                return
-        else:
-            _dyn = params.get("dynamic") or {}
-            _dtype = _dyn.get("type", "")
-            _did = _dyn.get("id", "")
-            _dbvid = _dyn.get("bvid", "")
-            if _dtype == "video" and _dbvid:
-                if db.is_downloaded(data_dyid=str(_did), bvid=str(_dbvid), user=_owner):
-                    update_task(task_id, "done", 100, "已完成（资源已下载，已跳过）")
-                    return
-            elif _did and db.is_downloaded(data_dyid=_did, user=_owner):
-                update_task(task_id, "done", 100, "已完成（资源已下载，已跳过）")
-                return
+        owner = params.get("user") or DEFAULT_USER
+        if _dl_precheck(task_id, kind, params, owner):
+            return
         cookie = params.get("cookie", "")
-        # 线程池里没有 handler，请求上下文 不会自动带上用户；
-        # 显式指定 owner，否则会读到 default 用户的配置（下载目录/画质全错）。
+        # 线程池里没有 handler，请求上下文不会自动带上用户；显式指定 owner
         cfg = load_config()
-        # ffmpeg 超时按库内配置同步（默认 600 秒）。放在任务开始前设置，
-        # 这样改配置立刻对新任务生效，不需要重启进程。
         try:
             bilibili.set_ffmpeg_timeout(cfg.get("ffmpeg_timeout", 600))
         except Exception:
             pass
-        # 画质以全局 config.qn 为准（"下载设置"为唯一权威；自动下载也读同一字段，二者统一）
-        qn = int(cfg.get("qn") or _DEFAULT_QN)
-        folder_tpl = cfg.get("folder_template") or None
-        file_tpl = cfg.get("file_template") or None
-        # 前端已钳制；后端再兜一层，避免构造请求传入负数让全部视频被判超时长
-        max_dur = max(0, int(cfg.get("max_duration", 0) or 0))
-        num_threads = max(1, min(8, int(cfg.get("download_threads", 2) or 2)))
-        # 分P上限与画质一样以服务端配置为准：手动下载的 params 不带 max_pages，
-        # 若只看 params 会让用户在设置里填的上限对手动下载完全无效。
-        max_pages = max(0, int(cfg.get("max_pages", 0) or 0))
-        # 缓存中转：默认开启（固定行为，不暴露配置）。
-        #
-        # 中转目录**绝不能**用 tempfile.gettempdir()：很多发行版与云主机把 /tmp
-        # 挂成 tmpfs（本机 size=868M，纯内存），而 B 站高码率视频动辄数百 MB，
-        # 下载中的 .m4s 分段会被全额写进内存 —— 先是 tmpfs 写满报
-        # "Disk quota exceeded"，再叠加内核 OOM 直接杀掉进程（本机 kern.log
-        # 已记录十余次 oom-kill，其中就有本服务）。表现为「只落了封面，
-        # 视频永远下不下来，且每轮定时检查重复重试」。
-        #
-        # 改为：优先放数据目录旁的 .cache（与 data/ 同盘，通常是真磁盘），
-        # 数据目录可用环境变量 BILI_DL_DATA_DIR 指向别的分区，这里跟着走。
-        use_cache = True
-        cache_root = os.path.join(os.path.dirname(db.DB_PATH), ".cache")
+        opts = _dl_config_options(cfg)
+        # 缓存中转：优先放数据目录旁的 .cache（与 data/ 同盘，通常是真磁盘；/tmp 可能是 tmpfs）
+        opts["cache_root"] = os.path.join(os.path.dirname(db.DB_PATH), ".cache")
         api = BilibiliAPI(cookie, proxy=cfg.get("proxy", ""), speed_limit=cfg.get("speed_limit", 0)) if cookie else BilibiliAPI(proxy=cfg.get("proxy", ""), speed_limit=cfg.get("speed_limit", 0))
-        out_files = []  # 本次真正落盘的文件，下载完成后交给网盘同步做精确 fresh 标记
-        # 统一归档结构：下载根/网页账号/B站昵称/来源...（稍后再看、收藏夹、直接搜UP主、动态一致）
-        #   例：downloads/mmmmmmmmmn8023/好chi/稍后再看/视频/{标题}.mp4
-        _dl_root = os.path.normpath(get_download_base())
-        # 历史配置里 download_dir 可能已带一层网页账号名，剥掉避免重复叠加
-        if os.path.basename(_dl_root) == str(_owner):
-            _dl_root = os.path.dirname(_dl_root)
-        # B 站昵称：服务端用 SESSDATA 现取（权威），前端 self_name 兜底，再回退账号名
-        _bili_name = params.get("self_name") or ""
-        if cookie:
-            try:
-                _self = api.get_self_info()
-                if _self and _self.get("login") and _self.get("name"):
-                    _bili_name = _self["name"]
-            except Exception:
-                pass
-        _bili_name = _bili_name or str(_owner)
-        # 单用户版：不再插入「网页账号」这一层。
-        # 原来路径是 downloads/<账号>/<B站昵称>/...，但本版所有下载都归属固定的
-        # DEFAULT_USER（"default"），那一层永远只有一个值、不区分任何东西，
-        # 只是让路径凭空多一级（网盘同步到 /apps/bypy/bilibili/default/... 同理）。
-        # 现在直接 downloads/<B站昵称>/...。
-        # 例外：多用户版（_owner 不是 DEFAULT_USER）仍保留账号层，避免不同账号互相覆盖。
-        if str(_owner) != DEFAULT_USER:
-            _acct_dir = os.path.join(_dl_root, sanitize_filename(_owner),
-                                     sanitize_filename(_bili_name))
-        else:
-            _acct_dir = os.path.join(_dl_root, sanitize_filename(_bili_name))
+        acct_dir = _dl_acct_dir(params, owner, cookie, api)
         if kind == "video":
-            bvid = params["bvid"]
-            page = params.get("page")
-            source = params.get("source") or ""
-            if source:
-                # 「我的」来源（稍后再看 / 收藏夹）：账号/B站昵称/来源/...，
-                # 并套用下载设置里的全局 folder_template / file_template 变量。
-                #   稍后再看  → 账号/好chi/稍后再看/{folder_template}/
-                #   收藏夹    → 账号/好chi/收藏夹/{收藏夹名字}/{folder_template}/
-                if source == "watchlater":
-                    base_dir = os.path.join(_acct_dir, "稍后再看")
-                else:  # favorites
-                    fav_name = params.get("fav_name") or "收藏夹"
-                    base_dir = os.path.join(_acct_dir, "收藏夹", sanitize_filename(fav_name))
-                os.makedirs(base_dir, exist_ok=True)
-                out_files = api.download_video(bvid, base_dir, task_id, qn=qn,
-                                   folder_template=folder_tpl, file_template=file_tpl,
-                                   max_duration=max_dur, num_threads=num_threads,
-                                   target_page=page, use_stage=use_cache, cache_root=cache_root,
-                                   max_pages=max_pages)
-            else:
-                # 统一结构：账号/B站昵称/UP主名；多用户、同名 UP 主都不互相覆盖
-                base_dir = os.path.join(_acct_dir, sanitize_filename(params.get("username", "未知UP主")))
-                os.makedirs(base_dir, exist_ok=True)
-                extra = {"dynType": params["dynType"]} if params.get("dynType") else None
-                out_files = api.download_video(bvid, base_dir, task_id, qn=qn,
-                                   folder_template=folder_tpl, file_template=file_tpl,
-                                   max_duration=max_dur, num_threads=num_threads,
-                                   target_page=page, extra_vars=extra,
-                                   use_stage=use_cache, cache_root=cache_root,
-                                   max_pages=max_pages)
-            # 历史：整视频记 bvid；单集记 bvid#P{n}（互不影响，单集不会阻止整视频再下）
-            hist_id = f"{bvid}#P{page}" if page else bvid
-            db.add_to_history(data_dyid="0", bvid=hist_id, title=params.get("title", ""),
-                            up_uid=params.get("uid", ""), up_name=params.get("username", ""),
-                            user=_owner)
+            out_files = _dl_run_video(task_id, params, owner, api, opts, acct_dir)
         else:
-            dynamic = params["dynamic"]
-            # 统一结构：账号/B站昵称/UP主名（与普通视频一致）
-            save_dir = os.path.join(_acct_dir, sanitize_filename(params.get("username", "未知UP主")))
-            os.makedirs(save_dir, exist_ok=True)
-            dtype = dynamic.get("type", "")
-            if dtype == "video" and dynamic.get("bvid"):
-                page = params.get("page")
-                out_files = api.download_video(dynamic["bvid"], save_dir, task_id, qn=qn,
-                                   folder_template=folder_tpl, file_template=file_tpl,
-                                   max_duration=max_dur, num_threads=num_threads,
-                                   extra_vars={"dynType": dyn_folder_type_from_dynamic(dynamic), "dynamicId": str(dynamic.get("id", ""))},
-                                   target_page=page,
-                                   use_stage=use_cache, cache_root=cache_root,
-                                   max_pages=max_pages)
-                # 动态历史：整视频按 dynamic id；单集按 id#P{n}
-                dyn_hist_id = f"{dynamic.get('id')}#P{page}" if page else dynamic.get("id")
-                vid_hist_id = f"{dynamic['bvid']}#P{page}" if page else dynamic["bvid"]
-                db.add_to_history(data_dyid=dyn_hist_id, bvid=vid_hist_id,
-                                title=dynamic.get("title", "")[:30],
-                                up_uid=params.get("uid", ""), up_name=params.get("username", ""),
-                                user=_owner)
-            else:
-                out_files = api.download_dynamic(dynamic, save_dir, task_id, qn=qn,
-                                     folder_template=folder_tpl, file_template=file_tpl,
-                                     uid=str(params.get("uid", "")), up_name=params.get("username", ""),
-                                     use_stage=use_cache, cache_root=cache_root)
-                db.add_to_history(data_dyid=dynamic.get("id"), bvid="0",
-                                title=dynamic.get("title", dynamic.get("text", "")[:30]),
-                                up_uid=params.get("uid", ""), up_name=params.get("username", ""),
-                                user=_owner)
+            out_files = _dl_run_dynamic(task_id, params, owner, api, opts, acct_dir)
         # 下载成功：唤醒网盘同步（异步扫描上传，不阻塞下载线程）
         _kick_sync(out_files)
     except DownloadCancelled:
         update_task(task_id, "cancelled", 0, "已取消")
         clear_cancel(task_id)
     except Exception as e:
-        code, reason = _classify_error(e)
-        # 可恢复错误码：传输层/连接/超时类错误，外加临时风控/限流类
-        # （BILI -352 风控、-412 请求拦截、BILI -509/-799 频繁限制、HTTP 412/HTTP 503）；
-        # 这类多为临时异常，稍后重试常能恢复，配合下方指数退避避免对风控接口狂打。
-        # UNKNOWN 不再自动重试：它包含 ffmpeg 缺失、文件名非法、磁盘权限等
-        # 确定性失败，重试 3 次只是白等 210 秒并占住 executor 槽位。
-        RETRYABLE_CODES = frozenset({"CURL 7", "CURL 28", "CURL 92", "CURL 18", "CURL 35", "CURL 56", "CURL 6",
-                                      "TIMEOUT", "CONN",
-                                      "HTTP 500", "HTTP 502", "HTTP 503",
-                                      "BILI -352", "HTTP 412", "BILI -509", "BILI -799",
-                                      # 风控验证页（200+HTML）：与 412 同类，属临时性拦截，退避重试有效
-                                      "BLOCKED_HTML"})
-        MAX_AUTO_RETRIES = 3
-        RETRY_DELAYS = [30, 60, 120]  # 秒
-        with tasks_lock:
-            t = download_tasks.get(task_id, {})
-            retry_count = t.get("retry", 0)
-        if code in RETRYABLE_CODES and retry_count < MAX_AUTO_RETRIES:
-            delay = RETRY_DELAYS[retry_count] if retry_count < len(RETRY_DELAYS) else 120
-            retry_count += 1
-            update_task(
-                task_id, "retrying", 0,
-                f"下载失败，{delay}秒后自动重试 ({retry_count}/{MAX_AUTO_RETRIES})：{reason}",
-                error_code=code, error_detail=_safe_error_detail(e),
-            )
-            with tasks_lock:
-                t = download_tasks.get(task_id, {})
-                t["retry"] = retry_count
-                download_tasks[task_id] = t
-            # 延迟后回队列（新的 task_id 不变，完全复用 download_tasks 里的状态）
-            def _retry(task_id=task_id, kind=kind, params=params):
-                # 等待重试期间用户点了取消：不要再清标记、不要重新入队。
-                # 否则取消形同虚设，还会白耗一次下载/风控额度。
-                if is_cancelled(task_id):
-                    auto_log(f"任务 {task_id[:8]} 已取消，跳过自动重试")
-                    update_task(task_id, "cancelled", 0, "已取消（重试等待期）")
-                    # 这条路不走 _run_download，没有它的 finally 兜底，
-                    # 不在这里清就会让 task_id 永久留在 _cancel_tasks 里：
-                    # 集合只增不减，重启前一直泄漏（服务器长时间运行会缓慢堆积）。
-                    clear_cancel(task_id)
-                    return
-                with tasks_lock:
-                    _cur = download_tasks.get(task_id, {})
-                if _cur.get("status") not in ("retrying", "queued"):
-                    return  # 状态已被外部改动（取消/删除/手动重试）
-                clear_cancel(task_id)
-                update_task(task_id, "queued", 0,
-                            f"正在重试 ({retry_count}/{MAX_AUTO_RETRIES})...")
-                try:
-                    _run_download_limited(get_concurrency_semaphore(),
-                                               task_id, kind, params)
-                except Exception:
-                    pass  # 已由 _run_download 自身处理
-            _t = threading.Timer(delay, _retry)
-            _t.daemon = True   # 不拖住进程退出
-            _t.start()
-            return
-        # 不可恢复或重试耗尽 → 标记为 error
-        detail = _safe_error_detail(e)
-        if retry_count >= MAX_AUTO_RETRIES:
-            detail = f"[已重试{MAX_AUTO_RETRIES}次] " + detail
-        update_task(
-            task_id, "error", 0,
-            f"下载失败：{reason}",
-            error_code=code,
-            error_detail=detail,
-        )
+        _dl_handle_failure(task_id, kind, params, e)
     finally:
         clear_cancel(task_id)
 
@@ -888,6 +864,25 @@ class Handler(_sync_mixin.SyncMixin, _live_mixin.LiveMixin,
     所有方法体已按职责迁入 blbl/web/*.py；这里只保留组装关系。
     路由表用字符串反射（getattr(self, name)），方法名与迁移前完全一致。
     """
+
+
+class _QuietThreadingHTTPServer(ThreadingHTTPServer):
+    """客户端在请求行/响应前断开连接属正常网络抖动，不打整段 traceback。
+
+    BaseHTTPRequestHandler 内部能捕获的断连已在 _json / _serve_static 里处理；
+    但 socketserver 在 process_request_thread 里抛出的 ConnectionResetError 等
+    会走 handle_error 打印到控制台（面板 error.log 会被刷屏）。这里只静默
+    这几类无害异常，其它异常仍交给父类完整输出。
+    """
+
+    _QUIET_ERRORS = (ConnectionResetError, ConnectionAbortedError,
+                     BrokenPipeError, TimeoutError)
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, self._QUIET_ERRORS):
+            return
+        super().handle_error(request, client_address)
 
 
 # ========================================================
@@ -953,6 +948,68 @@ def _mask_webhook(url):
     return f"{parts.scheme}://{parts.netloc}/.../webhook/send"
 
 
+def _run_auth_boot(cfg, host, mode):
+    """启动时鉴权初始化：按 BILI_DL_AUTH 模式决定是否启用并处理凭据。"""
+    if mode == "on" or (mode == "auto" and not _is_loopback_host(host)):
+        _lu, _lp = _login_credentials(cfg)
+        # 首次启用鉴权时把凭据落库（app_config 表，数据库是唯一存储）。
+        # 改密码走页面「设置 → 修改密码」，或改库（改库即时生效，无需重启）。
+        #
+        # 注意这里判的是「凭据不可用」而不是「键为空」：库内 login_password 被写成
+        # 空串时，登录会被 _credentials_problem 一律拒绝，而用户此时已经进不了
+        # 「设置」页——只能手工改库才能恢复。启动时在这里兜底重置为默认口令并
+        # 大声告警，让人至少还能登进去把密码改掉（空密码=人人可进，比默认口令更糟）。
+        _problem = _credentials_problem(cfg)
+        if _problem:
+            # 这里**不再**自动把空口令重置成 admin。
+            # 旧行为是「坏掉就恢复默认口令」，等于把门锁换成众所周知的那把钥匙：
+            # 任何人在主管发现之前都能用 admin 登进来。现在改为 fail-closed——
+            # 服务照常监听，但登录一律被 _credentials_problem 拒绝（503），
+            # 并在启动日志里给出明确的修法，必须由主管亲自设置口令才能恢复。
+            _logger.error("[安全] %s —— 登录已被拒绝，请按下面提示设置账号/口令", _problem)
+            print("[安全] 登录凭据不可用：%s" % _problem)
+            print("      服务会继续运行，但所有登录都会被拒绝（不会回落到默认口令 admin）。")
+            print("      修复方式：在服务器上执行（把 <新口令> 换成真正的口令）")
+            print("        cd <程序目录> && python3 -c \"from blbl import db;c=db.load_user_config();"
+                  "c['login_user']='admin';c['login_password']='<新口令>';"
+                  "db.save_user_config('default',c)\"")
+            print("      然后重启项目；口令会在启动时自动升级成 PBKDF2 哈希。")
+        # 清掉历史遗留的死键 access_token：代码里已无任何读取点，留在库里
+        # 只是一个多余的「看起来像密钥」的字符串。
+        #
+        # 顺序很重要：这一步会用内存里的 cfg 整份回写库。如果放在口令哈希迁移
+        # 之后，就会把刚写进库的哈希又覆盖回明文（实测踩过：日志说迁移成功，
+        # 库里仍是明文）。所以先清死键、再迁移，迁移后重新读一遍 cfg。
+        try:
+            if "access_token" in (cfg or {}):
+                _cfg2 = dict(cfg)
+                _cfg2.pop("access_token", None)
+                save_config(_cfg2)
+                cfg = _cfg2
+                print("[安全] 已清除库内无用的遗留键 access_token。")
+        except Exception:
+            pass
+        # 口令哈希迁移（幂等）：旧库里的明文口令在这里一次性升级成 PBKDF2。
+        # 必须放在所有「整份回写配置」的动作之后，否则会被旧快照覆盖。
+        if _migrate_password_to_hash():
+            cfg = load_config()
+            _logger.info("[安全] 已将库内明文登录口令升级为 PBKDF2 哈希（旧令牌失效，需重新登录）")
+            print("[安全] 已将明文口令升级为 PBKDF2 哈希，之前的登录令牌失效，请重新登录一次。")
+        STATE.AUTH_ENABLED = True
+        if mode == "on" and _is_loopback_host(host):
+            print(f"[安全] 已按 BILI_DL_AUTH=on 对回环监听 {host}:{STATE.PORT} 强制启用账号密码登录（反代部署应如此）。")
+        else:
+            print(f"[安全] 正在监听非回环地址 {host}:{STATE.PORT}，已启用账号密码登录。")
+        print(f"       浏览器：打开站点后用账号/口令登录（账号 {_lu}；口令为你设置的那一个，库里只存 PBKDF2 哈希，无法反查）。")
+        print("       脚本/CLI：请求头带 X-Access-Token 或查询串 ?token=，令牌由账号与库内口令哈希派生。")
+        if _lp == DEFAULT_LOGIN_PASSWORD:
+            print("[安全] 当前口令仍是默认值 admin，公网部署请立刻在「设置 → 修改密码」里改掉。")
+        return True
+    if mode == "off":
+        print(f"[安全] 已按 BILI_DL_AUTH=off 关闭鉴权（{host}:{STATE.PORT}）。仅限完全可信的内网使用。")
+    return False
+
+
 def main():
     # LIVEREC 必须在这里声明为 global：否则 `LIVEREC = liverecord.LiveRecorder(...)`
     # 只会创建一个 main() 的局部变量，模块级那个仍是 None ——
@@ -983,7 +1040,7 @@ def main():
     # 直播录制器：配置读写都走 load_config，与其它模块口径一致
     STATE.LIVEREC = liverecord.LiveRecorder(BASE_DIR, load_config, db)
     try:
-        server = ThreadingHTTPServer((host, STATE.PORT), Handler)
+        server = _QuietThreadingHTTPServer((host, STATE.PORT), Handler)
     except OSError as e:
         print(f"[启动失败] 无法监听 {host}:{STATE.PORT} — {e}")
         print("  端口被占用时可用环境变量 BILI_DL_PORT 或配置里的 port 换一个。")
@@ -994,63 +1051,7 @@ def main():
     # 场景必须用 BILI_DL_AUTH=on 显式打开 —— 反代后应用只看到 127.0.0.1，
     # 靠地址推断会把公网访客当成"本机"，等于没有登录门。
     _mode = _auth_mode()
-    _want_auth = _mode == "on" or (_mode == "auto" and not _is_loopback_host(host))
-    if _want_auth:
-        _lu, _lp = _login_credentials(cfg)
-        # 首次启用鉴权时把凭据落库（app_config 表，数据库是唯一存储）。
-        # 改密码走页面「设置 → 修改密码」，或改库（改库即时生效，无需重启）。
-        #
-        # 注意这里判的是「凭据不可用」而不是「键为空」：库内 login_password 被写成
-        # 空串时，登录会被 _credentials_problem 一律拒绝，而用户此时已经进不了
-        # 「设置」页——只能手工改库才能恢复。启动时在这里兜底重置为默认口令并
-        # 大声告警，让人至少还能登进去把密码改掉（空密码=人人可进，比默认口令更糟）。
-        _problem = _credentials_problem(cfg)
-        if _problem:
-            # 这里**不再**自动把空口令重置成 admin。
-            # 旧行为是「坏掉就恢复默认口令」，等于把门锁换成众所周知的那把钥匙：
-            # 任何人在主管发现之前都能用 admin 登进来。现在改为 fail-closed——
-            # 服务照常监听，但登录一律被 _credentials_problem 拒绝（503），
-            # 并在启动日志里给出明确的修法，必须由主管亲自设置口令才能恢复。
-            _logger.error("[安全] %s —— 登录已被拒绝，请按下面提示设置账号/口令", _problem)
-            print("[安全] 登录凭据不可用：%s" % _problem)
-            print("      服务会继续运行，但所有登录都会被拒绝（不会回落到默认口令 admin）。")
-            print("      修复方式：在服务器上执行（把 <新口令> 换成真正的口令）")
-            print("        cd <程序目录> && python3 -c \"import db;c=db.load_user_config();"
-                  "c['login_user']='admin';c['login_password']='<新口令>';"
-                  "db.save_user_config('default',c)\"")
-            print("      然后重启项目；口令会在启动时自动升级成 PBKDF2 哈希。")
-        # 清掉历史遗留的死键 access_token：代码里已无任何读取点，留在库里
-        # 只是一个多余的「看起来像密钥」的字符串。
-        #
-        # 顺序很重要：这一步会用内存里的 cfg 整份回写库。如果放在口令哈希迁移
-        # 之后，就会把刚写进库的哈希又覆盖回明文（实测踩过：日志说迁移成功，
-        # 库里仍是明文）。所以先清死键、再迁移，迁移后重新读一遍 cfg。
-        try:
-            if "access_token" in (cfg or {}):
-                _cfg2 = dict(cfg)
-                _cfg2.pop("access_token", None)
-                save_config(_cfg2)
-                cfg = _cfg2
-                print("[安全] 已清除库内无用的遗留键 access_token。")
-        except Exception:
-            pass
-        # 口令哈希迁移（幂等）：旧库里的明文口令在这里一次性升级成 PBKDF2。
-        # 必须放在所有「整份回写配置」的动作之后，否则会被旧快照覆盖。
-        if _migrate_password_to_hash():
-            cfg = load_config()
-            _logger.info("[安全] 已将库内明文登录口令升级为 PBKDF2 哈希（旧令牌失效，需重新登录）")
-            print("[安全] 已将明文口令升级为 PBKDF2 哈希，之前的登录令牌失效，请重新登录一次。")
-        STATE.AUTH_ENABLED = True
-        if _mode == "on" and _is_loopback_host(host):
-            print(f"[安全] 已按 BILI_DL_AUTH=on 对回环监听 {host}:{STATE.PORT} 强制启用账号密码登录（反代部署应如此）。")
-        else:
-            print(f"[安全] 正在监听非回环地址 {host}:{STATE.PORT}，已启用账号密码登录。")
-        print(f"       浏览器：打开站点后用账号/口令登录（账号 {_lu}；口令为你设置的那一个，库里只存 PBKDF2 哈希，无法反查）。")
-        print("       脚本/CLI：请求头带 X-Access-Token 或查询串 ?token=，令牌由账号与库内口令哈希派生。")
-        if _lp == DEFAULT_LOGIN_PASSWORD:
-            print("[安全] 当前口令仍是默认值 admin，公网部署请立刻在「设置 → 修改密码」里改掉。")
-    elif _mode == "off":
-        print(f"[安全] 已按 BILI_DL_AUTH=off 关闭鉴权（{host}:{STATE.PORT}）。仅限完全可信的内网使用。")
+    _want_auth = _run_auth_boot(cfg, host, _mode)
     print("=" * 50)
     print("  B站下载器 已启动！")
     print(f"  浏览器打开: http://localhost:{STATE.PORT}  (端口来源: {port_src})")

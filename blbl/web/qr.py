@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""qr.py - 扫码登录（二维码） 的 HTTP 接口 mixin（A.4）。
+"""qr.py - 扫码登录（二维码） 的 HTTP 接口 mixin。
 
 从 server.py 的 Handler 搬出：3 个方法。
 方法体内直接引用 server.py 的模块级名字，由 server.py 末尾调用 bind(globals())

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""favorite.py - BilibiliAPI 的「稍后再看 / 收藏夹 / 收藏列表」mixin（B.3）。
+"""favorite.py - BilibiliAPI 的「稍后再看 / 收藏夹 / 收藏列表」mixin。
 
 从 blbl/bilibili.py 的 BilibiliAPI 类按功能拆出；方法体保持原样
 （仅把可变全局 VERIFY_SSL / FFMPEG_TIMEOUT 改为读写 runtime.RUNTIME）。

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""login.py - BilibiliAPI 的「登录态检查 / 账号信息 / 扫码登录（二维码）」mixin（B.3）。
+"""login.py - BilibiliAPI 的「登录态检查 / 账号信息 / 扫码登录（二维码）」mixin。
 
 从 blbl/bilibili.py 的 BilibiliAPI 类按功能拆出；方法体保持原样
 （仅把可变全局 VERIFY_SSL / FFMPEG_TIMEOUT 改为读写 runtime.RUNTIME）。

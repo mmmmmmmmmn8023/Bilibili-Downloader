@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """base.py - HTTP 基础设施层（原 server.py 的 Handler 框架方法）。
 
-从 server.py 搬出（A.2）：
+从 server.py 搬出：
   * 14 个框架方法：do_GET / do_POST / _dispatch / _json / _guard / _read_body /
     _serve_static / _client_ip / _check_same_origin / _preflight_check /
     log_message / _page_arg / _download_owner / _task_bvid
@@ -93,6 +93,22 @@ class BaseHandler(BaseHTTPRequestHandler):
     # 实测单请求 3ms 里有 2ms 是握手/拆除开销；改 1.1 后同一连接复用。
     # 前提是每个响应都带正确的 Content-Length —— 本文件所有响应都满足。
     protocol_version = "HTTP/1.1"
+
+    # 所有响应统一补的安全响应头（nginx 已加 HSTS，这里补应用层能控制的三项）
+    _SECURITY_HEADERS = (
+        ("X-Content-Type-Options", "nosniff"),
+        ("Referrer-Policy", "no-referrer"),
+        ("X-Frame-Options", "SAMEORIGIN"),
+    )
+
+    def end_headers(self):
+        # 在响应头结束前统一追加安全头：_json / _serve_static / 404 等所有路径都覆盖
+        try:
+            for _k, _v in self._SECURITY_HEADERS:
+                self.send_header(_k, _v)
+        except Exception:
+            pass
+        super().end_headers()
 
     # 关掉 Nagle 算法。HTTP/1.1 的 keep-alive 下，响应头/write 若被拆成多个小包，
     # 内核会把小包攒着等对端 ACK —— 实测直接引入 40ms 固定延迟（比 HTTP/1.0 慢十几倍）。

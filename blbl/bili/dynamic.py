@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""dynamic.py - BilibiliAPI 的「动态拉取与解析（图文/视频/转发/置顶等）」mixin（B.3）。
+"""dynamic.py - BilibiliAPI 的「动态拉取与解析（图文/视频/转发/置顶等）」mixin。
 
 从 blbl/bilibili.py 的 BilibiliAPI 类按功能拆出；方法体保持原样
 （仅把可变全局 VERIFY_SSL / FFMPEG_TIMEOUT 改为读写 runtime.RUNTIME）。
@@ -281,130 +281,11 @@ class DynamicMixin:
                 self._parse_forward_body(item, result)
             # ---- 视频动态 ----
             elif dtype == "DYNAMIC_TYPE_AV":
-                # 作者UID ≠ 宿主UP的UID → 这是一条被转发的视频
-                # （B站 feed API 在 UP 转发时会额外生成一条不带 orig 的 DYNAMIC_TYPE_AV
-                #   卡片，module_author.mid 仍是原视频作者而非宿主UP，据此识别转发）
-                author_mid = str(mod_author.get("mid", ""))
-                if host_mid and author_mid and author_mid != str(host_mid):
-                    result["type_label"] = "转发"
-                else:
-                    result["type_label"] = "视频"
-                result["type"] = "video"
-                archive = major.get("archive", {})
-                result["bvid"] = archive.get("bvid", "")
-                result["title"] = archive.get("title", "")
-                result["cover"] = archive.get("cover", "")
-                result["duration"] = self._extract_duration(archive)
-                result["charge_only"] = self._has_charge_badge(archive) or self._has_charge_badge(item)
-                # 区分 动态视频 / 投稿视频（封面右上角角标用）
-                result["dyn_video_type"] = self._classify_dyn_video(mod_author.get("pub_action"))
-                if archive.get("desc"):
-                    ad = archive["desc"].strip()
-                    # 避免视频简介与动态配文/标题重复拼入 dy-text
-                    if ad and ad not in text_parts:
-                        text_parts.append(ad)
-                        result["text"] = "\n".join(text_parts).strip()
-
-            # ---- 图文 / 文字 / 专栏文章动态（新版 opus 格式）----
-            # DYNAMIC_TYPE_ARTICLE 是「专栏文章」：B站 已把专栏合并进 opus 体系，
-            # major.type 同样是 MAJOR_TYPE_OPUS，字段结构与图文一致
-            # （opus.title / opus.summary.text / opus.pics）。
-            # 以前没有这个分支 → type 留空、type_label 停在默认 "未知"，
-            # 表现为「一堆叫未知的视频卡，既不能下载也没有正文」。
-            # 这里把它归入 opus 家族，type 用 "article"，单独给一个类型标签。
-            # ---- 直播开播提醒（DYNAMIC_TYPE_LIVE_RCMD）----
-            # UP 开播时 B站 会生成一条这种动态。此前没有这个分支，于是它落到
-            # 「未知」类型：卡片只有一行「未知 + 时间 + 直达」，既没有封面也没有
-            # 直播标题，用户完全看不出这是直播提醒。
-            # 数据结构特殊：真正的内容在 major.live_rcmd.content 里，是个 JSON
-            # **字符串**（需要二次 json.loads），字段形如：
-            #   {"live_play_info": {"room_id", "title", "cover", "online",
-            #                       "area_name", "live_status", ...}}
+                self._fill_video_dynamic(item, result, mod_author, major, text_parts, host_mid)
             elif dtype == "DYNAMIC_TYPE_LIVE_RCMD" or major_type == "MAJOR_TYPE_LIVE_RCMD":
-                result["type"] = "live"
-                result["type_label"] = "直播"
-                info = {}
-                try:
-                    raw = (major.get("live_rcmd") or {}).get("content") or ""
-                    if isinstance(raw, str) and raw.strip():
-                        parsed = json.loads(raw)
-                        info = parsed.get("live_play_info") or {}
-                    elif isinstance(raw, dict):
-                        # 少数情况下接口直接给对象而非字符串
-                        info = (raw.get("live_play_info") or raw)
-                except Exception:
-                    info = {}
-                if info:
-                    result["title"] = str(info.get("title") or "").strip()
-                    cover = str(info.get("cover") or "")
-                    if cover.startswith("//"):
-                        cover = "https:" + cover
-                    elif cover.startswith("http://"):
-                        cover = "https://" + cover[len("http://"):]
-                    result["cover"] = cover
-                    result["live_room_id"] = info.get("room_id") or 0
-                    result["live_online"] = info.get("online") or 0
-                    result["live_area"] = str(info.get("area_name") or "")
-                    result["live_status"] = info.get("live_status")
-                # 直播动态没有 bvid，去重键依赖 dynamic id（已由通用逻辑填好）
-
+                self._fill_live_rcmd(major, result)
             elif dtype in ("DYNAMIC_TYPE_DRAW", "DYNAMIC_TYPE_WORD", "DYNAMIC_TYPE_ARTICLE"):
-                if dtype == "DYNAMIC_TYPE_ARTICLE":
-                    result["type"] = "article"
-                    result["type_label"] = "专栏"
-                elif dtype == "DYNAMIC_TYPE_DRAW":
-                    result["type"] = "image"
-                    result["type_label"] = "图文"
-                else:
-                    result["type"] = "text"
-                    result["type_label"] = "文字"
-                # 充电专属检测：递归搜索整个动态 JSON 树里任意 badge.text 含"充电"/"专属"
-                charge = self._has_charge_badge(item)
-                result["charge_only"] = charge
-                if major_type == "MAJOR_TYPE_OPUS":
-                    opus = major.get("opus", {})
-                    for pic in opus.get("pics", []):
-                        url = pic.get("url") or pic.get("src", "")
-                        if url:
-                            result["images"].append(url)
-                    # 新版 opus 图文自带独立标题（前端 opus-module-title__text 元素），
-                    # 有的动态文字/emoji 只写在标题里而 summary/desc 全空，必须单独提取。
-                    # title 可能是字符串，也可能是 {"text": "..."} 结构，两种都兼容。
-                    opus_title = opus.get("title")
-                    if isinstance(opus_title, dict):
-                        opus_title = opus_title.get("text", "")
-                    if opus_title and str(opus_title).strip():
-                        result["title"] = str(opus_title).strip()
-                    summary = opus.get("summary") or {}
-                    # opus 的表情节点在 summary.rich_text_nodes，合并进映射
-                    result["emoji_map"].update(self._extract_emoji_map(summary))
-                    opus_text = summary.get("text", "") if isinstance(summary, dict) else ""
-                    if opus_text and opus_text.strip():
-                        # opus 以 summary 为准；但若与 desc 重复/更短则保留较长的，避免丢字
-                        if not desc_text or len(opus_text.strip()) > len(desc_text):
-                            result["text"] = opus_text.strip()
-                elif major_type == "MAJOR_TYPE_DRAW":
-                    draw = major.get("draw", {})
-                    for pic in draw.get("items", []):
-                        url = pic.get("src") or pic.get("url", "")
-                        if url:
-                            result["images"].append(url)
-                elif major_type == "MAJOR_TYPE_BLOCKED":
-                    # 充电专属图文/文字动态：未充电用户看不到实际内容，
-                    # B站 返回屏蔽占位结构（blocked.hint_message 提示文案）。
-                    # 提取提示文案作为 text，避免前端渲染出空白卡片。
-                    blocked = major.get("blocked", {})
-                    hint = blocked.get("hint_message") or ""
-                    if isinstance(hint, str) and hint.strip():
-                        if not desc_text or len(hint.strip()) > len(desc_text):
-                            result["text"] = hint.strip()
-                else:
-                    # feed/space 对未充电的专属动态：module_dynamic 全空（desc/major 皆 null），
-                    # 唯一标记是 basic.is_only_fans=true。此时给通用提示文案，避免空白卡片。
-                    if (item.get("basic") or {}).get("is_only_fans"):
-                        hint = "专属动态：加入当前UP主的包月充电即可解锁观看"
-                        if not desc_text or len(hint) > len(desc_text):
-                            result["text"] = hint
+                self._fill_opus_dynamic(item, result, dtype, major, major_type, desc_text)
 
             # 转发动态的处理已抽到 _parse_forward_body（见上方 if is_forward 分支调用）
 
@@ -421,6 +302,123 @@ class DynamicMixin:
         except Exception:
             # 动态解析失败不阻塞其他动态的处理，静默跳过
             return None
+
+    def _fill_video_dynamic(self, item, result, mod_author, major, text_parts, host_mid):
+        """解析视频动态（DYNAMIC_TYPE_AV）并填充 result。"""
+        # 作者UID ≠ 宿主UP的UID → 这是一条被转发的视频
+        # （B站 feed API 在 UP 转发时会额外生成一条不带 orig 的 DYNAMIC_TYPE_AV
+        #   卡片，module_author.mid 仍是原视频作者而非宿主UP，据此识别转发）
+        # 作者UID ≠ 宿主UP的UID → 这是一条被转发的视频
+        # （B站 feed API 在 UP 转发时会额外生成一条不带 orig 的 DYNAMIC_TYPE_AV
+        #   卡片，module_author.mid 仍是原视频作者而非宿主UP，据此识别转发）
+        author_mid = str(mod_author.get("mid", ""))
+        if host_mid and author_mid and author_mid != str(host_mid):
+            result["type_label"] = "转发"
+        else:
+            result["type_label"] = "视频"
+        result["type"] = "video"
+        archive = major.get("archive", {})
+        result["bvid"] = archive.get("bvid", "")
+        result["title"] = archive.get("title", "")
+        result["cover"] = archive.get("cover", "")
+        result["duration"] = self._extract_duration(archive)
+        result["charge_only"] = self._has_charge_badge(archive) or self._has_charge_badge(item)
+        # 区分 动态视频 / 投稿视频（封面右上角角标用）
+        result["dyn_video_type"] = self._classify_dyn_video(mod_author.get("pub_action"))
+        if archive.get("desc"):
+            ad = archive["desc"].strip()
+            # 避免视频简介与动态配文/标题重复拼入 dy-text
+            if ad and ad not in text_parts:
+                text_parts.append(ad)
+                result["text"] = "\n".join(text_parts).strip()
+
+    def _fill_live_rcmd(self, major, result):
+        """解析直播开播提醒（DYNAMIC_TYPE_LIVE_RCMD）并填充 result。"""
+        result["type"] = "live"
+        result["type_label"] = "直播"
+        info = {}
+        try:
+            raw = (major.get("live_rcmd") or {}).get("content") or ""
+            if isinstance(raw, str) and raw.strip():
+                parsed = json.loads(raw)
+                info = parsed.get("live_play_info") or {}
+            elif isinstance(raw, dict):
+                # 少数情况下接口直接给对象而非字符串
+                info = (raw.get("live_play_info") or raw)
+        except Exception:
+            info = {}
+        if info:
+            result["title"] = str(info.get("title") or "").strip()
+            cover = str(info.get("cover") or "")
+            if cover.startswith("//"):
+                cover = "https:" + cover
+            elif cover.startswith("http://"):
+                cover = "https://" + cover[len("http://"):]
+            result["cover"] = cover
+            result["live_room_id"] = info.get("room_id") or 0
+            result["live_online"] = info.get("online") or 0
+            result["live_area"] = str(info.get("area_name") or "")
+            result["live_status"] = info.get("live_status")
+        # 直播动态没有 bvid，去重键依赖 dynamic id（已由通用逻辑填好）
+
+    def _fill_opus_dynamic(self, item, result, dtype, major, major_type, desc_text):
+        """解析图文/文字/专栏动态（DYNAMIC_TYPE_DRAW/WORD/ARTICLE）并填充 result。"""
+        if dtype == "DYNAMIC_TYPE_ARTICLE":
+            result["type"] = "article"
+            result["type_label"] = "专栏"
+        elif dtype == "DYNAMIC_TYPE_DRAW":
+            result["type"] = "image"
+            result["type_label"] = "图文"
+        else:
+            result["type"] = "text"
+            result["type_label"] = "文字"
+        # 充电专属检测：递归搜索整个动态 JSON 树里任意 badge.text 含"充电"/"专属"
+        charge = self._has_charge_badge(item)
+        result["charge_only"] = charge
+        if major_type == "MAJOR_TYPE_OPUS":
+            opus = major.get("opus", {})
+            for pic in opus.get("pics", []):
+                url = pic.get("url") or pic.get("src", "")
+                if url:
+                    result["images"].append(url)
+            # 新版 opus 图文自带独立标题（前端 opus-module-title__text 元素），
+            # 有的动态文字/emoji 只写在标题里而 summary/desc 全空，必须单独提取。
+            # title 可能是字符串，也可能是 {"text": "..."} 结构，两种都兼容。
+            opus_title = opus.get("title")
+            if isinstance(opus_title, dict):
+                opus_title = opus_title.get("text", "")
+            if opus_title and str(opus_title).strip():
+                result["title"] = str(opus_title).strip()
+            summary = opus.get("summary") or {}
+            # opus 的表情节点在 summary.rich_text_nodes，合并进映射
+            result["emoji_map"].update(self._extract_emoji_map(summary))
+            opus_text = summary.get("text", "") if isinstance(summary, dict) else ""
+            if opus_text and opus_text.strip():
+                # opus 以 summary 为准；但若与 desc 重复/更短则保留较长的，避免丢字
+                if not desc_text or len(opus_text.strip()) > len(desc_text):
+                    result["text"] = opus_text.strip()
+        elif major_type == "MAJOR_TYPE_DRAW":
+            draw = major.get("draw", {})
+            for pic in draw.get("items", []):
+                url = pic.get("src") or pic.get("url", "")
+                if url:
+                    result["images"].append(url)
+        elif major_type == "MAJOR_TYPE_BLOCKED":
+            # 充电专属图文/文字动态：未充电用户看不到实际内容，
+            # B站 返回屏蔽占位结构（blocked.hint_message 提示文案）。
+            # 提取提示文案作为 text，避免前端渲染出空白卡片。
+            blocked = major.get("blocked", {})
+            hint = blocked.get("hint_message") or ""
+            if isinstance(hint, str) and hint.strip():
+                if not desc_text or len(hint.strip()) > len(desc_text):
+                    result["text"] = hint.strip()
+        else:
+            # feed/space 对未充电的专属动态：module_dynamic 全空（desc/major 皆 null），
+            # 唯一标记是 basic.is_only_fans=true。此时给通用提示文案，避免空白卡片。
+            if (item.get("basic") or {}).get("is_only_fans"):
+                hint = "专属动态：加入当前UP主的包月充电即可解锁观看"
+                if not desc_text or len(hint) > len(desc_text):
+                    result["text"] = hint
 
     def _parse_forward_body(self, item, result):
         """填充转发动态内容（被转发的内容在 item.orig 里）。

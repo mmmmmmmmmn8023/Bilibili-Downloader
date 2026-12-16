@@ -345,127 +345,142 @@ class LiveRecorder:
         max_retry = int(cfg.get("live_max_retry") or 10)
         try:
             while not sess["stop_flag"]:
-                # 每次（重）连都重新取流地址：B站 的流 URL 带鉴权参数，会过期
-                try:
-                    url, roomid, title = self._resolve_stream(mid, cfg.get("live_qn"))
-                    sess["url"] = url
-                    if title:
-                        sess["title"] = title
-                except Exception as e:
-                    # 取流失败通常意味着已下播
-                    self._log("info", f"[{sess['uname']}] 无法取流（{e}），结束录制")
+                url = self._record_acquire_stream(sess, mid, cfg)
+                if not url:
                     break
-
-                stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
-                base_name = f"{self._safe(sess['uname'])}-{stamp}"
-                if sess["retry"]:
-                    base_name += f"-r{sess['retry']}"
-                out_tpl = os.path.join(sess["dir"], base_name + "-%03d.flv")
-
-                cmd = [ffmpeg, "-hide_banner", "-loglevel", "warning",
-                       "-rw_timeout", "15000000",          # 读写超时 15s，卡死时能自己退出
-                       "-i", url,
-                       "-c", "copy"]                       # 关键：不重编码
-                if seg_min > 0:
-                    # 定时分段：segment_time 秒切一个，文件名递增
-                    cmd += ["-f", "segment", "-segment_time", str(seg_min * 60),
-                            "-reset_timestamps", "1", "-segment_format", "flv"]
-                cmd += ["-y", out_tpl if seg_min > 0 else os.path.join(sess["dir"], base_name + ".flv")]
-
-                try:
-                    # stdin 必须是管道：停止时给它发 q 让 ffmpeg 正常收尾写索引。
-                    # 直接 terminate/kill 会把已缓冲的数据和 flv 文件尾丢掉，
-                    # 实测得到一个 1MB 但 ffprobe duration=0 的坏文件。
-                    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
-                                            stdout=subprocess.DEVNULL,
-                                            stderr=subprocess.PIPE)
-                except Exception as e:
-                    self._log("error", f"[{sess['uname']}] ffmpeg 启动失败：{e}")
+                cmd, out_path = self._record_build_cmd(sess, url, ffmpeg, seg_min)
+                proc = self._record_spawn(sess, cmd, seg_min)
+                if proc is None:
                     break
-                sess["proc"] = proc
-                sess["status"] = "recording"
-                sess["error"] = ""
-                self._log("info", f"[{sess['uname']}] 录制进程已启动（分段 {seg_min} 分钟）" if seg_min
-                          else f"[{sess['uname']}] 录制进程已启动（不分段）")
-
-                # 等待进程结束（stop() 会 kill 它）。
-                # 不能直接 proc.wait()：那样只有进程退出后才扫一次目录，
-                # 录制中前端轮询会话状态时「分段数」永远是 0，看起来像没在录。
-                # 改成每秒轮询一次，顺带刷新分段列表。
-                _last_scan = 0.0
-                while proc.poll() is None:
-                    if sess["stop_flag"]:
-                        break
-                    now = time.time()
-                    if now - _last_scan >= 1.0:
-                        _last_scan = now
-                        self._collect_segments(sess)
-                        # 同步到下载任务面板：显示已录时长与文件数
-                        _elapsed = int(now - sess["started_at"])
-                        _n = len(sess["segments"])
-                        _msg = f"录制中 {_elapsed // 60}:{_elapsed % 60:02d}（{_n} 个分段）"
-                        bilibili.update_task(sess["task_id"], "downloading", 0, _msg)
-                    time.sleep(0.5)
-                if proc.poll() is None:
-                    # stop_flag 触发：优雅结束（发 q 让 ffmpeg 写完文件尾）
-                    self._graceful_stop(proc)
-                sess["proc"] = None
-                self._collect_segments(sess)
-
+                self._record_wait(sess, proc)
                 if sess["stop_flag"]:
                     self._log("info", f"[{sess['uname']}] 录制已手动停止")
                     break
-                # 进程自行退出 → 判断是否仍在直播
-                still = self._is_live(mid)
-                if not still:
-                    self._log("info", f"[{sess['uname']}] 主播已下播，录制结束")
+                if not self._record_should_retry(sess, mid, delay, max_retry):
                     break
-                sess["retry"] += 1
-                if sess["retry"] > max_retry:
-                    self._log("error", f"[{sess['uname']}] 断流重试超过 {max_retry} 次，放弃录制")
-                    sess["status"] = "error"
-                    sess["error"] = f"重试超过 {max_retry} 次"
-                    return
-                sess["status"] = "reconnecting"
-                self._log("warn", f"[{sess['uname']}] 流中断但仍在直播，{delay}s 后重连"
-                                   f"（第 {sess['retry']}/{max_retry} 次）")
-                # 分段等待，期间可被 stop 打断
-                for _ in range(delay):
-                    if sess["stop_flag"]:
-                        break
-                    time.sleep(1)
         except Exception as e:
             sess["error"] = str(e)[:200]
             self._log("error", f"[{sess['uname']}] 录制异常：{e}")
         finally:
-            sess["proc"] = None
-            self._collect_segments(sess)
-            _task_id = sess.get("task_id")
-            _stopped_by_user = bool(sess.get("stop_flag"))
-            if sess["status"] == "error":
-                _final = "error"
-                _fm = sess.get("error") or "录制失败"
-            elif _stopped_by_user:
-                sess["status"] = "cancelled"
-                _final = "cancelled"
-                _fm = "已停止录制"
-            else:
-                if sess["status"] not in ("error",):
-                    sess["status"] = "stopped"
-                _final = "done"
-                _fm = f"录制完成（{len(sess['segments'])} 个分段）"
-            sess["ended_at"] = time.time()
-            self._log("info", f"[{sess['uname']}] 会话结束，共 {len(sess['segments'])} 个文件")
-            # 同步任务终态到下载任务面板。不写下载历史（downloads 表）：
-            # 一场直播动辄几 GB、与投稿记录混在一起会污染「已下载」列表和去重口径。
-            if _task_id:
-                bilibili.update_task(_task_id, _final, 100 if _final == "done" else 0, _fm,
-                                     file_path=os.path.join(sess["dir"], "") if _final == "done" else None)
-            # 会话结束后裁剪过旧的历史会话，只留最近 N 条（失败也要执行，避免残留）
-            try:
-                self._prune_sessions()
-            except Exception:
-                pass
+            self._record_finish(sess)
+
+    def _record_acquire_stream(self, sess, mid, cfg):
+        """取流地址；失败说明已下播，返回 None。"""
+        try:
+            url, roomid, title = self._resolve_stream(mid, cfg.get("live_qn"))
+            sess["url"] = url
+            if title:
+                sess["title"] = title
+            return url
+        except Exception as e:
+            self._log("info", f"[{sess['uname']}] 无法取流（{e}），结束录制")
+            return None
+
+    def _record_build_cmd(self, sess, url, ffmpeg, seg_min):
+        """拼 ffmpeg 下载命令与输出模板。"""
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+        base_name = f"{self._safe(sess['uname'])}-{stamp}"
+        if sess["retry"]:
+            base_name += f"-r{sess['retry']}"
+        out_tpl = os.path.join(sess["dir"], base_name + "-%03d.flv")
+        cmd = [ffmpeg, "-hide_banner", "-loglevel", "warning",
+               "-rw_timeout", "15000000",          # 读写超时 15s，卡死时能自己退出
+               "-i", url,
+               "-c", "copy"]                       # 关键：不重编码
+        if seg_min > 0:
+            # 定时分段：segment_time 秒切一个，文件名递增
+            cmd += ["-f", "segment", "-segment_time", str(seg_min * 60),
+                    "-reset_timestamps", "1", "-segment_format", "flv"]
+        cmd += ["-y", out_tpl if seg_min > 0 else os.path.join(sess["dir"], base_name + ".flv")]
+        return cmd
+
+    def _record_spawn(self, sess, cmd, seg_min):
+        """启动 ffmpeg 进程；失败返回 None。"""
+        try:
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+                                    stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.PIPE)
+        except Exception as e:
+            self._log("error", f"[{sess['uname']}] ffmpeg 启动失败：{e}")
+            return None
+        sess["proc"] = proc
+        sess["status"] = "recording"
+        sess["error"] = ""
+        self._log("info", f"[{sess['uname']}] 录制进程已启动（分段 {seg_min} 分钟）" if seg_min
+                  else f"[{sess['uname']}] 录制进程已启动（不分段）")
+        return proc
+
+    def _record_wait(self, sess, proc):
+        """等待录制进程结束；每秒刷新一次分段列表与进度。"""
+        _last_scan = 0.0
+        while proc.poll() is None:
+            if sess["stop_flag"]:
+                break
+            now = time.time()
+            if now - _last_scan >= 1.0:
+                _last_scan = now
+                self._collect_segments(sess)
+                _elapsed = int(now - sess["started_at"])
+                _n = len(sess["segments"])
+                _msg = f"录制中 {_elapsed // 60}:{_elapsed % 60:02d}（{_n} 个分段）"
+                bilibili.update_task(sess["task_id"], "downloading", 0, _msg)
+            time.sleep(0.5)
+        if proc.poll() is None:
+            # stop_flag 触发：优雅结束（发 q 让 ffmpeg 写完文件尾）
+            self._graceful_stop(proc)
+        sess["proc"] = None
+        self._collect_segments(sess)
+
+    def _record_should_retry(self, sess, mid, delay, max_retry):
+        """进程自行退出后判断：下播就结束；仍直播则重连。返回是否继续 while 循环。"""
+        if not self._is_live(mid):
+            self._log("info", f"[{sess['uname']}] 主播已下播，录制结束")
+            return False
+        sess["retry"] += 1
+        if sess["retry"] > max_retry:
+            self._log("error", f"[{sess['uname']}] 断流重试超过 {max_retry} 次，放弃录制")
+            sess["status"] = "error"
+            sess["error"] = f"重试超过 {max_retry} 次"
+            return False
+        sess["status"] = "reconnecting"
+        self._log("warn", f"[{sess['uname']}] 流中断但仍在直播，{delay}s 后重连"
+                          f"（第 {sess['retry']}/{max_retry} 次）")
+        for _ in range(delay):
+            if sess["stop_flag"]:
+                break
+            time.sleep(1)
+        return True
+
+    def _record_finish(self, sess):
+        """收尾：标记会话终态、更新下载任务、裁剪历史会话。"""
+        sess["proc"] = None
+        self._collect_segments(sess)
+        _task_id = sess.get("task_id")
+        _stopped_by_user = bool(sess.get("stop_flag"))
+        if sess["status"] == "error":
+            _final = "error"
+            _fm = sess.get("error") or "录制失败"
+        elif _stopped_by_user:
+            sess["status"] = "cancelled"
+            _final = "cancelled"
+            _fm = "已停止录制"
+        else:
+            if sess["status"] not in ("error",):
+                sess["status"] = "stopped"
+            _final = "done"
+            _fm = f"录制完成（{len(sess['segments'])} 个分段）"
+        sess["ended_at"] = time.time()
+        self._log("info", f"[{sess['uname']}] 会话结束，共 {len(sess['segments'])} 个文件")
+        # 同步任务终态到下载任务面板。不写下载历史（downloads 表）：
+        # 一场直播动辄几 GB、与投稿记录混在一起会污染「已下载」列表和去重口径。
+        if _task_id:
+            bilibili.update_task(_task_id, _final, 100 if _final == "done" else 0, _fm,
+                                 file_path=os.path.join(sess["dir"], "") if _final == "done" else None)
+        # 会话结束后裁剪过旧的历史会话，只留最近 N 条（失败也要执行，避免残留）
+        try:
+            self._prune_sessions()
+        except Exception:
+            pass
 
     def _prune_sessions(self):
         """只保留最近 _MAX_FINISHED_SESSIONS 条已结束会话；录制中的会话绝不清理。

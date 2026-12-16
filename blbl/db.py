@@ -681,7 +681,7 @@ def save_user_config(user, cfg):
 
 
 def update_config(updater_fn):
-    """单锁内完成配置读-改-写，避免并发保存互相覆盖（P1-4）。
+    """单锁内完成配置读-改-写，避免并发保存互相覆盖。
 
     updater_fn(cfg) -> dict | None：返回新配置；返回 None 表示放弃写入。
     回调在 _config_lock 内执行，只做内存操作，不要在里面做网络/文件 IO。

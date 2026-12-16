@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ffmpeg.py - ffmpeg 可执行文件定位（B.1）。
+"""ffmpeg.py - ffmpeg 可执行文件定位。
 
 从 blbl/bilibili.py 搬出的 find_ffmpeg() 与两个路径常量：
   _FFMPEG_DIR / _FFMPEG_PATH / find_ffmpeg()
@@ -10,7 +10,7 @@
 为什么不搬 FFMPEG_TIMEOUT / set_ffmpeg_timeout：
 它们是会被重新绑定的可变全局（set_ffmpeg_timeout 里 global FFMPEG_TIMEOUT），
 bilibili.py 的 3 处 subprocess timeout 直接读它。搬到本模块后若用 from-import，
-bilibili 里的副本不会随 set_ffmpeg_timeout 更新 —— 这正是 A.1 处理过的坑。
+bilibili 里的副本不会随 set_ffmpeg_timeout 更新 —— 这正是 历史坑。
 所以可变全局留在原地，本模块只放只读/无状态的东西。
 
 bilibili.py 保留 re-import（from .bili.ffmpeg import find_ffmpeg），

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""constants.py - BilibiliAPI 使用的请求常量（B.3）。
+"""constants.py - BilibiliAPI 使用的请求常量。
 
 从 blbl/bilibili.py 搬出的只读常量：
   DEFAULT_HEADERS    浏览器伪装请求头（B站会检查）

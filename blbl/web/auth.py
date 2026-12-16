@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""auth.py - 登录 / 改密 / 令牌 的 HTTP 接口 mixin（A.6）。
+"""auth.py - 登录 / 改密 / 令牌 的 HTTP 接口 mixin。
 
 从 server.py 的 Handler 搬出：9 个方法。
 方法体内直接引用 server.py 的模块级名字，由 server.py 末尾调用 bind(globals())

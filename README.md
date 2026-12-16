@@ -99,8 +99,10 @@ location / {
 > 密码以 **PBKDF2-SHA256** 存储，库里只有哈希、无法反查；忘记只能重置：
 
 ```bash
-python3 -c "import db;c=db.load_user_config();c['login_user']='admin';c['login_password']='新口令';db.save_user_config('default',c)"
+python3 -c "from blbl import db;c=db.load_user_config();c['login_user']='admin';c['login_password']='新口令';db.save_user_config('default',c)"
 ```
+
+改完重启进程生效；启动时会自动把明文口令转成 PBKDF2 哈希（旧登录令牌随之失效）。
 
 ### 关键配置项
 
@@ -115,8 +117,21 @@ python3 -c "import db;c=db.load_user_config();c['login_user']='admin';c['login_p
 | `download_threads` | 单文件分段线程数（默认 2）|
 | `speed_limit` | 单文件限速（KB/s，0=不限）|
 | `proxy` | 下载代理 |
+| `max_duration` | 单视频最大时长（秒，0=不限）|
+| `max_pages` | 分P 最多下载数量（0=不限）|
+| `ffmpeg_timeout` | 单次 ffmpeg 合并超时（秒，默认 600，范围 60~7200）|
+| `insecure_tls` | 1 时跳过 B站接口的 TLS 校验（默认 0）|
 | `auto_uids` | 自动监控的 UP主 列表 |
+| `auto_schedule_enabled` | 是否启用定时检查（默认关闭；关闭时仍可手动检查）|
 | `auto_interval` | 定时检查间隔（秒，默认 1800）|
+| `auto_cutoff_date` | 只下载此日期（YYYY-MM-DD）之后的内容 |
+| `auto_cooldown_minutes` | 某 UP 连续失败后的冷却时长（分钟，默认 30，0=不冷却）|
+| `wecom_webhook` | 企业微信群机器人 webhook，自动检查完成通知（留空关闭）|
+| `live_record_enabled` | 录播总开关（关闭时禁止任何录制入口）|
+| `live_qn` | 直播录制画质档位（默认 250）|
+| `live_segment_minutes` | 录播分段时长（分钟，0=整场一个文件，默认 30）|
+| `live_reconnect_delay` | 断流重连间隔（秒，默认 30）|
+| `live_max_retry` | 断流最大重试次数（默认 10）|
 | `fav_ups` | 常用 UP主 列表 |
 
 ### 命名模板
@@ -142,7 +157,8 @@ file_template   = (:pubdate 未知日期)-avTitle
 下载完成后自动同步到百度网盘，用项目自带的 `blblbdy` 上传，失败不影响主服务。
 
 首次使用：设置 → 百度网盘同步 → 打开授权页 → 登录百度账号 → 复制授权码粘贴提交。
-token 落在程序目录 `.blblbdy_token.json`，之后自动免授权。
+授权 token 落在数据目录 `data/.blblbdy_token.json`（旧部署在程序目录的同名文件仍兼容读取），
+应用凭据 `.baidu_app.json` 同样优先读数据目录、再读程序目录；之后自动免授权。
 
 同步设置（页面里可改）：`enabled`（默认关）、`remote_dir`（相对路径）、
 `interval_seconds`（扫描间隔）、`delete_local` + `local_retention_days`（上传后删本地）、
@@ -164,12 +180,13 @@ token 落在程序目录 `.blblbdy_token.json`，之后自动免授权。
 
 ## HTTP API
 
-完整实现见 `server.py` 的 `GET_ROUTES`/`POST_ROUTES`，此处仅列要点：
+完整实现见 `blbl/web/routes.py` 的 `GET_ROUTES`/`POST_ROUTES`，此处仅列要点：
 
 - **鉴权**：除 `/api/health`、`/api/login`、`/api/me` 外都需令牌（`X-Access-Token` 头）
 - **B站接口**（搜索/视频/动态/下载等）另需已配置 `sessdata`
 - **GET**：`/api/videos` `/api/dynamics` `/api/status` `/api/history` `/api/config` 等
 - **POST**：`/api/download/video` `/api/download/dynamic` `/api/download/cancel` 等
+- **下载历史**：`/api/history` 带 `page`/`page_size` 返回分页对象；不传分页参数时保持旧行为返回数组（最多 5000 条，超出请分页获取）。
 
 ## 常见问题
 
@@ -217,9 +234,9 @@ blbl/
 │   ├── base.py        BaseHandler（JSON / 鉴权 / 静态资源）
 │   ├── routes.py      路由表
 │   └── auth/auto/bili_api/config/download/history/live/misc/qr/sync.py  业务 mixin
-├── core/              跨模块共享状态与工具（state.py / bindutil.py / util.py）
+├── core/              跨模块共享状态与工具（state.py / auth.py / bindutil.py / util.py）
 └── auto/              自动化下载后台线程（autodl.py）
-static/                前端静态资源（index.html / app.js）
+static/                前端静态资源（index.html / app.css / app.js 及按模块拆分的 js）
 data/                  运行数据（配置、历史、数据库；不入库）
 downloads/ logs/       下载与日志目录（不入库）
 ```

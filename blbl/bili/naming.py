@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""naming.py - 文件名清洗与下载命名模板渲染（B.1）。
+"""naming.py - 文件名清洗与下载命名模板渲染。
 
 从 blbl/bilibili.py 搬出的纯函数（不依赖网络、不碰可变全局）：
 

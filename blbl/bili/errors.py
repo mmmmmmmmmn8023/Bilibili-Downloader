@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""errors.py - 下载错误分类与文案脱敏（B.1）。
+"""errors.py - 下载错误分类与文案脱敏。
 
 从 blbl/bilibili.py 搬出的纯函数：
 

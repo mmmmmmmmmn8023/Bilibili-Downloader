@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""misc.py - 系统状态 / 健康检查 / 日志下载 / 清理历史 的 HTTP 接口 mixin（A.4）。
+"""misc.py - 系统状态 / 健康检查 / 日志下载 / 清理历史 的 HTTP 接口 mixin。
 
 从 server.py 的 Handler 搬出：4 个方法。
 方法体内直接引用 server.py 的模块级名字，由 server.py 末尾调用 bind(globals())

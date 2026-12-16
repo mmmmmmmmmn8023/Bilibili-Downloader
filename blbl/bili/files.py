@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""files.py - 下载文件/磁盘空间辅助函数（B.3）。
+"""files.py - 下载文件/磁盘空间辅助函数。
 
 从 blbl/bilibili.py 搬出的 3 个无状态辅助函数：
 

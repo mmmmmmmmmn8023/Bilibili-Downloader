@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""history.py - 下载历史 的 HTTP 接口 mixin（A.5）。
+"""history.py - 下载历史 的 HTTP 接口 mixin。
 
 从 server.py 的 Handler 搬出：3 个方法。
 方法体内直接引用 server.py 的模块级名字，由 server.py 末尾调用 bind(globals())
@@ -40,8 +40,11 @@ class HistoryMixin:
         uid = _first("uid")
         keyword = str(_first("keyword") or "").strip()[:100]
         if not page_raw and not size_raw:
-            # 旧行为：全量数组
-            self._json(db.load_history(DEFAULT_USER, uid=uid or None, keyword=keyword or None))
+            # 旧行为：全量数组；但加 5000 条软上限，避免历史继续增长后
+            # 旧调用方（脚本/老前端）一次拖走整库。需要更多请用分页参数。
+            self._json(db.load_history(DEFAULT_USER, limit=5000, offset=0,
+                                       uid=uid or None, order="asc",
+                                       keyword=keyword or None))
             return
         try:
             page = max(1, int(page_raw or 1))

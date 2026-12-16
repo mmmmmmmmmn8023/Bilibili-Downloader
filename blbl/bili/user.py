@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""user.py - BilibiliAPI 的「UP 主/用户信息/搜索/视频列表 查询」mixin（B.3）。
+"""user.py - BilibiliAPI 的「UP 主/用户信息/搜索/视频列表 查询」mixin。
 
 从 blbl/bilibili.py 的 BilibiliAPI 类按功能拆出；方法体保持原样
 （仅把可变全局 VERIFY_SSL / FFMPEG_TIMEOUT 改为读写 runtime.RUNTIME）。

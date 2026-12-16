@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""labels.py - 画质/类型标签与 UP 主名判断（B.1）。
+"""labels.py - 画质/类型标签与 UP 主名判断。
 
 从 blbl/bilibili.py 搬出的纯函数与常量：
 

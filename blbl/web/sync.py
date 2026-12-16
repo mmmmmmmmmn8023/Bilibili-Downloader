@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""sync.py - 云端同步（百度网盘）的 HTTP 接口 mixin（A.4）。
+"""sync.py - 云端同步（百度网盘）的 HTTP 接口 mixin。
 
 从 server.py 的 Handler 搬出的 11 个方法（90 行）：
   _require_sync_admin / _api_sync_status / _api_sync_log / _api_sync_log_export /

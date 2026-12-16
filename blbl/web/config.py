@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""config.py - 配置读写与备份导入导出 的 HTTP 接口 mixin（A.5）。
+"""config.py - 配置读写与备份导入导出 的 HTTP 接口 mixin。
 
 从 server.py 的 Handler 搬出：4 个方法。
 方法体内直接引用 server.py 的模块级名字，由 server.py 末尾调用 bind(globals())
@@ -312,7 +312,7 @@ class ConfigMixin:
         # 能往库里塞非法 UID / 畸形字典，导致列表渲染异常或反复无效请求。
         if "auto_uids" in data:
             data["auto_uids"] = _sanitize_auto_uids(data.get("auto_uids") or [])
-        # 读-改-写放在 db 的同一把文件锁内（P1-4）：并发保存不再互相覆盖
+        # 读-改-写放在 db 的同一把文件锁内：并发保存不再互相覆盖
         def _apply(cfg):
             cfg.update(data)
             return cfg

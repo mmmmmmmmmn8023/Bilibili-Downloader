@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""api.py - BilibiliAPI 类组装（B.3）。
+"""api.py - BilibiliAPI 类组装。
 
 46 个方法按功能拆到各 mixin：
   client / user / dynamic / video / login / favorite / stream / downloader

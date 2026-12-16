@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""bili_api.py - B站数据查询接口的 mixin（A.7）。
+"""bili_api.py - B站数据查询接口的 mixin。
 
 从 server.py 的 Handler 搬出的 11 个方法（534 行，最大的一块）：
   _api_search / _api_videos / _api_dynamics / _api_video_pages /
@@ -94,93 +94,20 @@ class BiliQueryMixin:
             except Exception:
                 pass
 
-        # 2. 视频列表（分页，每页12条）
-        videos = []
-        video_total = 0
+        # 2. 视频列表 + 3. 动态列表（独立容错）
+        videos, video_total, video_source, video_limited = self._search_fetch_videos(api, uid, errors)
         video_page = 1
-        video_source = "api"
-        video_limited = False
-        try:
-            result = api.get_user_videos(uid, page=1, page_size=12)
-            videos = result["videos"]
-            video_total = result["total"]
-            video_source = result.get("source", "api")
-            video_limited = result.get("limited", False)
-            video_page = 1
-            # 视频列表接口受限时降级到动态流（首屏同逻辑，保证视频 Tab 有内容）
-            if video_limited:
-                try:
-                    videos, video_total, _ = _fallback_videos_from_dynamics(uid, api, 1, 12)
-                    video_source = "dynamic_fallback"
-                except Exception as e:
-                    errors.append("视频降级到动态流失败（详情见服务端日志）")
-        except Exception as e:
-            errors.append("视频列表获取失败（详情见服务端日志）")
-
-        # 3. 动态列表（分页：首屏只拉第1页12条，翻页由前端 /api/dynamics 按需拉取，
-        #    避免一次性狂拉触发 B站 风控）
-        dynamics = []
-        dyn_has_more = False
-        dyn_loaded = 0
-        dyn_image_text = 0
-        dyn_type_counts = {}
-        try:
-            _reset_dyn_state(uid)
-            _ensure_dyn_buffer(uid, api, 12)
-            buf_items, has_more, loaded, image_text = _dyn_buffer_snapshot(uid)
-            dynamics = buf_items[:12]
-            dyn_has_more = has_more or loaded > 12
-            dyn_loaded = loaded
-            dyn_image_text = image_text
-            dyn_type_counts = _dyn_type_counts(buf_items)
-        except Exception as e:
-            errors.append("动态获取失败（详情见服务端日志）")
+        (dynamics, dyn_has_more, dyn_loaded,
+         dyn_image_text, dyn_type_counts) = self._search_fetch_dynamics(api, uid, errors)
 
         # 最新投稿：记录最近时间 + 标题 + 直达链接（优先视频，否则动态）
-        last_post = 0
-        last_post_title = ""
-        last_post_url = ""
-        for v in videos:
-            c = v.get("created") or 0
-            if isinstance(c, str):
-                try: c = int(c)
-                except ValueError: c = 0
-            if c > last_post:
-                last_post = c
-                last_post_title = v.get("title", "")
-                bvid = v.get("bvid", "")
-                last_post_url = f"https://www.bilibili.com/video/{bvid}" if bvid else ""
-        if not last_post:
-            for d in dynamics:
-                t = d.get("timestamp") or 0
-                if isinstance(t, str):
-                    try: t = int(t)
-                    except ValueError: t = 0
-                if t > last_post:
-                    last_post = t
-                    last_post_title = d.get("title") or d.get("text", "") or ""
-                    did = d.get("id", "")
-                    last_post_url = f"https://t.bilibili.com/{did}" if did else ""
+        last_post, last_post_title, last_post_url = self._search_last_post(videos, dynamics)
         user["last_post"] = last_post
         user["last_post_title"] = last_post_title[:40]
         user["last_post_url"] = last_post_url
 
         # 读取下载历史，标记已下载的项目（按当前登录用户隔离）
-        _user = DEFAULT_USER
-        _vids = [v.get("bvid", "") for v in videos if v.get("bvid")]
-        _dids = [str(d.get("id", "")) for d in dynamics]
-        _dbvids = [str(d.get("bvid", "")) for d in dynamics if d.get("bvid")]
-        # is_downloaded_many 返回 (hit_dyids, hit_bvids)，顺序不能反：写反了
-        # 拿到的 hit_v 恒为空集合，首屏视频的「已下载」永远标不出来（会重复下载）。
-        # 视频列表和动态视频的 bvid 同属一列，合并成一次查询即可，少开一次连接。
-        hit_d, hit_b = db.is_downloaded_many(
-            dyids=_dids, bvids=_vids + _dbvids, user=_user
-        )
-        for v in videos:
-            v["downloaded"] = v.get("bvid", "") in hit_b
-        for d in dynamics:
-            d["downloaded"] = (str(d.get("id", "")) in hit_d) or \
-                              (str(d.get("bvid", "")) in hit_b if d.get("bvid") else False)
+        self._search_mark_downloaded(videos, dynamics)
 
         result = {
             "user": user,
@@ -213,6 +140,97 @@ class BiliQueryMixin:
                 )
 
         self._json(result)
+    def _search_fetch_videos(self, api, uid, errors):
+        """取首屏视频列表；失败/受限时降级，错误写入 errors。返回 (videos, total, source, limited)。"""
+        videos = []
+        video_total = 0
+        video_source = "api"
+        video_limited = False
+        try:
+            result = api.get_user_videos(uid, page=1, page_size=12)
+            videos = result["videos"]
+            video_total = result["total"]
+            video_source = result.get("source", "api")
+            video_limited = result.get("limited", False)
+            # 视频列表接口受限时降级到动态流（首屏同逻辑，保证视频 Tab 有内容）
+            if video_limited:
+                try:
+                    videos, video_total, _ = _fallback_videos_from_dynamics(uid, api, 1, 12)
+                    video_source = "dynamic_fallback"
+                except Exception as e:
+                    errors.append("视频降级到动态流失败（详情见服务端日志）")
+        except Exception as e:
+            errors.append("视频列表获取失败（详情见服务端日志）")
+        return videos, video_total, video_source, video_limited
+
+    def _search_fetch_dynamics(self, api, uid, errors):
+        """取首屏动态列表（缓冲）；失败时返回空结果并写入 errors。"""
+        dynamics = []
+        dyn_has_more = False
+        dyn_loaded = 0
+        dyn_image_text = 0
+        dyn_type_counts = {}
+        try:
+            _reset_dyn_state(uid)
+            _ensure_dyn_buffer(uid, api, 12)
+            buf_items, has_more, loaded, image_text = _dyn_buffer_snapshot(uid)
+            dynamics = buf_items[:12]
+            dyn_has_more = has_more or loaded > 12
+            dyn_loaded = loaded
+            dyn_image_text = image_text
+            dyn_type_counts = _dyn_type_counts(buf_items)
+        except Exception as e:
+            errors.append("动态获取失败（详情见服务端日志）")
+        return dynamics, dyn_has_more, dyn_loaded, dyn_image_text, dyn_type_counts
+
+    @staticmethod
+    def _search_last_post(videos, dynamics):
+        """最近投稿：优先视频，否则动态。返回 (last_post, title, url)。"""
+        last_post = 0
+        last_post_title = ""
+        last_post_url = ""
+        for v in videos:
+            c = v.get("created") or 0
+            if isinstance(c, str):
+                try: c = int(c)
+                except ValueError: c = 0
+            if c > last_post:
+                last_post = c
+                last_post_title = v.get("title", "")
+                bvid = v.get("bvid", "")
+                last_post_url = f"https://www.bilibili.com/video/{bvid}" if bvid else ""
+        if not last_post:
+            for d in dynamics:
+                t = d.get("timestamp") or 0
+                if isinstance(t, str):
+                    try: t = int(t)
+                    except ValueError: t = 0
+                if t > last_post:
+                    last_post = t
+                    last_post_title = d.get("title") or d.get("text", "") or ""
+                    did = d.get("id", "")
+                    last_post_url = f"https://t.bilibili.com/{did}" if did else ""
+        return last_post, last_post_title, last_post_url
+
+    @staticmethod
+    def _search_mark_downloaded(videos, dynamics):
+        """读取下载历史，给视频/动态标上 downloaded 字段。"""
+        _user = DEFAULT_USER
+        _vids = [v.get("bvid", "") for v in videos if v.get("bvid")]
+        _dids = [str(d.get("id", "")) for d in dynamics]
+        _dbvids = [str(d.get("bvid", "")) for d in dynamics if d.get("bvid")]
+        # is_downloaded_many 返回 (hit_dyids, hit_bvids)，顺序不能反：写反了
+        # 拿到的 hit_v 恒为空集合，首屏视频的「已下载」永远标不出来（会重复下载）。
+        # 视频列表和动态视频的 bvid 同属一列，合并成一次查询即可，少开一次连接。
+        hit_d, hit_b = db.is_downloaded_many(
+            dyids=_dids, bvids=_vids + _dbvids, user=_user
+        )
+        for v in videos:
+            v["downloaded"] = v.get("bvid", "") in hit_b
+        for d in dynamics:
+            d["downloaded"] = (str(d.get("id", "")) in hit_d) or \
+                              (str(d.get("bvid", "")) in hit_b if d.get("bvid") else False)
+
     def _api_videos(self, params):
         """获取UP主指定页码的视频列表（分页）"""
         uid = params.get("uid", [""])[0]

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""client.py - BilibiliAPI 的「http 内核：会话初始化 / cookies / WBI 签名 / _api_get」mixin（B.3）。
+"""client.py - BilibiliAPI 的「http 内核：会话初始化 / cookies / WBI 签名 / _api_get」mixin。
 
 从 blbl/bilibili.py 的 BilibiliAPI 类按功能拆出；方法体保持原样
 （仅把可变全局 VERIFY_SSL / FFMPEG_TIMEOUT 改为读写 runtime.RUNTIME）。

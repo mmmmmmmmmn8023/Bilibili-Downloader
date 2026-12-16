@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""stream.py - BilibiliAPI 的「取视频播放地址（DASH/FLV 多级降级）」mixin（B.3）。
+"""stream.py - BilibiliAPI 的「取视频播放地址（DASH/FLV 多级降级）」mixin。
 
 从 blbl/bilibili.py 的 BilibiliAPI 类按功能拆出；方法体保持原样
 （仅把可变全局 VERIFY_SSL / FFMPEG_TIMEOUT 改为读写 runtime.RUNTIME）。

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""tasks.py - 下载任务状态层与取消机制（B.2）。
+"""tasks.py - 下载任务状态层与取消机制。
 
 从 blbl/bilibili.py 搬出的「任务状态访问层 + 取消机制」：
 
@@ -13,7 +13,7 @@
   download_tasks 和 tasks_lock 是「按对象同一性共享」的模块级可变对象
   （server.py、web/download.py 都直接持有它们）。只要它们仍定义在本模块，
   bilibili.py / server.py / mixin 的 re-import 拿到的都是同一个 dict 与锁，
-  不会出现「两份状态」。这一点是 A.1 处理 global 时验证过的原则。
+  不会出现「两份状态」。这一点在收拢模块级全局状态时验证过。
 
 依赖自足：本模块只用 threading / time，不依赖 bilibili.py 的其它部分。
 bilibili.py 保留 re-import，外部所有引用路径不变。

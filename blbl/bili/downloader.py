@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""downloader.py - BilibiliAPI 的「视频下载（多P/DASH/FLV/FFmpeg 合并）与动态下载」mixin（B.3）。
+"""downloader.py - BilibiliAPI 的「视频下载（多P/DASH/FLV/FFmpeg 合并）与动态下载」mixin。
 
 从 blbl/bilibili.py 的 BilibiliAPI 类按功能拆出；方法体保持原样
 （仅把可变全局 VERIFY_SSL / FFMPEG_TIMEOUT 改为读写 runtime.RUNTIME）。
@@ -50,28 +50,56 @@ class DownloaderMixin:
         info = self.get_video_info(bvid)
         title_raw = info.get("title", bvid)
         pic = info.get("pic", "")
+        pages, total_pages, is_multi_source = self._dv_plan_pages(
+            info, title_raw, target_page, max_pages, max_duration, task_id)
+        out_dir, base_name = self._dv_render_out(
+            base_dir, title_raw, bvid, qn, info, extra_vars, folder_template, file_template)
+        os.makedirs(out_dir, exist_ok=True)
 
-        # 分P列表（view 接口返回 pages；没有则退化为单P）
+        final_mp4 = os.path.join(out_dir, base_name + ".mp4")
+        if _valid_video_file(final_mp4):
+            update_task(task_id, "done", 100, f"文件已存在，跳过: {base_name}.mp4")
+            return final_mp4
+        stage = self._dv_make_stage(use_stage, cache_root, task_id)
+        try:
+            self._dv_download_cover(pic, out_dir, base_name, stage)
+            downloaded_files = []
+            skipped_no_cid = []
+            for idx, p in enumerate(pages):
+                if is_cancelled(task_id):
+                    raise DownloadCancelled()
+                final_path, page_no, skipped = self._dv_download_one(
+                    bvid, p, idx, total_pages, title_raw, is_multi_source,
+                    base_name, out_dir, stage, task_id, qn, num_threads)
+                if skipped:
+                    skipped_no_cid.append(page_no)
+                    continue
+                downloaded_files.append(final_path)
+            self._dv_assert_outputs(downloaded_files, skipped_no_cid)
+            update_task(task_id, "done", 100,
+                        f"下载完成：共 {len(downloaded_files)} 个分P" if total_pages > 1 else "下载完成")
+            return downloaded_files[0] if len(downloaded_files) == 1 else downloaded_files
+        finally:
+            if stage:
+                # 只删自己专属的 stage 目录，绝不碰其它并发任务
+                shutil.rmtree(stage, ignore_errors=True)
+
+    def _dv_plan_pages(self, info, title_raw, target_page, max_pages, max_duration, task_id):
+        """挑出要下载的分P，应用 target_page / max_pages / max_duration 过滤。"""
         pages = info.get("pages") or []
         if not pages:
             pages = [{"page": 1, "cid": info.get("cid"), "part": title_raw,
                       "duration": info.get("duration", 0)}]
-        # 原始是否多P：决定单集下载时是否追加 _P{n} 文件名后缀
         is_multi_source = len(pages) > 1
-        # 指定只下某一P（优先级高于 max_pages）
         if target_page:
             pages = [p for p in pages if p.get("page") == int(target_page)]
             if not pages:
                 raise Exception(f"未找到第 {target_page} 集")
         elif max_pages and max_pages > 0:
-            # 仅下前 N 集（防爆盘，常用于自动监控）
             pages = pages[:int(max_pages)]
             if not pages:
                 raise Exception(f"未找到前 {max_pages} 集内容")
-
         total_pages = len(pages)
-
-        # 时长检查：单P超长->整体异常；多P超长->跳过该P
         if max_duration:
             if total_pages == 1:
                 dur_sec = int(pages[0].get("duration", 0) or 0)
@@ -92,11 +120,12 @@ class DownloaderMixin:
                 total_pages = len(pages)
                 if total_pages == 0:
                     raise Exception(f"所有分P均超过 {max_duration} 分钟上限，已跳过")
-
         if total_pages == 0:
             raise Exception("没有可下载的分P")
+        return pages, total_pages, is_multi_source
 
-        # ===== 命名模板渲染（文件夹与基础文件名，对所有P共用）=====
+    def _dv_render_out(self, base_dir, title_raw, bvid, qn, info, extra_vars, folder_template, file_template):
+        """渲染输出目录与基础文件名。"""
         try:
             owner = info.get("owner", {}) or {}
             pubdate_ts = info.get("pubdate", 0)
@@ -115,7 +144,6 @@ class DownloaderMixin:
             if extra_vars:
                 template_vars.update(extra_vars)
             if folder_template == "__FLAT__":
-                # 特殊标记：不套子文件夹（用于「我的」来源：稍后再看/收藏夹，目录由调用方组织）
                 folder_path = ""
             else:
                 folder_path = render_template(folder_template or "视频", template_vars)
@@ -125,121 +153,97 @@ class DownloaderMixin:
             if not file_name.strip():
                 file_name = sanitize_filename(title_raw)
             rel_path = folder_path + "/" + file_name if folder_path else file_name
-
             out_dir = os.path.join(base_dir, os.path.dirname(rel_path)) if "/" in rel_path else base_dir
-            # 统一路径分隔符：render_template 内部用 "/" 拼子目录，os.path.join 用系统分隔符，
-            # 不规整会出现 "来源\模板/文件" 混用 \ 与 / 的情况（Windows 能跑但不干净）。
             out_dir = os.path.normpath(out_dir)
             base_name = os.path.basename(rel_path) or sanitize_filename(title_raw)
+            return out_dir, base_name
         except Exception as e:
             raise Exception(f"命名模板渲染失败：{e}")
-        os.makedirs(out_dir, exist_ok=True)
 
-        # ===== 缓存中转：分段下载与合并都在临时缓存目录完成，合并成功后才移入最终保存位置 =====
-        # 这样保存目录（可能在同步盘上）绝不会出现半成品 .m4s / 不完整 .mp4。
-        final_mp4 = os.path.join(out_dir, base_name + ".mp4")
-        if _valid_video_file(final_mp4):
-            update_task(task_id, "done", 100, f"文件已存在，跳过: {base_name}.mp4")
-            return final_mp4
-        stage = None
-        if use_stage:
-            # 并发隔离：无 task_id 的单次下载用 uuid，避免多个任务都落到 "single" 互相删目录
-            stage_tag = str(task_id) if task_id else uuid.uuid4().hex
-            stage = os.path.join(cache_root or tempfile.gettempdir(),
-                                 "bili_cache", stage_tag)
-            os.makedirs(stage, exist_ok=True)
+    @staticmethod
+    def _dv_make_stage(use_stage, cache_root, task_id):
+        """创建缓存中转目录；use_stage=False 时返回 None。"""
+        if not use_stage:
+            return None
+        stage_tag = str(task_id) if task_id else uuid.uuid4().hex
+        stage = os.path.join(cache_root or tempfile.gettempdir(), "bili_cache", stage_tag)
+        os.makedirs(stage, exist_ok=True)
+        return stage
 
-        # 下载主体（封面 + 逐P）统一包在 try/finally 中：成功则把合并好的文件从缓存移入保存位置，
-        # 失败/取消则清理缓存目录，保证保存目录始终零残留。
+    def _dv_download_cover(self, pic, out_dir, base_name, stage):
+        """下载封面图（仅一次）；失败忽略。"""
+        if not pic:
+            return
         try:
-            # 下载封面图（仅一次，第一P）
-            if pic:
-                try:
-                    cover_path = os.path.join(out_dir, f"{base_name}_封面.jpg")
-                    if stage:
-                        cover_stage = os.path.join(stage, f"{base_name}_封面.jpg")
-                        self._download_file_simple(pic, cover_stage)
-                        shutil.move(cover_stage, cover_path)
-                    else:
-                        self._download_file_simple(pic, cover_path)
-                except Exception:
-                    pass
-
-            # 逐P下载
-            downloaded_files = []
-            skipped_no_cid = []   # 缺失 cid 被跳过的分P（用于兜底判定，绝不能静默当成功）
-            for idx, p in enumerate(pages):
-                if is_cancelled(task_id):
-                    raise DownloadCancelled()
-                page_no = p.get("page", idx + 1)
-                cid = p.get("cid")
-                if not cid:
-                    # 以前直接 continue：所有分P都缺 cid 时循环空转，随后无条件标记 done
-                    # 并写入历史 —— 任务显示「下载完成：共 0 个分P」，磁盘上只有一个空目录，
-                    # 而且历史已记录导致此后再也提交不了。这里记下来，循环结束后兜底抛错。
-                    skipped_no_cid.append(page_no)
-                    continue
-                part = p.get("part", "") or ""
-                # 本P文件名（多P源追加 _P{n} 与分集标题；单集下载多P视频时也加后缀）
-                page_base = base_name
-                if is_multi_source:
-                    suffix = f"_P{page_no}"
-                    if part and part != title_raw:
-                        suffix += f"_{sanitize_filename(part)}"
-                    page_base = base_name + suffix
-                # 已下载则跳过（按最终保存路径判断，缓存模式同样适用）
-                final_out_path = os.path.join(out_dir, page_base + ".mp4")
-                if _valid_video_file(final_out_path):
-                    downloaded_files.append(final_out_path)
-                    continue
-                # 进度区间（按页码均分 0-100）
-                p_base = int(100 * idx / total_pages)
-                p_span = int(100 / total_pages)
-
-                update_task(task_id, "downloading", p_base, f"正在获取播放地址… [P{page_no}/{total_pages}]")
-                play_data = self.get_play_url(bvid, cid, qn=qn)
-                qn_label = _qn_label_from_play(play_data)
-
-                update_task(task_id, "downloading", p_base,
-                            f"正在下载 P{page_no}/{total_pages}" + (f" {part}" if part else ""),
-                            quality=qn_label or None)
-                stage_dir = stage if stage else out_dir
-                if "dash" in play_data:
-                    out = self._download_dash(play_data["dash"], stage_dir, page_base, task_id,
-                                              num_threads, progress_base=p_base, progress_span=p_span)
-                elif "durl" in play_data:
-                    out = self._download_durl(play_data["durl"], stage_dir, page_base, task_id,
-                                              num_threads, progress_base=p_base, progress_span=p_span)
-                else:
-                    raise Exception(f"P{page_no} 无法获取下载地址，可能需要登录B站")
-                if stage:
-                    final_out = os.path.join(out_dir, os.path.basename(out))
-                    # 保存目录可能被网盘同步的“清理空目录”并发删掉，移入前重建
-                    os.makedirs(os.path.dirname(final_out), exist_ok=True)
-                    shutil.move(out, final_out)
-                    downloaded_files.append(final_out)
-                else:
-                    downloaded_files.append(out)
-
-            # 一个文件都没产出就不能算成功：否则 server 会照常写历史（标记已下载），
-            # 用户看到的是「下载完成」，磁盘上却什么都没有，且永远无法重下。
-            if not downloaded_files:
-                if skipped_no_cid:
-                    raise Exception(
-                        f"没有可下载的分P：{len(skipped_no_cid)} 个分P缺少 cid"
-                        f"（P{',P'.join(str(n) for n in skipped_no_cid[:5])}"
-                        f"{' 等' if len(skipped_no_cid) > 5 else ''}），"
-                        f"视频信息可能不完整，请稍后重试"
-                    )
-                raise Exception("没有下载到任何分P（全部被跳过或已失效），请检查视频是否可访问")
-
-            update_task(task_id, "done", 100,
-                        f"下载完成：共 {len(downloaded_files)} 个分P" if total_pages > 1 else "下载完成")
-            return downloaded_files[0] if len(downloaded_files) == 1 else downloaded_files
-        finally:
+            cover_path = os.path.join(out_dir, f"{base_name}_封面.jpg")
             if stage:
-                # 只删自己专属的 stage 目录，绝不碰其它并发任务
-                shutil.rmtree(stage, ignore_errors=True)
+                cover_stage = os.path.join(stage, f"{base_name}_封面.jpg")
+                self._download_file_simple(pic, cover_stage)
+                shutil.move(cover_stage, cover_path)
+            else:
+                self._download_file_simple(pic, cover_path)
+        except Exception:
+            pass
+
+    def _dv_page_base(self, base_name, title_raw, page_no, part, is_multi_source):
+        """多P源给单P文件名追加 _P{n} 与分集标题。"""
+        if not is_multi_source:
+            return base_name
+        suffix = f"_P{page_no}"
+        if part and part != title_raw:
+            suffix += f"_{sanitize_filename(part)}"
+        return base_name + suffix
+
+    def _dv_download_one(self, bvid, p, idx, total_pages, title_raw, is_multi_source,
+                         base_name, out_dir, stage, task_id, qn, num_threads):
+        """下载单个分P；返回 (最终文件路径或 None, 页码, 是否因缺 cid 跳过)。"""
+        page_no = p.get("page", idx + 1)
+        cid = p.get("cid")
+        if not cid:
+            return None, page_no, True
+        part = p.get("part", "") or ""
+        page_base = self._dv_page_base(base_name, title_raw, page_no, part, is_multi_source)
+        final_out_path = os.path.join(out_dir, page_base + ".mp4")
+        if _valid_video_file(final_out_path):
+            return final_out_path, page_no, False
+        p_base = int(100 * idx / total_pages)
+        p_span = int(100 / total_pages)
+        update_task(task_id, "downloading", p_base, f"正在获取播放地址… [P{page_no}/{total_pages}]")
+        play_data = self.get_play_url(bvid, cid, qn=qn)
+        qn_label = _qn_label_from_play(play_data)
+        update_task(task_id, "downloading", p_base,
+                    f"正在下载 P{page_no}/{total_pages}" + (f" {part}" if part else ""),
+                    quality=qn_label or None)
+        stage_dir = stage if stage else out_dir
+        if "dash" in play_data:
+            out = self._download_dash(play_data["dash"], stage_dir, page_base, task_id,
+                                      num_threads, progress_base=p_base, progress_span=p_span)
+        elif "durl" in play_data:
+            out = self._download_durl(play_data["durl"], stage_dir, page_base, task_id,
+                                      num_threads, progress_base=p_base, progress_span=p_span)
+        else:
+            raise Exception(f"P{page_no} 无法获取下载地址，可能需要登录B站")
+        if stage:
+            final_out = os.path.join(out_dir, os.path.basename(out))
+            # 保存目录可能被网盘同步的“清理空目录”并发删掉，移入前重建
+            os.makedirs(os.path.dirname(final_out), exist_ok=True)
+            shutil.move(out, final_out)
+            return final_out, page_no, False
+        return out, page_no, False
+
+    @staticmethod
+    def _dv_assert_outputs(downloaded_files, skipped_no_cid):
+        """没有任何分P产出时报错，避免把空结果当成功写历史。"""
+        if downloaded_files:
+            return
+        if skipped_no_cid:
+            raise Exception(
+                f"没有可下载的分P：{len(skipped_no_cid)} 个分P缺少 cid"
+                f"（P{',P'.join(str(n) for n in skipped_no_cid[:5])}"
+                f"{' 等' if len(skipped_no_cid) > 5 else ''}），"
+                f"视频信息可能不完整，请稍后重试"
+            )
+        raise Exception("没有下载到任何分P（全部被跳过或已失效），请检查视频是否可访问")
 
     def _candidate_urls(self, stream):
         """从单个流里收集所有候选下载地址（baseUrl + backupUrl），
@@ -513,74 +517,82 @@ class DownloaderMixin:
         if total < 5 * 1024 * 1024 or num_threads <= 1 or (self.speed_limit > 0):
             if self.speed_limit > 0 and num_threads > 1:
                 update_task(task_id, "downloading", 0, "限速模式：已自动切换单线程")
-                num_threads = 1
-            downloaded = 0
-            last_update = 0
-            # 速度计量
-            speed_samples = []
-            speed_bytes_done = 0
-            speed_sec_start = time.time()
-            with open(filepath, "wb") as f:
-                for chunk in resp.iter_content(chunk_size=1024 * 512):
-                    f.write(chunk)
-                    downloaded += len(chunk)
-                    # 限速：确保每秒不超过 speed_limit KB
-                    if self.speed_limit > 0:
-                        speed_bytes_done += len(chunk)
-                        elapsed = time.time() - speed_sec_start
-                        if elapsed >= 1.0:
-                            speed_bytes_done = 0
-                            speed_sec_start = time.time()
-                        else:
-                            target_bytes = self.speed_limit * 1024 * (elapsed + 0.001)
-                            if speed_bytes_done > target_bytes:
-                                sleep_time = speed_bytes_done / (self.speed_limit * 1024) - elapsed
-                                if sleep_time > 0.001:
-                                    time.sleep(sleep_time)
-                    if is_cancelled(task_id):
-                        raise DownloadCancelled()
-                    if task_id and total > 0:
-                        now = time.time()
-                        if now - last_update > 0.5:
-                            ratio = downloaded / total
-                            progress = round(start_pct + ratio * (end_pct - start_pct))
-                            speed_samples.append((now, downloaded))
-                            speed_samples = [(ts, db) for ts, db in speed_samples if now - ts <= 2]
-                            speed = 0
-                            eta = 0
-                            if len(speed_samples) >= 2:
-                                first_ts, first_db = speed_samples[0]
-                                last_ts, last_db = speed_samples[-1]
-                                elapsed_sp = last_ts - first_ts
-                                if elapsed_sp > 0:
-                                    speed = (last_db - first_db) / elapsed_sp
-                                    remaining = total - downloaded
-                                    eta = remaining / speed if speed > 0 else 0
-                            if speed >= 1048576:
-                                speed_str = f"{speed/1048576:.1f} MB/s"
-                            elif speed >= 1024:
-                                speed_str = f"{speed/1024:.0f} KB/s"
-                            elif speed > 0:
-                                speed_str = f"{speed:.0f} B/s"
-                            else:
-                                speed_str = ""
-                            msg = f"{message}{src_tag} ({progress}%)"
-                            if speed_str:
-                                msg += f" {speed_str}"
-                                if eta > 0:
-                                    eta_str = f"{int(eta//60)}分{int(eta%60)}秒" if eta >= 60 else f"{int(eta)}秒"
-                                    msg += f" 剩余{eta_str}"
-                            update_task(task_id, "downloading", progress, msg)
-                            last_update = now
-            # 落地字节数校验：HTTP 200 不等于完整下载，正文长度不符视为失败
-            if total > 0 and downloaded != total:
-                raise RuntimeError(
-                    f"下载字节数不符：期望 {total}，实际 {downloaded}（源文件不完整）"
-                )
-            update_task(task_id, "downloading", end_pct, f"{message}{src_tag} 完成")
+            self._dfl_single_stream(resp, filepath, task_id, message, start_pct, end_pct, src_tag, total)
             return
 
         # === 多线程分段下载 ===
+        self._dfl_multipart(url, filepath, headers, task_id, message, start_pct, end_pct, num_threads, src_tag, total)
+
+    def _dfl_single_stream(self, resp, filepath, task_id, message, start_pct, end_pct, src_tag, total):
+        """单流下载（小文件 / 单线程 / 限速模式）。"""
+        downloaded = 0
+        last_update = 0
+        # 速度计量
+        speed_samples = []
+        speed_bytes_done = 0
+        speed_sec_start = time.time()
+        with open(filepath, "wb") as f:
+            for chunk in resp.iter_content(chunk_size=1024 * 512):
+                f.write(chunk)
+                downloaded += len(chunk)
+                # 限速：确保每秒不超过 speed_limit KB
+                if self.speed_limit > 0:
+                    speed_bytes_done += len(chunk)
+                    elapsed = time.time() - speed_sec_start
+                    if elapsed >= 1.0:
+                        speed_bytes_done = 0
+                        speed_sec_start = time.time()
+                    else:
+                        target_bytes = self.speed_limit * 1024 * (elapsed + 0.001)
+                        if speed_bytes_done > target_bytes:
+                            sleep_time = speed_bytes_done / (self.speed_limit * 1024) - elapsed
+                            if sleep_time > 0.001:
+                                time.sleep(sleep_time)
+                if is_cancelled(task_id):
+                    raise DownloadCancelled()
+                if task_id and total > 0:
+                    now = time.time()
+                    if now - last_update > 0.5:
+                        ratio = downloaded / total
+                        progress = round(start_pct + ratio * (end_pct - start_pct))
+                        speed_samples.append((now, downloaded))
+                        speed_samples = [(ts, db) for ts, db in speed_samples if now - ts <= 2]
+                        speed = 0
+                        eta = 0
+                        if len(speed_samples) >= 2:
+                            first_ts, first_db = speed_samples[0]
+                            last_ts, last_db = speed_samples[-1]
+                            elapsed_sp = last_ts - first_ts
+                            if elapsed_sp > 0:
+                                speed = (last_db - first_db) / elapsed_sp
+                                remaining = total - downloaded
+                                eta = remaining / speed if speed > 0 else 0
+                        if speed >= 1048576:
+                            speed_str = f"{speed/1048576:.1f} MB/s"
+                        elif speed >= 1024:
+                            speed_str = f"{speed/1024:.0f} KB/s"
+                        elif speed > 0:
+                            speed_str = f"{speed:.0f} B/s"
+                        else:
+                            speed_str = ""
+                        msg = f"{message}{src_tag} ({progress}%)"
+                        if speed_str:
+                            msg += f" {speed_str}"
+                            if eta > 0:
+                                eta_str = f"{int(eta//60)}分{int(eta%60)}秒" if eta >= 60 else f"{int(eta)}秒"
+                                msg += f" 剩余{eta_str}"
+                        update_task(task_id, "downloading", progress, msg)
+                        last_update = now
+        # 落地字节数校验：HTTP 200 不等于完整下载，正文长度不符视为失败
+        if total > 0 and downloaded != total:
+            raise RuntimeError(
+                f"下载字节数不符：期望 {total}，实际 {downloaded}（源文件不完整）"
+            )
+        update_task(task_id, "downloading", end_pct, f"{message}{src_tag} 完成")
+        return
+
+    def _dfl_multipart(self, url, filepath, headers, task_id, message, start_pct, end_pct, num_threads, src_tag, total):
+        """多线程分段下载 + 合并（流式合并，内存占用恒定）。"""
         n = min(num_threads, 8)
         chunk_size = total // n
         part_files = []
