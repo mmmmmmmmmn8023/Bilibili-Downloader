@@ -48,7 +48,7 @@ jobs:
           set -euo pipefail
           python3 --version
           python3 -m compileall -q server.py blbl/
-          node --check static/app.js
+          for f in static/app*.js; do node --check "$f"; done
 
       - name: 解析版本号
         id: version

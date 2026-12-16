@@ -50,7 +50,9 @@
 
 # ---- static/ 前端静态资源 ----
 /static/*
+!/static/app.css
 !/static/app.js
+!/static/app-*.js
 !/static/index.html
 
 # ---- GitHub Actions 工作流 ----

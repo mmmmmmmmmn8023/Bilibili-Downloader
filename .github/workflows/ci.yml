@@ -45,7 +45,7 @@ jobs:
       - name: 语法编译（Python + 前端 JS）
         run: |
           python3 -m compileall -q server.py blbl/
-          node --check static/app.js
+          for f in static/app*.js; do node --check "$f"; done
 
       - name: 导入与结构断言
         run: |

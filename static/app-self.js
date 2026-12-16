@@ -1,0 +1,378 @@
+// ==================== 我的：登录用户 / 稍后再看 / 收藏夹 ====================
+let selfInfo = { login: false, uid: 0, name: "", face: "", level: 0 };
+let selfActive = false;
+let selfStab = "watchlater";
+let wlItems = [];
+let favFolders = [];
+const selfLoaded = { watchlater: false, favorites: false };
+let wlPage = 1;          // 稍后再看当前页
+let favPage = 1;         // 收藏夹当前页
+const SELF_PER_PAGE = 12; // 我的视图每页条数（与 UP 页视觉同步）
+let favFolderId = "";     // 当前选中的收藏夹子 TAB（"" = 全部收藏夹汇总）
+
+// 打开页面时填充 navbar 头像（若已登录）——用户名 + 头像
+async function loadSelfChip() {
+  try {
+    const resp = await fetch(`/api/self`);
+    const data = await resp.json();
+    selfInfo = data;
+    if (data.login) {
+      const chip = document.getElementById("selfChip");
+      const av = document.getElementById("selfChipAvatar");
+      const fb = document.getElementById("selfChipFallback");
+      const nameEl = document.getElementById("selfChipName");
+      if (av) { av.onerror = selfChipAvatarError; av.src = data.face || ""; av.style.display = data.face ? "block" : "none"; }
+      if (fb) {
+        fb.textContent = (data.name || "?").charAt(0);
+        fb.style.display = data.face ? "none" : "flex";
+      }
+      if (nameEl) nameEl.textContent = data.name || "";
+      if (chip) chip.style.display = "flex";
+    }
+  } catch (e) { /* 忽略 */ }
+}
+
+// 头像加载失败时回退为用户名首字符
+function selfChipAvatarError() {
+  const av = document.getElementById("selfChipAvatar");
+  const fb = document.getElementById("selfChipFallback");
+  if (av) av.style.display = "none";
+  if (fb) {
+    fb.textContent = (selfInfo && selfInfo.name) ? selfInfo.name.charAt(0) : "?";
+    fb.style.display = "flex";
+  }
+}
+
+function openSelfView() {
+  // 服务端有 SESSDATA（cookie 留空）也应允许进入，请求由后端兜底
+  if (!cookie && !serverHasCookie) {
+    askNotice({ message: "请先在右上角「设置 → 账号设置」中填入 SESSDATA 或扫码登录后再查看「我的」" });
+    openAccountModal();
+    return;
+  }
+  if (!selfInfo.login) {
+    // cookie 可能刚设置，重新取一次
+    loadSelfChip();
+  }
+  selfActive = true;
+  const view = document.getElementById("selfView");
+  if (view) view.style.display = "block";
+  renderSelfHeader();
+  switchSelfTab("watchlater");
+}
+
+function closeSelfView() {
+  selfActive = false;
+  const view = document.getElementById("selfView");
+  if (view) view.style.display = "none";
+}
+
+function renderSelfHeader() {
+  const av = document.getElementById("selfAvatar");
+  const fb = document.getElementById("selfAvatarFallback");
+  const nm = document.getElementById("selfName");
+  const uid = document.getElementById("selfUid");
+  if (selfInfo.face) {
+    if (av) { av.src = selfInfo.face; av.style.display = "block"; }
+    if (fb) fb.style.display = "none";
+  } else {
+    if (av) av.style.display = "none";
+    if (fb) { fb.textContent = (selfInfo.name || "?").charAt(0); fb.style.display = "flex"; }
+  }
+  if (nm) nm.textContent = selfInfo.name || "未登录";
+  if (uid) uid.textContent = selfInfo.uid ? ("UID: " + selfInfo.uid) : "";
+}
+
+function switchSelfTab(tab) {
+  selfStab = tab;
+  document.querySelectorAll("#selfTabs .self-tab").forEach((t) => {
+    t.classList.toggle("active", t.dataset.stab === tab);
+  });
+  const ft = document.getElementById("favFolderTabs");
+  if (ft) ft.style.display = (tab === "favorites") ? "flex" : "none";
+  if (tab === "watchlater") {
+    if (!selfLoaded.watchlater) loadWatchLater();
+    else renderWatchLater();
+  } else if (tab === "favorites") {
+    if (!selfLoaded.favorites) loadFavorites();
+    else { renderFavFolderTabs(); renderFavorites(); }
+  }
+}
+
+async function loadWatchLater() {
+  const box = document.getElementById("selfContent");
+  if (box) box.innerHTML = `<div class="empty"><div class="icon"><svg class="i i-spin"><use href="#ic-loading"/></svg></div><div>正在加载稍后再看…</div></div>`;
+  try {
+    const resp = await fetch(`/api/watchlater`);
+    const data = await resp.json();
+    if (data.error) {
+      if (box) box.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>${escapeHtml(data.error)}</div></div>`;
+      return;
+    }
+    wlItems = data.items || [];
+    selfLoaded.watchlater = true;
+    wlPage = 1;
+    renderWatchLater();
+  } catch (e) {
+    if (box) box.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>加载失败: ${escapeHtml(e.message)}</div></div>`;
+  }
+}
+
+function renderWatchLater() {
+  const box = document.getElementById("selfContent");
+  const wlCount = document.getElementById("wlCount");
+  if (wlCount) wlCount.textContent = wlItems.length;
+  if (!wlItems.length) {
+    if (box) box.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-inbox"/></svg></div><div>稍后再看列表为空</div></div>`;
+    return;
+  }
+  const totalPages = Math.ceil(wlItems.length / SELF_PER_PAGE);
+  if (wlPage > totalPages) wlPage = totalPages;
+  if (wlPage < 1) wlPage = 1;
+  const start = (wlPage - 1) * SELF_PER_PAGE;
+  const pageItems = wlItems.slice(start, start + SELF_PER_PAGE);
+  const grid = `<div class="self-grid">${pageItems.map(selfVideoCard).join("")}</div>`;
+  const pagination = renderPagination(wlPage, totalPages, "loadWatchLaterPage");
+  if (box) box.innerHTML = grid + pagination;
+  // 分P按钮默认隐藏，这里异步探测本页哪些视频是多P再显示
+  queueMicrotask(revealMultiP);
+}
+
+function loadWatchLaterPage(page) {
+  wlPage = page;
+  renderWatchLater();
+  const sv = document.getElementById("selfView");
+  if (sv) sv.scrollTop = 0;
+}
+
+async function loadFavorites() {
+  const box = document.getElementById("selfContent");
+  if (box) box.innerHTML = `<div class="empty"><div class="icon"><svg class="i i-spin"><use href="#ic-loading"/></svg></div><div>正在加载收藏夹…</div></div>`;
+  try {
+    const resp = await fetch(`/api/favorites`);
+    const data = await resp.json();
+    if (data.error) {
+      if (box) box.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>${escapeHtml(data.error)}</div></div>`;
+      return;
+    }
+    favFolders = data.folders || [];
+    selfLoaded.favorites = true;
+    favPage = 1;
+    // 去掉「全部」汇总 TAB 后，默认选中第一个收藏夹
+    favFolderId = favFolders.length ? String(favFolders[0].id) : "";
+    renderFavFolderTabs();
+    renderFavorites();
+  } catch (e) {
+    if (box) box.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>加载失败: ${escapeHtml(e.message)}</div></div>`;
+  }
+}
+
+function renderFavorites() {
+  const box = document.getElementById("selfContent");
+  const favCount = document.getElementById("favCount");
+  // 按当前选中的收藏夹子 TAB 过滤（favFolderId 为空表示没有任何收藏夹）
+  let all = [];
+  let f = null;
+  if (favFolderId) {
+    f = favFolders.find((x) => String(x.id) === String(favFolderId));
+    if (f) all = (f.items || []).slice();
+  }
+  const totalVideos = favFolders.reduce((s, f) => s + (f.items ? f.items.length : 0), 0);
+  if (favCount) favCount.textContent = totalVideos;
+  if (!favFolders.length) {
+    if (box) box.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-inbox"/></svg></div><div>还没有创建收藏夹</div></div>`;
+    return;
+  }
+  if (!all.length) {
+    const msg = favFolderId ? "该收藏夹暂无内容" : "收藏夹暂无内容";
+    if (box) box.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-inbox"/></svg></div><div>${msg}</div></div>`;
+    return;
+  }
+  const totalPages = Math.ceil(all.length / SELF_PER_PAGE);
+  if (favPage > totalPages) favPage = totalPages;
+  if (favPage < 1) favPage = 1;
+  const start = (favPage - 1) * SELF_PER_PAGE;
+  const pageItems = all.slice(start, start + SELF_PER_PAGE);
+  const grid = `<div class="self-grid">${pageItems.map(v => selfVideoCard(v, f ? f.title : "")).join("")}</div>`;
+  const pagination = renderPagination(favPage, totalPages, "loadFavoritesPage");
+  if (box) box.innerHTML = grid + pagination;
+  queueMicrotask(revealMultiP);
+}
+
+// 渲染收藏夹子 TAB 栏（仅各收藏夹分类，不含「全部」汇总），点击切换对应收藏夹
+function renderFavFolderTabs() {
+  const bar = document.getElementById("favFolderTabs");
+  if (!bar) return;
+  let html = "";
+  for (const f of favFolders) {
+    const cnt = (f.items || []).length;
+    const active = String(f.id) === String(favFolderId) ? "active" : "";
+    html += `<div class="fav-sub-tab ${active}" onclick='switchFavFolder(${jsAttr(f.id)})' title="${escapeAttr(f.title)}">${escapeHtml(f.title)} <span>${cnt}</span></div>`;
+  }
+  bar.innerHTML = html;
+}
+
+function switchFavFolder(id) {
+  favFolderId = id;
+  favPage = 1;
+  renderFavFolderTabs();
+  renderFavorites();
+}
+
+function loadFavoritesPage(page) {
+  favPage = page;
+  renderFavorites();
+  const sv = document.getElementById("selfView");
+  if (sv) sv.scrollTop = 0;
+}
+
+// 渲染一个视频卡片（稍后再看 / 收藏夹 共用）
+// favName：收藏夹名字（仅 favorites 来源用，用于二级子目录；watchlater 传空）
+function selfVideoCard(v, favName = "") {
+  const dur = formatDuration(v.duration);
+  const durHtml = dur ? `<span class="sc-duration">${dur}</span>` : "";
+  const cover = v.cover
+    ? `<div class="sc-cover-wrap"><img class="sc-cover" src="${escapeAttr(thumbUrl(v.cover, 320))}" loading="lazy" onerror="this.style.display='none'">${durHtml}</div>`
+    : "";
+  const owner = v.owner_name ? `<div class="sc-owner">UP: ${escapeHtml(v.owner_name)}</div>` : "";
+  const direct = v.bvid
+    ? `<a class="btn-direct" href="https://www.bilibili.com/video/${encodeURIComponent(v.bvid)}" target="_blank" rel="noopener">直达</a>`
+    : "";
+  // 分P按钮：与视频卡/动态卡同一套机制 —— 先隐藏，等 revealMultiP() 探测到
+  // 「这条视频确实是多P」后才显示。单P视频不该出现这个按钮。
+  const pagesBtn = v.bvid
+    ? `<button class="btn-pages" style="display:none" data-bvid="${escapeAttr(v.bvid)}" data-kind="v" data-key="${escapeAttr(v.bvid)}" onclick='openPagesModal("v",${jsAttr(v.bvid)},${jsAttr(v.bvid)})'>分P</button>`
+    : "";
+  const isDl = v.bvid && (v.downloaded || isDownloadedCheck("0", v.bvid));
+  const dl = v.bvid
+    ? `<button class="btn-download${isDl ? " downloaded" : ""}" ${isDl ? "disabled" : ""} onclick='downloadVideo(${jsAttr(v.bvid)}, ${jsAttr(v.title)}, ${jsAttr(v.owner_name || "未知UP主")}, false, null, "", ${jsAttr(selfStab)}, ${jsAttr(favName)})'>${isDl ? "已下载" : "下载"}</button>`
+    : "";
+  return `<div class="self-card" data-bvid="${escapeAttr(v.bvid || '')}">
+    ${cover}
+    <div class="sc-body">
+      <div class="sc-title">${escapeHtml(v.title)}</div>
+      ${owner}
+      <div class="dy-actions">${pagesBtn}${direct}${dl}</div>
+    </div>
+  </div>`;
+}
+
+// ==================== 登录门（非回环部署，单用户固定账号）====================
+// 账号/密码在数据库 app_config 表（默认 admin/admin）。登录成功后把令牌存 localStorage，
+// fetch 包装器在每次 /api/ 请求上注入 X-Access-Token。
+async function boot() {
+  document.getElementById("loginOverlay").classList.remove("show");
+  try {
+    const resp = await fetch("/api/me");
+    const d = await resp.json();
+    // 以「本次请求是否已通过鉴权」为准，而不是「服务端有没有开鉴权」。
+    // 旧字段 needs_login 曾被误当作后者使用，导致登录后刷新仍被弹窗。
+    if (d.authenticated === true || d.needs_login === false) {
+      await syncDownloadPrefs();
+      initApp();
+      return;
+    }
+  } catch (e) {
+    // /api/me 免鉴权，正常不会到这里；保守起见继续弹登录框
+  }
+  document.getElementById("loginOverlay").classList.add("show");
+}
+
+async function submitLogin() {
+  const u = document.getElementById("authUser");
+  const p = document.getElementById("authPass");
+  const err = document.getElementById("authErr");
+  const username = (u.value || "").trim();
+  const password = p.value || "";
+  if (!username || !password) { err.textContent = "请输入账号和密码"; return; }
+  err.textContent = "";
+  try {
+    const resp = await fetch("/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: username, password: password })
+    });
+    const d = await resp.json().catch(() => ({}));
+    if (resp.ok && d.ok && d.token) {
+      try { localStorage.setItem("bili_token_input", d.token); } catch (e) {}
+      document.getElementById("loginOverlay").classList.remove("show");
+      await syncDownloadPrefs();
+      initApp();
+      return;
+    }
+    err.textContent = d.error || "账号或密码错误";
+  } catch (e) {
+    err.textContent = "网络错误，请重试";
+  }
+}
+
+// 登出：通知服务端（带 token），无论结果都清本地凭证并显示登录门。
+async function logout() {
+  try {
+    await fetch("/api/logout", { method: "POST" });
+  } catch (e) { /* 网络失败也要清本地凭证 */ }
+  try { localStorage.removeItem("bili_token_input"); } catch (e) {}
+  try { localStorage.removeItem("bilibili_sessdata"); } catch (e) {}
+  cookie = "";
+  serverHasCookie = false;
+  const loginOverlay = document.getElementById("loginOverlay");
+  if (loginOverlay) loginOverlay.classList.add("show");
+}
+
+// ==================== 修改密码 ====================
+// 改密由后端校验原密码并写库，成功后返回新令牌（令牌按库内账号密码现算，
+// 改完旧令牌立刻失效），这里换掉 localStorage 里的值即可继续使用。
+// 打开账号设置时清空密码输入，避免上次残留（账号默认填当前登录名）。
+function clearPwdForm() {
+  const u = document.getElementById("pwdUser");
+  const o = document.getElementById("pwdOld");
+  const n = document.getElementById("pwdNew");
+  const err = document.getElementById("pwdErr");
+  if (u) u.value = (document.getElementById("authUser") || {}).value || "admin";
+  for (const el of [o, n]) if (el) el.value = "";
+  if (err) err.textContent = "";
+}
+
+let pwdSaving = false;
+async function submitPwd() {
+  if (pwdSaving) return;
+  const u = (document.getElementById("pwdUser") || {}).value || "";
+  const oldP = (document.getElementById("pwdOld") || {}).value || "";
+  const newP = (document.getElementById("pwdNew") || {}).value || "";
+  const err = document.getElementById("pwdErr");
+  const btn = document.getElementById("pwdSubmitBtn");
+  const setErr = (t) => { if (err) err.textContent = t; };
+  if (!u.trim()) { setErr("账号不能为空"); return; }
+  if (!oldP) { setErr("请输入原密码"); return; }
+  // 新密码留空 = 只改账号、密码不动；但「填了却全是空格」是真的错误，
+  // 后端会拒绝（空密码等于不设防），这里提前提示，省一次往返。
+  if (newP && !newP.trim()) {
+    setErr("新密码不能全为空格；只想改账号请把新密码留空");
+    return;
+  }
+  if (newP.length > 256) { setErr("新密码过长（最多 256 个字符）"); return; }
+  if (u.trim().length > 128) { setErr("账号过长（最多 128 个字符）"); return; }
+  setErr("");
+  pwdSaving = true;
+  if (btn) btn.disabled = true;
+  try {
+    const resp = await fetch("/api/change_password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: u.trim(), old_password: oldP, new_password: newP })
+    });
+    const d = await resp.json().catch(() => ({}));
+    if (resp.ok && d.ok && d.token) {
+      try { localStorage.setItem("bili_token_input", d.token); } catch (e) {}
+      showToast("账号密码已保存，本次登录继续有效");
+      clearPwdForm();
+      return;
+    }
+    setErr(d.error || ("修改失败（HTTP " + resp.status + "）"));
+  } catch (e) {
+    setErr("网络错误，请重试");
+  } finally {
+    pwdSaving = false;
+    if (btn) btn.disabled = false;
+  }
+}
