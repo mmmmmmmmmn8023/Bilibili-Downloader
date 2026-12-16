@@ -9,7 +9,7 @@ name: 打包发布（服务器版 + 本地版）
 #
 # 本 workflow 不用任何第三方 action（仓库策略限制只能用自己的 action）：
 # checkout 用 git 命令 + 预装的 gh CLI 完成，发布也走 gh release 命令。
-# 日常代码检查见 ci.yml。
+# 日常代码检查见 ci.yml；发布前这里再做一遍语法检查兜底。
 
 on:
   push:
@@ -20,10 +20,16 @@ on:
 permissions:
   contents: write             # 创建 Release + 上传附件
 
+# 同一 ref 的发布串行执行（不取消进行中的发布，避免删了一半 Release）。
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   package:
     name: 打包并发布
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: 拉取代码（git 命令替代 actions/checkout）
@@ -34,24 +40,36 @@ jobs:
           # GITHUB_SHA 是触发本次 workflow 的提交（tag 触发时即 tag 指向的提交）。
           git init -q
           git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          git fetch -q --depth 1 origin "${GITHUB_SHA}"
+          git fetch -q --depth 1 origin "${GITHUB_SHA}" || git fetch -q --depth 1 origin "${GITHUB_REF}"
           git checkout -q FETCH_HEAD
+
+      - name: 发布前语法检查
+        run: |
+          set -euo pipefail
+          python3 --version
+          python3 -m compileall -q server.py blbl/
+          node --check static/app.js
 
       - name: 解析版本号
         id: version
         run: |
+          set -euo pipefail
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             VER="${GITHUB_REF#refs/tags/}"
+            IS_TAG=true
           else
-            VER="manual-$(date +%Y%m%d-%H%M%S)"
+            VER="manual-$(date -u +%Y%m%d-%H%M%S)"
+            IS_TAG=false
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
-          echo "版本号: $VER"
+          echo "is_tag=$IS_TAG" >> "$GITHUB_OUTPUT"
+          echo "版本号: $VER（is_tag=$IS_TAG）"
 
       - name: 打包服务器版（排除本地文件 + 开发用文件）
         run: |
+          set -euo pipefail
           mkdir -p dist /tmp/server-src
-          # 用 git archive 导出干净代码（不带 .git）
+          # 用 git archive 导出干净代码（不带 .git 与未跟踪文件）
           git archive --format=tar HEAD | tar -x -C /tmp/server-src
           cd /tmp/server-src
           # 删掉「本地版专属」和「开发用」文件：
@@ -60,11 +78,11 @@ jobs:
           #   LICENSE 保留（Apache 2.0 分发要求附带）
           rm -rf start.bat ffmpeg .gitattributes .gitignore .github
           # 进入目录内部打包，避免 zip 顶层多一层 server-src 文件夹
-          cd /tmp/server-src
           zip -r -q "$GITHUB_WORKSPACE/dist/bili-downloader-server-${{ steps.version.outputs.version }}.zip" .
 
       - name: 打包本地版（含全部 + 删开发用文件）
         run: |
+          set -euo pipefail
           mkdir -p dist /tmp/local-src
           git archive --format=tar HEAD | tar -x -C /tmp/local-src
           # 本地版保留 start.bat / ffmpeg.exe，只删开发用文件
@@ -73,40 +91,97 @@ jobs:
           cd /tmp/local-src
           zip -r -q "$GITHUB_WORKSPACE/dist/bili-downloader-local-${{ steps.version.outputs.version }}.zip" .
 
-      - name: 列出产物
+      - name: 校验产物（精确断言，失败即中止发布）
         run: |
+          set -euo pipefail
+          VER="${{ steps.version.outputs.version }}"
+          SERVER_ZIP="dist/bili-downloader-server-${VER}.zip"
+          LOCAL_ZIP="dist/bili-downloader-local-${VER}.zip"
+          for z in "$SERVER_ZIP" "$LOCAL_ZIP"; do
+            [ -s "$z" ] || { echo "缺少产物: $z"; exit 1; }
+          done
           ls -lh dist/
-          echo "--- 服务器版内容 ---"
-          unzip -l dist/bili-downloader-server-*.zip | grep -E 'start.bat|ffmpeg' || echo "  ✓ 服务器版不含本地文件"
-          echo "--- 本地版内容 ---"
-          unzip -l dist/bili-downloader-local-*.zip | grep -E 'start.bat|ffmpeg' || echo "  (本地版应含这两个)"
+
+          # 不应出现在发行包里的开发/缓存文件（\.git 等）
+          BAD_RE='(^|/)__pycache__(/|$)|(^|/)[^/]+\.py[cod]$|(^|/)\.venv/|(^|/)\.git(/|$)|(^|/)\.github/|(^|/)\.gitignore$|(^|/)\.gitattributes$'
+
+          echo '--- 服务器版内容检查 ---'
+          unzip -Z1 "$SERVER_ZIP" > /tmp/zip-server.txt
+          [ "$(wc -l < /tmp/zip-server.txt)" -gt 10 ] || { echo '服务器版内容过少'; exit 1; }
+          if grep -Eq "$BAD_RE" /tmp/zip-server.txt; then
+            echo '服务器版包含应排除的开发/缓存文件:'; grep -En "$BAD_RE" /tmp/zip-server.txt | head -20; exit 1
+          fi
+          for f in server.py requirements.txt LICENSE blbl/__init__.py blbl/bilibili.py static/app.js static/index.html; do
+            grep -qxF "$f" /tmp/zip-server.txt || { echo "服务器版缺少必需文件: $f"; exit 1; }
+          done
+          for f in start.bat ffmpeg/ffmpeg.exe; do
+            if grep -qxF "$f" /tmp/zip-server.txt; then echo "服务器版不应包含: $f"; exit 1; fi
+          done
+          echo '  ✓ 服务器版内容正确'
+
+          echo '--- 本地版内容检查 ---'
+          unzip -Z1 "$LOCAL_ZIP" > /tmp/zip-local.txt
+          if grep -Eq "$BAD_RE" /tmp/zip-local.txt; then
+            echo '本地版包含应排除的开发/缓存文件:'; grep -En "$BAD_RE" /tmp/zip-local.txt | head -20; exit 1
+          fi
+          for f in server.py requirements.txt LICENSE blbl/__init__.py blbl/bilibili.py static/app.js start.bat ffmpeg/ffmpeg.exe; do
+            grep -qxF "$f" /tmp/zip-local.txt || { echo "本地版缺少必需文件: $f"; exit 1; }
+          done
+          echo '  ✓ 本地版内容正确'
+
+          # 生成校验和，随 Release 一起发布
+          (cd dist && sha256sum "bili-downloader-server-${VER}.zip" "bili-downloader-local-${VER}.zip" > SHA256SUMS)
+          cat dist/SHA256SUMS
+          echo 'ZIP VALIDATION OK'
 
       - name: 创建/更新 Release（gh CLI 替代 gh-release action）
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           VER="${{ steps.version.outputs.version }}"
+          IS_TAG="${{ steps.version.outputs.is_tag }}"
+          if [ "$IS_TAG" = "true" ]; then
+            BUILD_NOTE=''
+          else
+            # 用 printf 生成提示行，确保 \n 是真正的换行而不是字面量
+            BUILD_NOTE=$(printf '> ⚠️ 本包为手动触发的预发布构建（tag `%s`），不是正式版本。\n' "${VER}")
+          fi
           BODY=$(cat <<EOF
           B站下载器 ${VER}
 
+          ${BUILD_NOTE}
           ## 下载
 
           | 版本 | 文件 | 适用 |
           |---|---|---|
           | **服务器版** | \`bili-downloader-server-${VER}.zip\` | Linux 部署（Nginx 反代）|
           | **本地版** | \`bili-downloader-local-${VER}.zip\` | Windows 单机（双击 start.bat）|
+          | **校验和** | \`SHA256SUMS\` | 校验压缩包完整性 |
+
+          构建提交：\`${GITHUB_SHA}\`
 
           部署方式见 [README](https://github.com/${GITHUB_REPOSITORY}#readme)。
           EOF
           )
 
-          # 已存在的 Release（重打同版本 tag）先删再建，避免「同名 tag 已存在」报错
+          # 已存在的 Release（重打同版本 tag）先删再建，避免「同名 tag 已存在」报错。
+          # 不加 --cleanup-tag：保留已有 tag，后面用 --verify-tag 确认它存在。
           if gh release view "${VER}" >/dev/null 2>&1; then
             gh release delete "${VER}" --yes
           fi
 
-          gh release create "${VER}" \
-            dist/bili-downloader-server-${VER}.zip \
-            dist/bili-downloader-local-${VER}.zip \
-            --title "${VER}" \
-            --notes "${BODY}"
+          ARGS=( "${VER}"
+            "dist/bili-downloader-server-${VER}.zip"
+            "dist/bili-downloader-local-${VER}.zip"
+            "dist/SHA256SUMS"
+            --title "${VER}"
+            --notes "${BODY}" )
+          if [ "$IS_TAG" = "true" ]; then
+            # tag 触发：tag 必须已存在，且由本次推送创建；不允许 gh 在默认分支新建 tag
+            ARGS+=( --verify-tag )
+          else
+            # 手动触发：tag 指向本次构建的提交，并标记为预发布，不抢占 Latest
+            ARGS+=( --target "${GITHUB_SHA}" --prerelease )
+          fi
+          gh release create "${ARGS[@]}"

@@ -28,27 +28,23 @@
 !/blbl/blblbdy.py
 !/blbl/liverecord.py
 
-# ---- blbl/core/ 子包：跨模块共享运行状态（A.1 / B.4 归类）----
+# ---- blbl/core/ 子包：跨模块共享运行状态 ----
 !/blbl/core/
-/blbl/core/__pycache__/
 !/blbl/core/__init__.py
 !/blbl/core/state.py
 
-# ---- blbl/auto/ 子包：自动化下载后台线程（A.8 / B.4 归类）----
+# ---- blbl/auto/ 子包：自动化下载后台线程 ----
 !/blbl/auto/
-/blbl/auto/__pycache__/
 !/blbl/auto/__init__.py
 !/blbl/auto/autodl.py
 
-# ---- blbl/bili/ 子包：B站 API 与下载逻辑（阶段 B 拆分）----
+# ---- blbl/bili/ 子包：B站 API 与下载逻辑 ----
 # 目录整体放行：纯函数 / 常量 / 任务状态 / 动态缓冲 / BilibiliAPI 各功能 mixin
 !/blbl/bili/
-/blbl/bili/__pycache__/
 
 # ---- blbl/web/ 子包：路由表 / BaseHandler / 业务 mixin ----
 # 白名单模式下目录与其中每个文件都要放行，否则 git 完全看不见它们
 !/blbl/web/
-/blbl/web/__pycache__/
 !/blbl/web/__init__.py
 !/blbl/web/routes.py
 
@@ -63,3 +59,9 @@
 /.github/workflows/*
 !/.github/workflows/release.yml
 !/.github/workflows/ci.yml
+
+# ---- Python 字节码缓存（全局忽略）----
+# 上面的 !/blbl/xxx/ 会把子包目录整体放行，Python 运行时生成的 __pycache__
+# 必须统一排除；放最后，确保覆盖前面的放行规则。
+__pycache__/
+*.py[cod]

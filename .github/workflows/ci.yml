@@ -1,6 +1,7 @@
 name: 代码检查（CI）
 
-# 每次 push / PR 自动跑静态检查与启动冒烟；不负责打包发布。
+# 每次推到分支 / PR 自动跑静态检查与启动冒烟；不负责打包发布。
+# tag 只触发 release.yml，避免同一次发布把检查跑两遍。
 # 打包发布见 release.yml（tag v* 或手动触发）。
 # 仓库策略限制只能用自己的 action，因此用 git 命令拉取代码。
 
@@ -8,18 +9,22 @@ on:
   push:
     branches:
       - '**'
-    tags:
-      - 'v*'
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# 同一分支/PR 连续推送只保留最新一次检查，避免排队浪费 runner。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     name: 静态检查与启动冒烟
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: 拉取代码（git 命令替代 actions/checkout）
         env:
@@ -30,13 +35,17 @@ jobs:
           git fetch -q --depth 1 origin "${GITHUB_SHA}" || git fetch -q --depth 1 origin "${GITHUB_REF}"
           git checkout -q FETCH_HEAD
 
-      - name: 安装依赖
+      - name: 环境与依赖
         run: |
+          python3 --version
+          node --version
           python3 -m pip install --upgrade pip
           python3 -m pip install -r requirements.txt
 
-      - name: 语法编译
-        run: python3 -m compileall -q server.py blbl/
+      - name: 语法编译（Python + 前端 JS）
+        run: |
+          python3 -m compileall -q server.py blbl/
+          node --check static/app.js
 
       - name: 导入与结构断言
         run: |
@@ -75,15 +84,48 @@ jobs:
           print('STRUCTURE OK')
           PY
 
-      - name: 启动冒烟（隔离目录 + 高位端口）
+      - name: 启动冒烟（完全隔离目录 + 高位端口）
         run: |
-          TMPDATA=$(mktemp -d)
-          BILI_DL_PORT=18091 BILI_DL_DATA_DIR="$TMPDATA" BIND_HOST=127.0.0.1 BILI_DL_AUTH=off python3 -u server.py > /tmp/ci-server.log 2>&1 &
+          set -euo pipefail
+          TMPBASE=$(mktemp -d)
+          TMPDATA="$TMPBASE/data"
+          mkdir -p "$TMPDATA"
+          # 数据、日志、下载都落到临时目录，避免往仓库工作区写文件
+          export BILI_DL_PORT=18091
+          export BILI_DL_DATA_DIR="$TMPDATA"
+          export BILI_DL_LOG_DIR="$TMPBASE/logs"
+          export BILI_DL_DOWNLOAD_DIR="$TMPBASE/downloads"
+          export BIND_HOST=127.0.0.1
+          export BILI_DL_AUTH=off
+          python3 -u server.py > "$TMPBASE/server.log" 2>&1 &
           SPID=$!
-          trap 'kill $SPID 2>/dev/null || true; rm -rf "$TMPDATA"' EXIT
+          cleanup() {
+            rc=$?
+            kill "$SPID" 2>/dev/null || true
+            wait "$SPID" 2>/dev/null || true
+            if [ "$rc" -ne 0 ]; then
+              echo '--- server.log (tail 50) ---'
+              tail -n 50 "$TMPBASE/server.log" 2>/dev/null || true
+            fi
+            rm -rf "$TMPBASE"
+          }
+          trap cleanup EXIT
+
+          ok=0
           for i in $(seq 1 30); do
-            curl -fsS -m 2 http://127.0.0.1:18091/api/health >/dev/null 2>&1 && break
+            if curl -fsS -m 2 http://127.0.0.1:18091/api/health > "$TMPBASE/health.json" 2>/dev/null; then
+              ok=1
+              break
+            fi
             sleep 1
           done
-          curl -fsS -m 5 http://127.0.0.1:18091/api/health | grep -q '"ok": true'
-          echo "SMOKE OK"
+          if [ "$ok" -ne 1 ]; then
+            echo '服务未在 30 秒内通过 /api/health'
+            exit 1
+          fi
+          python3 - "$TMPBASE/health.json" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1], encoding='utf-8'))
+          assert d.get('ok') is True, d
+          print('SMOKE OK')
+          PY
