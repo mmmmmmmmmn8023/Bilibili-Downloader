@@ -132,13 +132,19 @@ def secure_perms():
 
 
 _perms_done = False
+_wal_ready = False          # PRAGMA journal_mode=WAL 只需在进程内成功执行一次
 
 
 def _connect():
-    global _perms_done
+    global _perms_done, _wal_ready
     _ensure_data_dir()
     conn = sqlite3.connect(DB_PATH, timeout=30, check_same_thread=False)
-    conn.execute("PRAGMA journal_mode=WAL")
+    if not _wal_ready:
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            _wal_ready = True
+        except sqlite3.Error:
+            pass
     conn.execute("PRAGMA busy_timeout=30000")
     if not _perms_done:
         # 首次连接后才会有 -wal/-shm，借此把它们一并收紧；之后不再重复 stat/chmod。
@@ -768,9 +774,10 @@ def load_history(user=DEFAULT_USER, limit=None, offset=0, uid=None, order="asc",
         kw = str(keyword).strip()
         kw = kw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         where.append("(title LIKE ? ESCAPE '\\' OR up_name LIKE ? ESCAPE '\\' "
-                     "OR up_uid LIKE ? ESCAPE '\\' OR bvid LIKE ? ESCAPE '\\')")
+                     "OR up_uid LIKE ? ESCAPE '\\' OR bvid LIKE ? ESCAPE '\\' "
+                     "OR data_dyid LIKE ? ESCAPE '\\')")
         like = "%" + kw + "%"
-        args.extend([like, like, like, like])
+        args.extend([like, like, like, like, like])
     where_sql = " AND ".join(where)
     if str(order).lower() == "desc":
         order_sql = "ORDER BY time DESC, created_at DESC, id DESC"
@@ -809,9 +816,10 @@ def count_history(user=DEFAULT_USER, uid=None, keyword=None):
         kw = str(keyword).strip()
         kw = kw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         where.append("(title LIKE ? ESCAPE '\\' OR up_name LIKE ? ESCAPE '\\' "
-                     "OR up_uid LIKE ? ESCAPE '\\' OR bvid LIKE ? ESCAPE '\\')")
+                     "OR up_uid LIKE ? ESCAPE '\\' OR bvid LIKE ? ESCAPE '\\' "
+                     "OR data_dyid LIKE ? ESCAPE '\\')")
         like = "%" + kw + "%"
-        args.extend([like, like, like, like])
+        args.extend([like, like, like, like, like])
     with _db_lock:
         conn = _connect()
         try:
@@ -913,6 +921,57 @@ def is_downloaded(data_dyid="0", bvid="0", user=DEFAULT_USER):
     return False
 
 
+def add_history_many(items, user=DEFAULT_USER):
+    """批量写入下载历史（单连接单事务），供备份导入使用，返回 (added, dup)。
+
+    原先批量导入逐条调用 add_to_history：每条都新开连接、查重、单独 commit，
+    几千条历史会变成几千次连接/事务，HTTP 请求长时间阻塞。
+    """
+    user = user or DEFAULT_USER
+    rows = []
+    for item in (items or []):
+        if not isinstance(item, dict):
+            continue
+        did = _norm_val(item.get("data_dyid") or item.get("dyid") or "0")
+        bv = _norm_val(item.get("bvid") or "0")
+        rows.append((did, bv, str(item.get("title") or ""),
+                     str(item.get("up_uid") or ""), str(item.get("up_name") or "")))
+    if not rows:
+        return 0, 0
+    now_ts = time.time()
+    now_str = time.strftime("%Y-%m-%d %H:%M")
+    added = dup = 0
+    with _db_lock:
+        conn = _connect()
+        try:
+            existing_d = {r[0] for r in conn.execute(
+                "SELECT data_dyid FROM downloads WHERE user=? AND data_dyid<>''", (user,))}
+            existing_b = {r[0] for r in conn.execute(
+                "SELECT bvid FROM downloads WHERE user=? AND bvid<>''", (user,))}
+            for did, bv, title, up_uid, up_name in rows:
+                if (did and did in existing_d) or (bv and bv in existing_b):
+                    dup += 1
+                    continue
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO downloads "
+                    "(data_dyid,bvid,title,up_uid,up_name,time,created_at,user) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    (did, bv, title, up_uid, up_name, now_str, now_ts, user),
+                )
+                if cur.rowcount:
+                    added += 1
+                    if did:
+                        existing_d.add(did)
+                    if bv:
+                        existing_b.add(bv)
+                else:
+                    dup += 1
+            conn.commit()
+        finally:
+            conn.close()
+    return added, dup
+
+
 def is_downloaded_many(dyids=None, bvids=None, user=DEFAULT_USER):
     """批量查重：一次 IN 查询取代 N 次 is_downloaded（每页 12 条 → 1 条 SQL）。
 
@@ -979,15 +1038,15 @@ def remove_history(dyid=None, bvid=None, user=DEFAULT_USER):
     bvid = _norm_val(bvid)
     if not dyid and not bvid:
         return
-    conds = ["user=?"]
     params = [user]
+    or_parts = []
     if dyid:
-        conds.append("data_dyid=?")
+        or_parts.append("data_dyid=?")
         params.append(dyid)
     if bvid:
-        conds.append("bvid=?")
+        or_parts.append("bvid=?")
         params.append(bvid)
-    sql = "DELETE FROM downloads WHERE " + " AND ".join(conds)
+    sql = "DELETE FROM downloads WHERE user=? AND (" + " OR ".join(or_parts) + ")"
     with _db_lock:
         conn = _connect()
         try:

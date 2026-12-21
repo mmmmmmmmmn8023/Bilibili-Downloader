@@ -16,6 +16,7 @@ document.addEventListener("keydown", function (e) {
     ["syncModal", closeSyncModal], ["autoModal", closeAutoModal],
     ["qrModal", closeQrModal], ["pagesModal", closePagesModal],
     ["dlAllModal", closeDlAllModal], ["liveModal", closeLiveModal],
+    ["imgPreview", closeImagePreview],
     ["confirmModal", () => resolveConfirm(false)],
     ["historyView", closeHistoryView]
   ];
@@ -38,7 +39,7 @@ document.addEventListener("keydown", function (e) {
 // 注意 #historyView 是用内联 style.display 控制的，不是 .show，所以要连 style 一起观察。
 (function watchModalState() {
   const sync = () => {
-    const modalOpen = !!document.querySelector('.modal-overlay.show');
+    const modalOpen = !!document.querySelector('.modal-overlay.show, .img-preview-overlay.show');
     const hv = document.getElementById('historyView');
     const historyOpen = !!hv && getComputedStyle(hv).display !== 'none';
     document.body.classList.toggle('modal-open', modalOpen || historyOpen);
@@ -46,7 +47,7 @@ document.addEventListener("keydown", function (e) {
     document.body.classList.toggle('logged-out', !!document.querySelector('#loginOverlay.show'));
   };
   const obs = new MutationObserver(sync);
-  document.querySelectorAll('.modal-overlay').forEach((el) => {
+  document.querySelectorAll('.modal-overlay, .img-preview-overlay').forEach((el) => {
     obs.observe(el, { attributes: true, attributeFilter: ['class'] });
   });
   const hv = document.getElementById('historyView');
@@ -70,6 +71,7 @@ document.addEventListener("keydown", function (e) {
     ["syncModal", closeSyncModal], ["autoModal", closeAutoModal],
     ["qrModal", closeQrModal], ["pagesModal", closePagesModal],
     ["dlAllModal", closeDlAllModal], ["liveModal", closeLiveModal],
+    ["imgPreview", closeImagePreview],
     ["confirmModal", () => resolveConfirm(false)],
     ["historyView", closeHistoryView],
     // 「我的」页面（稍后再看 / 收藏夹）也是全屏层，返回键同样要先关它回主页
@@ -145,7 +147,7 @@ document.addEventListener("keydown", function (e) {
 
   // 监听弹层开合，自动维护守卫
   const obs = new MutationObserver(syncGuard);
-  document.querySelectorAll('.modal-overlay').forEach((el) => {
+  document.querySelectorAll('.modal-overlay, .img-preview-overlay').forEach((el) => {
     obs.observe(el, { attributes: true, attributeFilter: ['class'] });
   });
   ['historyView', 'selfView'].forEach((id) => {

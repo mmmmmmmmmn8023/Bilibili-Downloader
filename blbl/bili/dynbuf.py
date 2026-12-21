@@ -25,6 +25,7 @@ import time
 # 不能放在实例属性里。
 _DYN_STATE = {}     # uid -> {"items":[parsed...], "offset":"", "has_more":bool, "cached_at":float}
 _dyn_lock = threading.Lock()
+_DYN_FETCH_LOCKS = {}  # uid -> Lock：同一 UID 的补缓冲请求串行（防并发重复拉同一 offset）
 _DYN_TTL = 300      # 缓冲 TTL（秒）：5 分钟，超时自动失效重新拉取
 _DYN_MAX_UIDS = 64  # 缓冲最多保留多少个 UID 的动态；超出按最久未用淘汰（防内存无限增长）
 
@@ -48,6 +49,9 @@ def _evict_dyn_state_locked():
         overflow = len(_DYN_STATE) - _DYN_MAX_UIDS
         for k, _ in sorted(_DYN_STATE.items(), key=lambda kv: kv[1].get("cached_at", 0))[:overflow]:
             _DYN_STATE.pop(k, None)
+    if len(_DYN_FETCH_LOCKS) > _DYN_MAX_UIDS:
+        for k in [k for k in _DYN_FETCH_LOCKS if k not in _DYN_STATE]:
+            _DYN_FETCH_LOCKS.pop(k, None)
 def _reset_dyn_state(uid):
     """新搜索时清空该 UID 的动态缓冲，拿到最新数据"""
     with _dyn_lock:
@@ -71,6 +75,22 @@ def _drop_expired_dyn_state(uid):
         if cached_at and time.time() - cached_at > _DYN_TTL:
             _DYN_STATE.pop(uid, None)
 def _ensure_dyn_buffer(uid, api, target_count, max_batches=1):
+    """确保缓冲里至少有 target_count 条动态（同一 UID 串行执行）。
+
+    以前网络 IO 在锁外，同一 UID 的两个并发请求可能拿同一 offset 各拉一批（页面去重后
+    数据正确，但多打了 B 站接口，增加 -412 风险）；现在按 UID 加锁串行，后到的请求
+    进入后重新检查缓冲，若目标条数已满足直接返回。不同 UID 仍互不阻塞。
+    """
+    with _dyn_lock:
+        fk = _DYN_FETCH_LOCKS.get(uid)
+        if fk is None:
+            fk = threading.Lock()
+            _DYN_FETCH_LOCKS[uid] = fk
+    with fk:
+        return _ensure_dyn_buffer_locked(uid, api, target_count, max_batches)
+
+
+def _ensure_dyn_buffer_locked(uid, api, target_count, max_batches=1):
     """确保缓冲里至少有 target_count 条动态；不够就按游标继续翻页拉取。
     网络 IO 在锁外进行，每批之间 sleep 0.3s 限流，避免连续请求触发 B站 -412/-799。
     按 id 去重，防止游标分页批间重叠导致重复。
@@ -219,10 +239,8 @@ def _dyn_type_counts(items):
     for d in items:
         label = _dyn_type_label(d)
         counts[label] = counts.get(label, 0) + 1
-    # 联合投稿：基于内容关键词的「正交」分类，与上面类型独立统计
-    joint = sum(1 for d in items if _is_joint_submission(d))
-    if joint:
-        counts["联合投稿"] = joint
+    # 说明：_dyn_type_label 已按「充电专属 > 联合投稿 > 视频细分 > 默认标签」做互斥归类，
+    # 联合投稿条目只会落在「联合投稿」桶里，不会同时计入投稿视频/动态视频。
     return counts
 def _fallback_videos_from_dynamics(uid, api, page, per_page=12):
     """视频列表接口(arc/search)受限时的降级数据源：从动态缓冲提取视频类动态。

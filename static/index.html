@@ -6,7 +6,7 @@
   <meta name="referrer" content="no-referrer">
   <title>B站下载器</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 22' fill='rgb(251,114,153)'%3E%3Cpath d='M17.813 4.653h-2.853V2.36c0-.586-.467-1.06-1.043-1.06-.577 0-1.044.474-1.044 1.06v2.293H7.034V2.36c0-.586-.467-1.06-1.044-1.06-.576 0-1.043.474-1.043 1.06v2.293H2.094C.936 4.653 0 5.608 0 6.785v11.725C0 19.687.936 20.64 2.094 20.64h15.719c1.158 0 2.094-.954 2.094-2.13V6.785c0-1.177-.936-2.132-2.094-2.132zM5.13 5.84c0 .586-.467 1.06-1.043 1.06-.576 0-1.043-.474-1.043-1.06V2.36c0-.586.467-1.06 1.043-1.06.576 0 1.043.474 1.043 1.06v3.48zm12.674 0c0 .586-.467 1.06-1.043 1.06-.577 0-1.044-.474-1.044-1.06V2.36c0-.586.467-1.06 1.044-1.06.576 0 1.043.474 1.043 1.06v3.48z'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/app.css?v=20261216-strict8">
+  <link rel="stylesheet" href="/static/app.css?v=20261217-strict40">
 </head>
 <body>
 
@@ -191,11 +191,13 @@
 
   <!-- 下载进度面板 -->
   <div class="download-panel collapsed" id="downloadPanel">
-    <div class="panel-header" onclick="toggleDownloadPanel()" title="点击展开/收起">
+    <div class="panel-header" role="button" tabindex="0" aria-expanded="false" aria-controls="downloadList"
+         onclick="toggleDownloadPanel()" title="点击展开/收起"
+         onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleDownloadPanel()}">
       <span class="dl-title">下载任务</span>
       <span class="dl-stats" id="dlStats"></span>
       <span class="dl-actions">
-        <button class="dl-clear" title="清空已完成" aria-label="清空已完成" onclick="event.stopPropagation();clearTasks()"><svg class="i"><use href="#ic-eraser"/></svg></button>
+        <button class="dl-clear" title="清空已结束任务（保留进行中/排队）" aria-label="清空已结束任务" onclick="event.stopPropagation();clearTasks()"><svg class="i"><use href="#ic-eraser"/></svg></button>
         <span class="collapse-btn" id="dlCollapseBtn"><svg class="i"><use href="#ic-chevron-up"/></svg></span>
       </span>
     </div>
@@ -208,6 +210,10 @@
       <div class="settings-modal-head">
         <span class="history-title">下载记录</span>
         <button class="history-close" onclick="closeHistoryView()" title="关闭" aria-label="关闭"><svg class="i"><use href="#ic-x"/></svg></button>
+      </div>
+      <!-- 分页固定展示在列表最上方（原先在底部页脚里，长列表要滚到底才能翻页） -->
+      <div class="history-pager-top" id="historyPagerTop" style="display:none">
+        <div id="historyPagination" class="page-nav"></div>
       </div>
       <!-- 工具栏：筛选（可选）+ 搜索。与 header/body/footer 一起构成
            面板的四层结构，避免筛选、搜索各自当成平级兄弟散落在外面。 -->
@@ -231,12 +237,8 @@
       <div class="history-body" id="historyBody">
         <div class="empty"><div class="icon"><svg class="i"><use href="#ic-inbox"/></svg></div><div>加载中…</div></div>
       </div>
-      <!-- 页脚：分页在上，统计 + 清空 + 关闭在下。
-           与其他设置弹窗底部按钮区（.modal-actions）同一语义：操作按钮靠下。 -->
+      <!-- 页脚：统计 + 清空 + 关闭（分页已移到列表最上方） -->
       <div class="history-footer">
-        <div class="history-footer-pager">
-          <div id="historyPagination" class="page-nav"></div>
-        </div>
         <div class="history-footer-top">
           <span class="history-stat" id="historyStat"></span>
           <button class="btn-clear-history" id="historyClearBtn" onclick="confirmClearHistory()">清空全部记录</button>
@@ -600,16 +602,16 @@
           <div class="sync-rules-grid">
             <div class="sync-inline" id="syncRetentionRow">
               <label>普通文件保留</label>
-              <input type="number" id="syncRetention" class="auto-adv-input" min="0" max="365" placeholder="7">
-              <label>天</label>
+              <input type="number" id="syncRetention" class="auto-adv-input" min="0" max="8760" placeholder="168" title="填 0 = 传完立即删；最多 8760 小时（365 天）">
+              <label>小时</label>
             </div>
             <div class="sync-inline" id="syncRecordRetentionRow">
               <label>录播文件保留</label>
-              <input type="number" id="syncRecordRetention" class="auto-adv-input" min="0" max="365" placeholder="7">
-              <label>天</label>
+              <input type="number" id="syncRecordRetention" class="auto-adv-input" min="0" max="8760" placeholder="168" title="填 0 = 传完立即删；最多 8760 小时（365 天）">
+              <label>小时</label>
             </div>
           </div>
-          <div class="auto-adv-foot" style="margin-top:0;">只删下载子目录；downloads 根目录和有其他文件的目录不动。默认关闭。填 0 = 传完立即删。<br>普通文件与录播文件分别用各自保留天数；保留天数按「上传完成时间」算，不是文件创建时间；期间你手动改过的文件会跳过不删。</div>
+          <div class="auto-adv-foot" style="margin-top:0;">只删下载子目录；downloads 根目录和有其他文件的目录不动。默认关闭。填 0 = 传完立即删。<br>普通文件与录播文件分别用各自保留小时数（例：24 = 1 天，168 = 7 天）；保留时间按「上传完成时间」算，不是文件创建时间；期间你手动改过的文件会跳过不删。</div>
         </div>
 
         <div class="sync-block">
@@ -677,7 +679,7 @@
           <div class="live-cfg-row">
             <label class="auto-adv-input-label" for="autoCutoffDate">起始日期</label>
             <input type="date" id="autoCutoffDate" class="live-date" onchange="saveAutoCutoffDate()">
-            <span class="live-unit">只下载该日期之后的内容</span>
+            <span class="live-unit">只下载该日期当天及之后的内容</span>
           </div>
           <div class="live-cfg-row">
             <label class="auto-check-label">
@@ -852,8 +854,12 @@
     </div>
   </div>
 
-  <div class="img-preview-overlay" id="imgPreview" onclick="this.classList.remove('show')">
-    <img id="imgPreviewImg" src="" alt="">
+  <!-- 图片全屏预览：点缩略图/封面直接进入，左右箭头或滑动切换，点任意处退出 -->
+  <div class="img-preview-overlay" id="imgPreview" onclick="onImagePreviewBackdropClick()">
+    <button type="button" class="img-preview-nav prev" id="imgPreviewPrev" onclick="event.stopPropagation(); imagePreviewStep(-1)" aria-label="上一张">‹</button>
+    <img id="imgPreviewImg" src="" alt="" decoding="async" draggable="false">
+    <button type="button" class="img-preview-nav next" id="imgPreviewNext" onclick="event.stopPropagation(); imagePreviewStep(1)" aria-label="下一张">›</button>
+    <span class="img-preview-count" id="imgPreviewCount"></span>
   </div>
 
   <!-- 作者信息页脚（方案 C：卡片胶囊） -->
@@ -882,16 +888,16 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261216-strict8"></script>
-  <script src="/static/app-search.js?v=20261216-strict8"></script>
-  <script src="/static/app-download.js?v=20261216-strict8"></script>
-  <script src="/static/app-history.js?v=20261216-strict8"></script>
-  <script src="/static/app-settings.js?v=20261216-strict8"></script>
-  <script src="/static/app-common.js?v=20261216-strict8"></script>
-  <script src="/static/app-live.js?v=20261216-strict8"></script>
-  <script src="/static/app-auto.js?v=20261216-strict8"></script>
-  <script src="/static/app-account.js?v=20261216-strict8"></script>
-  <script src="/static/app-self.js?v=20261216-strict8"></script>
-  <script src="/static/app-init.js?v=20261216-strict8"></script>
+  <script src="/static/app.js?v=20261217-strict40"></script>
+  <script src="/static/app-search.js?v=20261217-strict40"></script>
+  <script src="/static/app-download.js?v=20261217-strict40"></script>
+  <script src="/static/app-history.js?v=20261217-strict40"></script>
+  <script src="/static/app-settings.js?v=20261217-strict40"></script>
+  <script src="/static/app-common.js?v=20261217-strict40"></script>
+  <script src="/static/app-live.js?v=20261217-strict40"></script>
+  <script src="/static/app-auto.js?v=20261217-strict40"></script>
+  <script src="/static/app-account.js?v=20261217-strict40"></script>
+  <script src="/static/app-self.js?v=20261217-strict40"></script>
+  <script src="/static/app-init.js?v=20261217-strict40"></script>
 </body>
 </html>

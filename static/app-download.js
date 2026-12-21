@@ -35,7 +35,22 @@ function getFolderDynType(v) {
   return "普通视频"; // 投稿视频动态 / 视频Tab 投稿视频
 }
 
-async function downloadVideo(bvid, title, username, silent, page, dynType, source = null, favName = "") {
+// 冻结当前 UP 主上下文（名称 / UID / 视频列表快照）。
+// 「批量下载」「下载 UP 全部」这类任务会跨多次 await 提交，期间用户可能切到
+// 另一个 UP 主并改写 currentData；如果每次提交都重读 currentData，会把后几条
+// 任务错标成新 UP 主（目录、历史、任务列表的 UP 名/UID 全跟着变）。
+function snapshotOwner() {
+  const cd = (typeof currentData !== "undefined") ? currentData : null;
+  const u = (cd && cd.user) ? cd.user : null;
+  return {
+    name: (u && u.name) ? String(u.name) : "未知UP主",
+    uid: (u && u.uid != null) ? String(u.uid) : "",
+    videos: (cd && Array.isArray(cd.videos)) ? cd.videos : [],
+  };
+}
+
+async function downloadVideo(bvid, title, username, silent, page, dynType, source = null, favName = "", owner = null, videoOwnerUid = null) {
+  const ownerCtx = owner || snapshotOwner();
   const inflightKey = "v:" + bvid + (page ? "#P" + page : "");
   if (dlInflightKeys.has(inflightKey)) {
     if (!silent) showToast("正在提交下载请求，请稍候…");
@@ -44,8 +59,8 @@ async function downloadVideo(bvid, title, username, silent, page, dynType, sourc
   dlInflightKeys.add(inflightKey);
   try {
     let isCharge = false;
-    if (currentData && currentData.videos) {
-      const v = currentData.videos.find(x => x.bvid === bvid);
+    if (ownerCtx.videos && ownerCtx.videos.length) {
+      const v = ownerCtx.videos.find(x => x.bvid === bvid);
       if (v) isCharge = v.charge_only;
     }
     if (!checkDownloadType("投稿视频", isCharge, silent)) {
@@ -53,9 +68,14 @@ async function downloadVideo(bvid, title, username, silent, page, dynType, sourc
       if (silent) return false;
       if (!(await askForceDownload(isCharge ? "充电专属" : "投稿视频"))) return false;
     }
-    username = username || (currentData ? currentData.user.name : "未知UP主");
+    username = username || ownerCtx.name;
     try {
-      const payload = { bvid, title, username, cookie, uid: currentData ? currentData.user.uid : "", qn: getVideoQn(), self_name: (typeof selfInfo !== "undefined" && selfInfo.name) ? selfInfo.name : "" };
+      // 分P下载在任务标题里带 [P{n}]，否则面板里多个分P任务标题完全一样无法区分
+      const _baseTitle = title || (typeof videoTitleById !== "undefined" && videoTitleById[bvid]) || bvid;
+      const taskTitle = page ? `${_baseTitle} [P${page}]` : title;
+      // 收藏夹/稍后再看/我的：当前页面可能还停留在某个 UP 主页，ownerCtx.uid 是那个 UP 的；
+      // 归属必须用视频真实作者 owner_mid，否则下载历史会把视频记到当前浏览的 UP 名下。
+      const payload = { bvid, title: taskTitle, username, cookie, uid: videoOwnerUid || ownerCtx.uid, qn: getVideoQn(), self_name: (typeof selfInfo !== "undefined" && selfInfo.name) ? selfInfo.name : "" };
       if (dynType) payload.dynType = dynType;
       if (source) { payload.source = source; payload.self_name = selfInfo.name || "我"; }
       if (source === "favorites") { payload.fav_name = favName || ""; }
@@ -65,35 +85,37 @@ async function downloadVideo(bvid, title, username, silent, page, dynType, sourc
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      if (!resp.ok) throw new Error("HTTP " + resp.status);
-      const data = await resp.json();
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || ("HTTP " + resp.status));
       if (data.error) {
-        await askNotice({ message: data.error });
+        if (silent) { dlSubmitFailedKeys.add(inflightKey); showToast("下载失败：" + data.error, "err"); }
+        else await askNotice({ message: data.error });
         return false;
       }
       if (data.already_active) {
         // 后端已有同目标的进行中任务（重复提交/请求中断后重试）
-        if (data.task_id) taskItemMap[data.task_id] = { type: "video", id: bvid, title };
+        if (data.task_id) taskItemMap[data.task_id] = { type: "video", id: bvid, title: taskTitle, page: page || 0 };
         if (!silent) showToast("该内容正在下载中，已跳过重复提交");
         toggleDownloadPanel(true);
         startPolling();
         return false;
       }
       if (data.already_downloaded) {
-        // 已下载过，标记并刷新列表
-        markDownloaded("0", bvid);
+        // 已下载过，标记并刷新列表；按分P下载时服务端匹配的是 bvid#P，本地也按分P粒度标
+        markDownloaded("0", page ? bvid + "#P" + page : bvid);
         rerenderCurrentTab();
         return false;
       }
       // 记录任务ID→项目映射，下载成功后才标记
       if (data.task_id) {
-        taskItemMap[data.task_id] = { type: "video", id: bvid, title };
+        taskItemMap[data.task_id] = { type: "video", id: bvid, title: taskTitle, page: page || 0 };
       }
       toggleDownloadPanel(true);
       startPolling();
       return true;
     } catch (e) {
-      await askNotice({ message: "下载请求失败: " + e.message });
+      if (silent) { dlSubmitFailedKeys.add(inflightKey); showToast("下载请求失败: " + e.message, "err"); }
+      else await askNotice({ message: "下载请求失败: " + e.message });
       return false;
     }
   } finally {
@@ -103,7 +125,8 @@ async function downloadVideo(bvid, title, username, silent, page, dynType, sourc
 
 // 下载动态。第一个参数可以是动态对象（批量下载等内部调用），
 // 也可以是动态 id 字符串（卡片 onclick 只传 id，避免把整包 JSON 塞进 HTML 属性）。
-async function downloadDynamic(dynamic, silent, page) {
+async function downloadDynamic(dynamic, silent, page, owner = null) {
+  const ownerCtx = owner || snapshotOwner();
   if (typeof dynamic === "string") {
     const resolved = dynById[dynamic];
     if (!resolved) {
@@ -129,42 +152,62 @@ async function downloadDynamic(dynamic, silent, page) {
       if (silent) return false;
       if (!(await askForceDownload(dynamic.charge_only ? "充电专属" : label))) return false;
     }
-    const username = currentData ? currentData.user.name : "未知UP主";
+    const username = ownerCtx.name;
     try {
-      const payload = { dynamic, username, cookie, uid: currentData ? currentData.user.uid : "", qn: getVideoQn(), self_name: (typeof selfInfo !== "undefined" && selfInfo.name) ? selfInfo.name : "" };
+      // 动态视频分P下载：只给下发给后端的副本标题加 [P{n}] 用于任务面板区分，
+      // 不修改原始 dynamic 对象（dynById 仍保持原样）。图文/文字动态没有 page，不受影响。
+      let dynForPayload = dynamic;
+      if (page) {
+        const _base = String(dynamic.title || "").trim()
+          || String(dynamic.text || "").trim().slice(0, 30)
+          || String(dynamic.id || "");
+        dynForPayload = Object.assign({}, dynamic, { title: `${_base} [P${page}]` });
+      }
+      const payload = { dynamic: dynForPayload, username, cookie, uid: ownerCtx.uid, qn: getVideoQn(), self_name: (typeof selfInfo !== "undefined" && selfInfo.name) ? selfInfo.name : "" };
       if (page) payload.page = page;
       const resp = await fetch("/api/download/dynamic", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      if (!resp.ok) throw new Error("HTTP " + resp.status);
-      const data = await resp.json();
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || ("HTTP " + resp.status));
       if (data.error) {
-        await askNotice({ message: data.error });
+        if (silent) { dlSubmitFailedKeys.add(inflightKey); showToast("下载失败：" + data.error, "err"); }
+        else await askNotice({ message: data.error });
         return false;
       }
       if (data.already_active) {
-        if (data.task_id) taskItemMap[data.task_id] = { type: "dynamic", id: dynamic.id, bvid: dynamic.bvid || "0", title: dynamic.title || dynamic.text?.slice(0, 30) };
+        if (data.task_id) taskItemMap[data.task_id] = { type: "dynamic", id: dynamic.id, bvid: dynamic.bvid || "0", title: dynamic.title || dynamic.text?.slice(0, 30), page: page || 0 };
         if (!silent) showToast("该内容正在下载中，已跳过重复提交");
         toggleDownloadPanel(true);
         startPolling();
         return false;
       }
       if (data.already_downloaded) {
-        markDownloaded(dynamic.id, "0");
+        // 服务端按「动态 id 或 bvid 任一命中」判定已下载（视频 Tab 下载过/自动下载只写视频历史时
+        // 会命中 bvid），本地必须把两个键都标上，否则切到视频 Tab / 我的视图仍显示可下载。
+        // 带 page 时服务端判的是「动态id#P / bvid#P」，本地也按分P粒度标，避免把未下载的分P
+        // 整体标成已下载。
+        if (page) {
+          markDownloaded(dynamic.id + "#P" + page,
+                         dynamic.bvid ? dynamic.bvid + "#P" + page : "0");
+        } else {
+          markDownloaded(dynamic.id, dynamic.bvid || "0");
+        }
         rerenderCurrentTab();
         return false;
       }
       // 记录任务ID→项目映射，下载成功后才标记
       if (data.task_id) {
-        taskItemMap[data.task_id] = { type: "dynamic", id: dynamic.id, bvid: dynamic.bvid || "0", title: dynamic.title || dynamic.text?.slice(0, 30) };
+        taskItemMap[data.task_id] = { type: "dynamic", id: dynamic.id, bvid: dynamic.bvid || "0", title: dynamic.title || dynamic.text?.slice(0, 30), page: page || 0 };
       }
       toggleDownloadPanel(true);
       startPolling();
       return true;
     } catch (e) {
-      await askNotice({ message: "下载请求失败: " + e.message });
+      if (silent) { dlSubmitFailedKeys.add(inflightKey); showToast("下载请求失败: " + e.message, "err"); }
+      else await askNotice({ message: "下载请求失败: " + e.message });
       return false;
     }
   } finally {
@@ -175,9 +218,21 @@ async function downloadDynamic(dynamic, silent, page) {
 // ==================== 多P（分P）弹窗 + 多P检测 ====================
 // 卡片标题/动态对象的缓存，避免在 onclick 里传递含引号的字符串
 const videoTitleById = {};
+// 渲染卡片时记下 {title, username, dynType, source, favName}，分P弹窗里下载时复用，
+// 避免「我的」页面分P下载丢来源/收藏夹、标题或归属取错 UP 主
+const videoMetaById = {};
 const dynById = {};
+const videoById = {};
 // 分P信息缓存：{bvid: {count, pages, title}}（来自 /api/video_page_counts 批量或 /api/video_pages 单条）
 const pageDataCache = {};
+
+// 分P弹窗里的下载入口：复用卡片渲染时记录的元信息
+function downloadVideoPage(bvid, page) {
+  const m = videoMetaById[bvid] || {};
+  const pageArg = page || undefined;
+  return downloadVideo(bvid, m.title || videoTitleById[bvid], m.username, false, pageArg,
+    m.dynType, m.source || null, m.favName || "", m.owner || null, m.ownerUid || null);
+}
 
 // 打开分P弹窗：优先用缓存，否则拉取 /api/video_pages
 async function openPagesModal(kind, key, bvid) {
@@ -223,7 +278,7 @@ function renderPagesModal(body, kind, key, bvid, data) {
     const dur = p.duration ? formatDuration(p.duration) : "";
     const part = p.part || ("P" + pageNum);
     const dlOnclick = kind === "v"
-      ? `downloadVideo(${jsAttr(bvid)}, videoTitleById[${jsAttr(bvid)}], undefined, false, ${pageNum})`
+      ? `downloadVideoPage(${jsAttr(bvid)}, ${pageNum})`
       : `downloadDynamicPage(${jsAttr(key)}, ${pageNum})`;
     return `<div class="pages-row">
       <span class="pages-idx">P${pageNum}</span>
@@ -233,7 +288,7 @@ function renderPagesModal(body, kind, key, bvid, data) {
     </div>`;
   }).join("");
   const allOnclick = kind === "v"
-    ? `downloadVideo(${jsAttr(bvid)}, videoTitleById[${jsAttr(bvid)}])`
+    ? `downloadVideoPage(${jsAttr(bvid)})`
     : `downloadDynamicPage(${jsAttr(key)}, 0)`;
   body.innerHTML =
     `<div class="pages-head">共 ${data.pages.length} 集 · <button class="btn-download-sm" onclick='${allOnclick}'>下载全部</button></div>` + rows;
@@ -308,6 +363,7 @@ function onDynamicCheck(dyid, checked) {
   }
   document.querySelectorAll(`#content .dynamic-card[data-dyid="${CSS.escape(dyid)}"]`)
     .forEach((c) => c.classList.toggle("selected", checked));
+  updateSelectAllCheckbox();
   updateSelectedCount();
 }
 
@@ -326,7 +382,8 @@ function toggleSelectAll(checked) {
         selectedVideos.add(v.bvid);
       });
     } else {
-      selectedVideos.clear();
+      // 只取消当前页可见项；其它页的选中由「已选 N 个」如实反映，可再逐个取消
+      videos.forEach(v => selectedVideos.delete(v.bvid));
     }
   } else {
     // 全选只作用于当前筛选类型下可见的动态（选了"充电专属"就只全选充电专属）
@@ -344,7 +401,8 @@ function toggleSelectAll(checked) {
         selectedDynamics.add(d.id);
       });
     } else {
-      selectedDynamics.clear();
+      // 只取消当前筛选视图中可见的动态；其它页的选中保留
+      dynamics.forEach(d => selectedDynamics.delete(d.id));
     }
   }
   rerenderCurrentTab();
@@ -361,7 +419,7 @@ function updateSelectAllCheckbox() {
       !v.downloaded && !isDownloadedCheck("0", v.bvid)
       && checkDownloadType("投稿视频", !!v.charge_only, true));
     cb.checked = downloadable.length > 0 && downloadable.every(v => selectedVideos.has(v.bvid));
-    cb.indeterminate = !cb.checked && selectedVideos.size > 0;
+    cb.indeterminate = !cb.checked && downloadable.some(v => selectedVideos.has(v.bvid));
   } else {
     let dyns = currentData.dynamics || [];
     if (dynTypeFilter !== "全部") {
@@ -372,7 +430,7 @@ function updateSelectAllCheckbox() {
       && !d.downloaded && !isDownloadedCheck(d.id, d.bvid)
       && checkDownloadType(getDynDownloadLabel(d), !!d.charge_only, true));
     cb.checked = downloadable.length > 0 && downloadable.every(d => selectedDynamics.has(d.id));
-    cb.indeterminate = !cb.checked && selectedDynamics.size > 0;
+    cb.indeterminate = !cb.checked && downloadable.some(d => selectedDynamics.has(d.id));
   }
 }
 
@@ -398,10 +456,16 @@ function updateSelectedCount() {
 async function batchDownload() {
   if (!currentData) return;
   const btn = document.getElementById("batchBtn");
+  // 同样冻结当前 UP 主上下文：批量提交是异步的，中途切换 UP 主不能让任务归属串号。
+  const owner = snapshotOwner();
 
   if (currentTab === "videos") {
-    // 获取勾选的视频
-    let videos = (currentData.videos || []).filter(v => selectedVideos.has(v.bvid));
+    // 获取勾选的视频：优先从全局对象缓存取，支持跨页勾选后一次批量下载
+    let videos = [];
+    for (const bvid of selectedVideos) {
+      const v = videoById[bvid] || (currentData.videos || []).find(x => x.bvid === bvid);
+      if (v) videos.push(v);
+    }
     if (videos.length === 0) {
       await askNotice({ message: "请先勾选要下载的视频！" });
       return;
@@ -426,8 +490,12 @@ async function batchDownload() {
     for (let i = 0; i < videos.length; i += BATCH) {
       const chunk = videos.slice(i, i + BATCH);
       btn.textContent = `提交中... (${Math.min(i + BATCH, videos.length)}/${videos.length})`;
-      await Promise.all(chunk.map(v => downloadVideo(v.bvid, v.title, undefined, true, undefined, getFolderDynType(v))));
-      chunk.forEach(v => selectedVideos.delete(v.bvid));
+      await Promise.all(chunk.map(v => downloadVideo(v.bvid, v.title, undefined, true, undefined, getFolderDynType(v), null, "", owner)));
+      chunk.forEach(v => {
+        const key = "v:" + v.bvid;
+        if (!dlSubmitFailedKeys.has(key)) selectedVideos.delete(v.bvid); // 提交失败的保留勾选，改好设置后可直接重试
+        dlSubmitFailedKeys.delete(key);
+      });
     }
     if (skipped > 0) await askNotice({
       title: "部分内容已跳过",
@@ -435,8 +503,12 @@ async function batchDownload() {
       foot: "如需下载这些类型，可在「下载设置」里修改。",
     });
   } else {
-    // 获取勾选的动态
-    let dynamics = (currentData.dynamics || []).filter(d => selectedDynamics.has(d.id));
+    // 获取勾选的动态：从全局对象缓存取，支持跨页勾选后一次批量下载
+    let dynamics = [];
+    for (const id of selectedDynamics) {
+      const d = dynById[id] || (currentData.dynamics || []).find(x => x.id === id);
+      if (d) dynamics.push(d);
+    }
     if (dynamics.length === 0) {
       await askNotice({ message: "请先勾选要下载的动态！" });
       return;
@@ -462,8 +534,12 @@ async function batchDownload() {
     for (let i = 0; i < dynamics.length; i += BATCH) {
       const chunk = dynamics.slice(i, i + BATCH);
       btn.textContent = `提交中... (${Math.min(i + BATCH, dynamics.length)}/${dynamics.length})`;
-      await Promise.all(chunk.map(d => downloadDynamic(d, true)));
-      chunk.forEach(d => selectedDynamics.delete(d.id));
+      await Promise.all(chunk.map(d => downloadDynamic(d, true, null, owner)));
+      chunk.forEach(d => {
+        const key = "d:" + String(d.id || d.bvid || "");
+        if (!dlSubmitFailedKeys.has(key)) selectedDynamics.delete(d.id);
+        dlSubmitFailedKeys.delete(key);
+      });
     }
     if (skipped > 0) await askNotice({
       title: "部分内容已跳过",
@@ -542,6 +618,11 @@ async function downloadAllByScope(scope) {
     await askNotice({ message: "请先搜索一个UP主" });
     return;
   }
+  // 固定发起时的 UP 主身份：汇总和提交期间用户可能切到别的 UP 主，
+  // 不能再用 currentUid / currentData 现取，否则会把新 UP 主的动态混进来、
+  // 或把任务记到新 UP 主名下（目录/历史/任务面板全错）。
+  const owner = snapshotOwner();
+  const uidAtStart = owner.uid || String(currentUid);
   const btn = document.getElementById("downloadAllBtn");
   if (!btn || btn.disabled) return;
   btn.dataset.busy = "1";
@@ -553,20 +634,27 @@ async function downloadAllByScope(scope) {
   // 1) 从第 1 页开始汇总，直到凑满 100 条未下载的或翻完
   btn.textContent = "汇总中...";
   const todo = [];
+  const seenIds = new Set();  // 去重：防止深页被服务端钳制后重复收集同一页
   let skipped = 0;      // 被下载设置禁用的条数
   let outOfScope = 0;   // 不属于当前范围的条数（与 skipped 分开统计，避免提示数字混淆）
   let exhausted = false;
   let page = 1;
   try {
     while (todo.length < 100) {
-      const url = `/api/dynamics?uid=${encodeURIComponent(currentUid)}&page=${page}`;
+      const url = `/api/dynamics?uid=${encodeURIComponent(uidAtStart)}&page=${page}`;
       const resp = await fetch(url);
       const data = await resp.json();
       if (data.error) throw new Error(data.error);
       const dyns = data.dynamics || [];
       if (dyns.length === 0) { exhausted = true; break; }
+      // 服务端在深页会把 page 钳回能提供的最后一页：如果实际页码 < 请求页码，说明已到缓冲上限，
+      // 继续请求只会反复拿到同一页，必须停下避免重复收集。
+      const servedPage = Number(data.page) || page;
+      const clamped = servedPage < page;
       for (const d of dyns) {
         if (todo.length >= 100) break;
+        if (!d.id || seenIds.has(d.id)) continue;
+        seenIds.add(d.id);
         if (!["video", "image", "text", "article"].includes(d.type)) continue;
         if (scopeFilter !== "全部" && !dynMatchesFilter(d, scopeFilter)) { outOfScope++; continue; }
         if (d.downloaded || isDownloadedCheck(d.id, d.bvid)
@@ -575,6 +663,7 @@ async function downloadAllByScope(scope) {
         if (!checkDownloadType(label, !!d.charge_only, true)) { skipped++; continue; }
         todo.push(d);
       }
+      if (clamped && page > 1) break;
       if (!data.has_more) { exhausted = true; break; }
       if (page >= 60) break;
       page++;
@@ -612,18 +701,27 @@ async function downloadAllByScope(scope) {
   // 3) 逐条下载
   toggleDownloadPanel(true);
   startPolling();
-  for (let i = 0; i < todo.length; i++) {
-    const d = todo[i];
-    btn.textContent = `下载中... (${i + 1}/${todo.length})`;
-    await downloadDynamic(d, true);
-    if (i < todo.length - 1) await sleep(1000);
+  // 分批并发提交（真正并发由服务端 max_concurrent 控制），
+  // 不再逐条 sleep 1 秒：100 条会白等 100 秒才能全部提交完
+  const ALL_BATCH = 10;
+  let failedCount = 0;
+  for (let i = 0; i < todo.length; i += ALL_BATCH) {
+    const chunk = todo.slice(i, i + ALL_BATCH);
+    btn.textContent = `下载中... (${Math.min(i + ALL_BATCH, todo.length)}/${todo.length})`;
+    await Promise.all(chunk.map(d => downloadDynamic(d, true, null, owner)));
+    chunk.forEach(d => {
+      const key = "d:" + String(d.id || d.bvid || "");
+      if (dlSubmitFailedKeys.has(key)) failedCount++;
+      dlSubmitFailedKeys.delete(key);
+    });
   }
   btn.disabled = false; delete btn.dataset.busy; btn.textContent = "下载 UP 全部";
   rerenderCurrentTab();
   // 站内提示弹窗，替代原生 alert（主题一致、不阻塞渲染）
   await askNotice({
     title: "下载已提交",
-    message: `已触发下载 ${todo.length} 条${scopeText}。`,
-    lines: skipped > 0 ? [`另跳过 ${skipped} 条被禁止下载的（可在下载设置里修改）`] : [],
+    message: `已触发下载 ${todo.length - failedCount} 条${scopeText}。`,
+    lines: (skipped > 0 ? [`另跳过 ${skipped} 条被禁止下载的（可在下载设置里修改）`] : [])
+      .concat(failedCount > 0 ? [`其中 ${failedCount} 条提交失败（见顶部提示）`] : []),
   });
 }

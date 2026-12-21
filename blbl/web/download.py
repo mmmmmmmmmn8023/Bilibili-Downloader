@@ -59,7 +59,10 @@ class DownloadMixin:
         target_keys = set(target_keys or ())
         if not target_keys:
             return ""
-        for tid, ot in snapshot_tasks(public=False).items():
+        # 持锁直接遍历，避免每次提交都深拷贝全部任务（含整包动态 JSON）
+        with tasks_lock:
+            items = list(download_tasks.items())
+        for tid, ot in items:
             if ot.get("status") not in TASK_ACTIVE_STATUS:
                 continue
             ttype = ot.get("type") or ""
@@ -75,8 +78,8 @@ class DownloadMixin:
     def _api_download_video(self, data):
         """发起视频下载（进入并发队列）。支持 page 参数只下载指定分P。"""
         bvid = data.get("bvid", "")
-        title = data.get("title", bvid)
-        username = data.get("username", "未知UP主")
+        title = str(data.get("title") or "").strip() or bvid
+        username = str(data.get("username") or "").strip() or "未知UP主"
         cookie = data.get("cookie", "")
         page = data.get("page")  # 可选：只下载指定分P（1-based 整数）
         # 前端未传 cookie 时，从服务端配置兜底取 SESSDATA，保证下载用登录态
@@ -90,7 +93,9 @@ class DownloadMixin:
 
         # 去重：整视频按 bvid；单集按 bvid#P{n}（互不影响）。按归属用户隔离。
         if page:
-            if db.is_downloaded(bvid=f"{bvid}#P{page}", user=_user):
+            # 整视频已下载时，任一分P自然也算已下载；单集记录与整条记录都检查
+            if (db.is_downloaded(bvid=f"{bvid}#P{page}", user=_user)
+                    or db.is_downloaded(bvid=bvid, user=_user)):
                 self._json({"task_id": "", "already_downloaded": True})
                 return
         else:
@@ -135,7 +140,7 @@ class DownloadMixin:
     def _api_download_dynamic(self, data):
         """发起动态下载（进入并发队列）"""
         dynamic = data.get("dynamic", {})
-        username = data.get("username", "未知UP主")
+        username = str(data.get("username") or "").strip() or "未知UP主"
         cookie = data.get("cookie", "")
         # 前端未传 cookie 时，从服务端配置兜底取 SESSDATA
         _user = self._download_owner(data)
@@ -156,6 +161,13 @@ class DownloadMixin:
         bvid = dynamic.get("bvid", "")
         vid_hist_id = f"{bvid}#P{page}" if (bvid and page) else bvid
         if bvid and db.is_downloaded(bvid=vid_hist_id, user=_user):
+            self._json({"task_id": "", "already_downloaded": True})
+            return
+        if page and (
+            db.is_downloaded(data_dyid=str(dynamic_id), user=_user)
+            or (bvid and db.is_downloaded(bvid=bvid, user=_user))
+        ):
+            # 整条动态/整视频已下载时，其分P也算已下载
             self._json({"task_id": "", "already_downloaded": True})
             return
 
@@ -180,11 +192,16 @@ class DownloadMixin:
         # 动态类型 → 任务类型标签（用于前端图标/分类）
         dtype = dynamic.get("type", "")
         type_label = {"video": "dynamic_video", "image": "image", "text": "text"}.get(dtype, "dynamic")
+        # 图文/文字动态通常没有 title，只有正文 text；以前用 dict.get("title", text[:30])
+        # 在 title 存在但为空串时仍取到 ""，导致任务列表、队列和下载历史标题都是空白。
+        _dyn_title = (str(dynamic.get("title") or "").strip()
+                      or str(dynamic.get("text") or "").strip()[:30]
+                      or str(dynamic_id or ""))
         params = {
             "dynamic": dynamic, "username": username, "cookie": cookie,
             "self_name": data.get("self_name") or "",     # B站昵称（下载目录顶层）
             "uid": data.get("uid", ""), "qn": data.get("qn") or _DEFAULT_QN,
-            "title": dynamic.get("title", dynamic.get("text", "")[:30]),
+            "title": _dyn_title,
             "task_type": type_label, "page": page or None,
             "user": DEFAULT_USER,                                # 下载归属用户（历史写入与去重都按它）
         }
@@ -217,8 +234,17 @@ class DownloadMixin:
                 return
             self._json({"ok": False, "error": "录制器未初始化"})
             return
-        # 标记取消：排队中的任务在 run 开头即退出；下载中的在循环检查点退出
+        # 标记取消：下载中的在循环检查点退出
         cancel_task(task_id)
+        if status in ("queued", "retrying"):
+            # 还没真正开跑的任务立即变「已取消」，不必等到轮到它/重试定时器到点；
+            # queued 保留取消标记（线程拿到槽位前后会自行收尾），队列行立即删除防止重启后被恢复。
+            update_task(task_id, "cancelled", 0, "已取消")
+            db.queue_drop(task_id)
+            if status == "retrying":
+                clear_cancel(task_id)
+            self._json({"ok": True})
+            return
         update_task(task_id, "cancelling", progress, "正在取消...")
         self._json({"ok": True})
     def _api_retry_task(self, data):
@@ -228,21 +254,34 @@ class DownloadMixin:
         if not t:
             self._json({"ok": False, "error": "任务不存在"})
             return
+        if t.get("status") not in ("error", "cancelled"):
+            self._json({"ok": False, "error": "只有失败或已取消的任务可以重试"})
+            return
         params = t.get("params")
-        dup_key = self._task_bvid(t) if params else ""
-        # 去重：若已有同 bvid/动态 id 的进行中任务，跳过重复提交，避免列表出现重复任务
-        if dup_key:
-            for tid, ot in snapshot_tasks(public=False).items():
-                if tid == task_id:
-                    continue
-                if ot.get("status") in TASK_ACTIVE_STATUS and self._task_bvid(ot) == dup_key:
-                    self._json({"ok": False, "reason": "active_exists",
-                                "message": f"该视频正在下载中（任务 {tid[:6]}），已跳过重复提交"})
-                    return
         if not params:
             self._json({"ok": False, "error": "该任务缺少重试参数"})
             return
+        params = dict(params)
         kind = "video" if t.get("type") == "video" else "dynamic"
+        # 去重键含分P与动态 id，和提交接口同一套口径；不能用只取 bvid 的旧键
+        dup_keys = self._dl_dedupe_keys(params, kind)
+        _dup = self._find_active_dup(dup_keys)
+        if _dup:
+            self._json({"ok": False, "reason": "active_exists",
+                        "message": f"该内容正在下载中（任务 {_dup[:6]}），已跳过重复提交"})
+            return
+        # 重试前刷新凭据：沿用任务创建时保存的旧 cookie 可能在修改设置后已失效
+        try:
+            _fresh = (load_config().get("sessdata") or "")
+            if _fresh:
+                params["cookie"] = _fresh
+        except Exception:
+            pass
+        # 与提交接口一致：预检 SESSDATA，失效直接拒绝，避免排队后白等失败
+        err = self._preflight_check(params.get("cookie", ""))
+        if err:
+            self._json({"ok": False, "error": err})
+            return
         # 用保存的 params 重新入队（新建 task_id，旧任务保留为历史）
         new_id = submit_download(kind, params)
         self._json({"ok": True, "task_id": new_id})

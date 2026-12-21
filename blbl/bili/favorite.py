@@ -10,7 +10,7 @@ from __future__ import annotations
 class FavoriteMixin:
     """稍后再看 / 收藏夹 / 收藏列表。"""
 
-    def get_watch_later(self, page_size=40):
+    def get_watch_later(self, page_size=100):
         """获取登录用户的『稍后再看』列表（需登录）。
         返回标准化视频列表：[{aid,bvid,title,cover,duration,owner_name,owner_mid,pubdate,view,progress}]
         """
@@ -43,16 +43,32 @@ class FavoriteMixin:
             })
         return result
 
+    @staticmethod
+    def _map_fav_media(m):
+        upper = m.get("upper") or {}
+        return {
+            "aid": m.get("id"),
+            "bvid": m.get("bvid", ""),
+            "title": m.get("title", ""),
+            "cover": m.get("cover", ""),
+            "duration": m.get("duration", 0),
+            "owner_name": upper.get("name", ""),
+            "owner_mid": upper.get("mid", ""),
+            "pubtime": m.get("pubtime", 0),
+            "collect": (m.get("cnt_info") or {}).get("collect", 0),
+        }
+
     def get_favorites(self):
-        """获取登录用户创建的收藏夹列表，每个收藏夹附带其全部资源（需登录）。
-        逐个收藏夹翻页拉取（B站 fav/resource/list 的 ps 上限为 20），直到拉完全部或达安全上限。
-        返回 [{id,title,media_count,cover,items:[...]}]，items 结构与稍后再看一致（含 bvid/title/cover/duration 等）。
+        """获取登录用户创建的收藏夹列表（只列文件夹，不含条目）。
+
+        条目改由 get_favorite_items() 按收藏夹 + 页码懒加载：原先一次把每个夹
+        最多 50 页全串行拉完，收藏夹多时既慢又容易触发 B 站风控。
+        返回 [{id,title,media_count,cover}]。
         """
         self_info = self.get_self_info()
         up_mid = self_info.get("uid")
         if not up_mid:
             raise Exception("未获取到登录用户UID，请确认 SESSDATA 有效")
-        # 1) 列出该用户创建的收藏夹
         try:
             fparams = self._sign_wbi({"up_mid": up_mid, "type": 0})
             fdata = self._api_get(
@@ -65,62 +81,49 @@ class FavoriteMixin:
         if fdata.get("code") != 0:
             raise Exception(self._friendly_error(fdata, "获取收藏夹列表"))
         folders = (fdata.get("data") or {}).get("list", []) or []
-        result = []
-        for f in folders:
-            fid = f.get("id")
-            folder_items = []
-            # 2) 逐个收藏夹翻页拉取全部资源
-            #    B站 fav/resource/list 的 ps 上限为 20，故以 ps=20 分页，pn 递增直到拉完或达安全上限。
-            media_count = f.get("media_count", 0)
-            pn = 1
-            while True:
-                try:
-                    rparams = self._sign_wbi({
-                        "media_id": fid,
-                        "pn": pn,
-                        "ps": 20,
-                        "platform": "web",
-                    })
-                    rdata = self._api_get(
-                        "https://api.bilibili.com/x/v3/fav/resource/list",
-                        params=rparams,
-                        extra_headers={"Referer": f"https://space.bilibili.com/{up_mid}/favlist"},
-                    )
-                    if rdata.get("code") != 0:
-                        break
-                    medias = (rdata.get("data") or {}).get("medias", []) or []
-                    if not medias:
-                        break
-                    for m in medias:
-                        if not isinstance(m, dict):
-                            continue
-                        upper = m.get("upper") or {}
-                        folder_items.append({
-                            "aid": m.get("id"),
-                            "bvid": m.get("bvid", ""),
-                            "title": m.get("title", ""),
-                            "cover": m.get("cover", ""),
-                            "duration": m.get("duration", 0),
-                            "owner_name": upper.get("name", ""),
-                            "owner_mid": upper.get("mid", ""),
-                            "pubtime": m.get("pubtime", 0),
-                            "collect": (m.get("cnt_info") or {}).get("collect", 0),
-                        })
-                    # 拉完条件：已达声明的 media_count，或本页不足 20 条（说明已到末页）
-                    if (media_count and len(folder_items) >= media_count) or len(medias) < 20:
-                        break
-                    pn += 1
-                    if pn > 50:  # 安全上限，避免极端情况下死循环
-                        break
-                except Exception:
-                    break  # 单个收藏夹某页失败不阻断其余
-            result.append({
-                "id": fid,
-                "title": f.get("title", ""),
-                "media_count": f.get("media_count", 0),
-                "cover": f.get("cover", ""),
-                "items": folder_items,
-            })
-        return result
+        return [{
+            "id": f.get("id"),
+            "title": f.get("title", ""),
+            "media_count": f.get("media_count", 0),
+            "cover": f.get("cover", ""),
+        } for f in folders if isinstance(f, dict)]
+
+    def get_favorite_items(self, media_id, page=1, page_size=20):
+        """按收藏夹分页拉取条目（B站 ps 上限 20）。
+        返回 {items, has_more, media_count}；翻页失败/非0码直接抛异常，前端可提示。
+        """
+        try:
+            pn = max(1, int(page or 1))
+            ps = max(1, min(20, int(page_size or 20)))
+        except (TypeError, ValueError):
+            pn, ps = 1, 20
+        rparams = self._sign_wbi({
+            "media_id": media_id,
+            "pn": pn,
+            "ps": ps,
+            "platform": "web",
+        })
+        try:
+            rdata = self._api_get(
+                "https://api.bilibili.com/x/v3/fav/resource/list",
+                params=rparams,
+                extra_headers={"Referer": "https://www.bilibili.com/"},
+            )
+        except Exception as e:
+            raise Exception(f"获取收藏夹内容失败: {e}")
+        if rdata.get("code") != 0:
+            raise Exception(self._friendly_error(rdata, "获取收藏夹内容"))
+        data = rdata.get("data") or {}
+        medias = data.get("medias") or []
+        items = [self._map_fav_media(m) for m in medias if isinstance(m, dict)]
+        if "has_more" in data:
+            has_more = bool(data.get("has_more"))
+        else:
+            has_more = len(medias) >= ps
+        info = data.get("info") or {}
+        media_count = info.get("media_count")
+        return {"items": items, "has_more": has_more,
+                "media_count": media_count if media_count is not None else None,
+                "page": pn, "page_size": ps}
 
 __all__ = ['FavoriteMixin']

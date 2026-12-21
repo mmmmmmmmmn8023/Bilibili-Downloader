@@ -20,7 +20,7 @@ import base64
 import threading
 import logging
 import sys
-from logging.handlers import TimedRotatingFileHandler
+from logging.handlers import RotatingFileHandler
 from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -42,6 +42,8 @@ from blbl.auto.autodl import (
     _safe_auto_interval, _sanitize_auto_uids, _auto_notify, _do_auto_check,
     _schedule_next_check, _run_scheduled_check, start_auto_scheduler,
     stop_auto_scheduler, auto_log, _auto_submit, _auto_download_up,
+    _auto_permanent_fail_keys,
+    _auto_cutoff_ts,
 )
 from blbl.auto import autodl as _autodl_mod
 from blbl.web.base import (
@@ -296,9 +298,9 @@ _logger.addHandler(_console)
 # 表现为进程起来就退出、毫无线索。所以失败时降级为仅控制台日志。
 try:
     os.makedirs(LOGS_DIR, exist_ok=True)
-    _file_handler = TimedRotatingFileHandler(
+    _file_handler = RotatingFileHandler(
         os.path.join(LOGS_DIR, "server.log"),
-        when="midnight", interval=1, backupCount=7, encoding="utf-8",
+        maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8",
     )
     _file_handler.setLevel(logging.DEBUG)
     _file_handler.setFormatter(logging.Formatter(
@@ -487,23 +489,53 @@ def _run_download_limited(sem, task_id, kind, params):
     两级闸门：
       1) sem           —— 下载自身的并发上限（max_concurrent 可调）
       2) _HEAVY_IO_SEM —— 与网盘上传共享的「重负载总闸」，按 CPU 核数限额。
-    先拿总闸再拿自身闸：总闸是全局稀缺资源，早点排队才能公平，
-    也让上传任务看到「下载在排队」时不至于抢光 CPU。
+    顺序为「先自身并发闸 sem，再重负载总闸 heavy」：等待并发槽位的任务不占用
+    heavy，让下载与上传共享 heavy 额度时不会被排队中的下载任务饿死。
     """
     heavy = get_heavy_io_semaphore()
-    heavy.acquire()
+
+    def _cancelled():
+        t = get_task(task_id) or {}
+        if is_cancelled(task_id) or t.get("status") == "cancelled":
+            if t.get("status") != "cancelled":
+                update_task(task_id, "cancelled", 0, "已取消")
+            clear_cancel(task_id)
+            return True
+        return False
+
+    # 排队/等闸门/等信号量期间就响应取消，不要等真正拿到槽位才开始下载
+    if _cancelled():
+        db.queue_drop(task_id)
+        return
+    # 先拿并发槽 sem，再拿跨模块重负载总闸 heavy：
+    # 旧顺序是 heavy→sem，max_concurrent=1 / heavy=2 时，一个排队任务会占着
+    # 第二个 heavy 名额干等 sem，导致网盘上传完全拿不到 heavy（只要下载队列非空
+    # 上传就被卡住）。等待 sem 的排队任务不应占用资源，因此改成 sem→heavy。
+    sem.acquire()
     try:
-        sem.acquire()
+        if _cancelled():
+            return
+        heavy.acquire()
         try:
+            if _cancelled():
+                return
             db.queue_set_status(task_id, "running")
             _run_download(task_id, kind, params)
         finally:
-            sem.release()
+            heavy.release()
     finally:
-        heavy.release()
-        # 无论成功/失败/取消/跳过，任务都已到达终态，队列表里的这行使命结束。
-        # 放在 finally 而非各分支里，避免将来新增 return 分支时漏删。
-        db.queue_drop(task_id)
+        sem.release()
+        # 进入自动重试等待（retrying）或仍排队时保留队列行，进程重启后可恢复；
+        # 只有到达终态（done/error/cancelled 等）才删除。
+        cur = get_task(task_id) or {}
+        st = cur.get("status")
+        if st in ("queued", "retrying"):
+            try:
+                db.queue_set_status(task_id, st)
+            except Exception:
+                pass
+        else:
+            db.queue_drop(task_id)
 
 
 def restore_pending_tasks():
@@ -514,16 +546,17 @@ def restore_pending_tasks():
     不存在而重下；已下载完的会命中历史去重直接标记完成。这样最坏是重复下载，
     但绝不会像以前那样无声无息地丢掉任务。
     """
+    # 先清掉明显过期的残留（默认 7 天），再读取待恢复列表；
+    # 顺序反过来会让过期行先被读进内存、后面又被提交恢复。
+    try:
+        db.queue_purge_orphans()
+    except Exception:
+        pass
     try:
         pending = db.queue_load()
     except Exception as e:
         _logger.error("[队列恢复] 读取待恢复任务失败：%s", e)
         return 0
-    # 先清掉明显过期的残留（默认 7 天），避免重启后突然跑起一堆陈年任务。
-    try:
-        db.queue_purge_orphans()
-    except Exception:
-        pass
     restored = 0
     # 队列里刻意不存凭据（见 db._redact_queue_params），恢复时从库内配置补回，
     # 否则恢复出来的任务会因缺 cookie 而用游客身份下载（画质被限到 480P 且易被风控）。
@@ -642,26 +675,46 @@ from blbl.web.routes import GET_ROUTES, POST_ROUTES
 
 
 def _dl_precheck(task_id, kind, params, owner):
-    """下载执行前的最后一道去重校验；返回 True 表示已存在、任务直接标完成。"""
+    """下载执行前的最后一道去重校验；返回 True 表示已存在、任务直接标完成。
+
+    带 page 时既查分P记录（bvid#P{n} / 动态id#P{n}），也查整条记录
+    （整视频下载已包含全部分P）；video 与 dynamic 两种任务口径一致。
+    """
+    page = params.get("page")
+    suffix = f"#P{page}" if page else ""
     if kind == "video":
-        bvid = params.get("bvid", "")
-        page = params.get("page")
-        hist_id = f"{bvid}#P{page}" if page else bvid
-        if bvid and db.is_downloaded(bvid=hist_id, user=owner):
+        bvid = str(params.get("bvid", "") or "")
+        if not bvid:
+            return False
+        ids = [bvid + suffix]
+        if page:
+            ids.append(bvid)
+        if any(db.is_downloaded(bvid=i, user=owner) for i in ids):
             update_task(task_id, "done", 100, "已完成（资源已下载，已跳过）")
             return True
         return False
     dyn = params.get("dynamic") or {}
     dtype = dyn.get("type", "")
-    did = dyn.get("id", "")
-    dbvid = dyn.get("bvid", "")
+    did = str(dyn.get("id", "") or "")
+    dbvid = str(dyn.get("bvid", "") or "")
     if dtype == "video" and dbvid:
-        if db.is_downloaded(data_dyid=str(did), bvid=str(dbvid), user=owner):
+        dy_ids = ([did + suffix] if did else [])
+        bv_ids = [dbvid + suffix]
+        if page:
+            if did:
+                dy_ids.append(did)
+            bv_ids.append(dbvid)
+        if (dy_ids and any(db.is_downloaded(data_dyid=i, user=owner) for i in dy_ids)) or \
+           any(db.is_downloaded(bvid=i, user=owner) for i in bv_ids):
             update_task(task_id, "done", 100, "已完成（资源已下载，已跳过）")
             return True
-    elif did and db.is_downloaded(data_dyid=did, user=owner):
-        update_task(task_id, "done", 100, "已完成（资源已下载，已跳过）")
-        return True
+    elif did:
+        ids = [did + suffix]
+        if page:
+            ids.append(did)
+        if any(db.is_downloaded(data_dyid=i, user=owner) for i in ids):
+            update_task(task_id, "done", 100, "已完成（资源已下载，已跳过）")
+            return True
     return False
 
 
@@ -735,6 +788,11 @@ def _dl_run_dynamic(task_id, params, owner, api, opts, acct_dir):
     save_dir = os.path.join(acct_dir, sanitize_filename(params.get("username", "未知UP主")))
     os.makedirs(save_dir, exist_ok=True)
     dtype = dynamic.get("type", "")
+    # 图文/文字动态常见「有 text 无 title」；title 字段存在但为空串时不能直接再用
+    # .get("title", 默认值)，否则下载历史标题会写空（前端显示“无标题”）。
+    _dyn_title = (str(dynamic.get("title") or "").strip()
+                  or str(dynamic.get("text") or "").strip()[:30]
+                  or str(dynamic.get("id") or ""))
     if dtype == "video" and dynamic.get("bvid"):
         page = params.get("page")
         out_files = api.download_video(dynamic["bvid"], save_dir, task_id, qn=opts["qn"],
@@ -746,7 +804,7 @@ def _dl_run_dynamic(task_id, params, owner, api, opts, acct_dir):
         dyn_hist_id = f"{dynamic.get('id')}#P{page}" if page else dynamic.get("id")
         vid_hist_id = f"{dynamic['bvid']}#P{page}" if page else dynamic["bvid"]
         db.add_to_history(data_dyid=dyn_hist_id, bvid=vid_hist_id,
-                          title=dynamic.get("title", "")[:30],
+                          title=_dyn_title[:30],
                           up_uid=params.get("uid", ""), up_name=params.get("username", ""), user=owner)
     else:
         out_files = api.download_dynamic(dynamic, save_dir, task_id, qn=opts["qn"],
@@ -754,7 +812,7 @@ def _dl_run_dynamic(task_id, params, owner, api, opts, acct_dir):
                                          uid=str(params.get("uid", "")), up_name=params.get("username", ""),
                                          use_stage=True, cache_root=opts["cache_root"])
         db.add_to_history(data_dyid=dynamic.get("id"), bvid="0",
-                          title=dynamic.get("title", dynamic.get("text", "")[:30]),
+                          title=_dyn_title,
                           up_uid=params.get("uid", ""), up_name=params.get("username", ""), user=owner)
     return out_files
 
@@ -774,6 +832,10 @@ def _dl_schedule_retry(task_id, kind, params, retry_count, delay, reason, exc):
     update_task(task_id, "retrying", 0,
                 f"下载失败，{delay}秒后自动重试 ({retry_count}/{_MAX_AUTO_RETRIES})：{reason}",
                 error_code=_classify_error(exc)[0], error_detail=_safe_error_detail(exc))
+    try:
+        db.queue_set_status(task_id, "retrying")
+    except Exception:
+        pass
     with tasks_lock:
         t = download_tasks.get(task_id, {})
         t["retry"] = retry_count
@@ -784,13 +846,22 @@ def _dl_schedule_retry(task_id, kind, params, retry_count, delay, reason, exc):
             auto_log(f"任务 {task_id[:8]} 已取消，跳过自动重试")
             update_task(task_id, "cancelled", 0, "已取消（重试等待期）")
             clear_cancel(task_id)
+            db.queue_drop(task_id)
             return
         with tasks_lock:
             cur = download_tasks.get(task_id, {})
         if cur.get("status") not in ("retrying", "queued"):
-            return  # 状态已被外部改动（取消/删除/手动重试）
+            # 状态已被外部改动（取消/删除/手动重试）
+            clear_cancel(task_id)
+            if cur.get("status") in ("cancelled", "done", "error"):
+                db.queue_drop(task_id)
+            return
         clear_cancel(task_id)
         update_task(task_id, "queued", 0, f"正在重试 ({retry_count}/{_MAX_AUTO_RETRIES})...")
+        try:
+            db.queue_set_status(task_id, "queued")
+        except Exception:
+            pass
         try:
             _run_download_limited(get_concurrency_semaphore(), task_id, kind, params)
         except Exception:
@@ -807,13 +878,29 @@ def _dl_handle_failure(task_id, kind, params, exc):
     with tasks_lock:
         t = download_tasks.get(task_id, {})
         retry_count = t.get("retry", 0)
+        _title = str(t.get("title") or "")[:80]
+        _upname = str(t.get("upname") or "")[:60]
+        _ttype = str(t.get("type") or kind)
+    detail = _safe_error_detail(exc)
+    # 失败必须落文件日志：以前只写内存任务 error_detail，任务被清空/进程重启后
+    # 完全没有记录可查。日志只用脱敏后的 detail，不写 cookie/params。
+    _log_tail = (f"task={task_id[:8]} type={_ttype} up={_upname} title={_title} "
+                 f"code={code} reason={reason} detail={detail}")
     if code in _RETRYABLE_ERROR_CODES and retry_count < _MAX_AUTO_RETRIES:
         delay = _RETRY_DELAYS[retry_count] if retry_count < len(_RETRY_DELAYS) else 120
+        try:
+            _logger.warning("[下载失败] %s；%s秒后自动重试(%d/%d)",
+                            _log_tail, delay, retry_count + 1, _MAX_AUTO_RETRIES)
+        except Exception:
+            pass
         _dl_schedule_retry(task_id, kind, params, retry_count + 1, delay, reason, exc)
         return
-    detail = _safe_error_detail(exc)
     if retry_count >= _MAX_AUTO_RETRIES:
         detail = f"[已重试{_MAX_AUTO_RETRIES}次] " + detail
+    try:
+        _logger.error("[下载失败] %s（重试 %d 次后放弃）", _log_tail, retry_count)
+    except Exception:
+        pass
     update_task(task_id, "error", 0, f"下载失败：{reason}", error_code=code, error_detail=detail)
 
 
@@ -1021,6 +1108,8 @@ def main():
     cfg = load_config()
     # 根据配置初始化 TLS 校验开关（默认 insecure_tls=true → 不校验，兼容代理/抓包）
     bilibili.VERIFY_SSL = not cfg.get("insecure_tls", False)
+    # 全局 HTTP 代理：BilibiliAPI 构造时默认读取（搜索/动态/直播/预检/扫码等统一生效）
+    bilibili.set_proxy(cfg.get("proxy", ""))
     # 端口：env BILI_DL_PORT > config["port"] > 8000（旧版硬编码 8000，自动下载自调用也跟着挂）
     STATE.PORT, port_src = _resolve_port(cfg)
     # 监听地址：优先用环境变量 BIND_HOST（compose 中设为 0.0.0.0，供同网络 Caddy 反代）；

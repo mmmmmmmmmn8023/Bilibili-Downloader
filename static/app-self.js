@@ -4,6 +4,9 @@ let selfActive = false;
 let selfStab = "watchlater";
 let wlItems = [];
 let favFolders = [];
+let favItems = [];          // 当前收藏夹当前页条目（服务端按夹/页懒加载）
+let favHasMore = false;
+let favReqSeq = 0;          // 收藏夹翻页请求序号（丢弃过期响应）
 const selfLoaded = { watchlater: false, favorites: false };
 let wlPage = 1;          // 稍后再看当前页
 let favPage = 1;         // 收藏夹当前页
@@ -149,6 +152,7 @@ async function loadFavorites() {
   const box = document.getElementById("selfContent");
   if (box) box.innerHTML = `<div class="empty"><div class="icon"><svg class="i i-spin"><use href="#ic-loading"/></svg></div><div>正在加载收藏夹…</div></div>`;
   try {
+    // 先只拉收藏夹列表（不拉各夹全部分页），条目按当前夹分页懒加载
     const resp = await fetch(`/api/favorites`);
     const data = await resp.json();
     if (data.error) {
@@ -158,10 +162,13 @@ async function loadFavorites() {
     favFolders = data.folders || [];
     selfLoaded.favorites = true;
     favPage = 1;
+    favItems = [];
+    favHasMore = false;
     // 去掉「全部」汇总 TAB 后，默认选中第一个收藏夹
     favFolderId = favFolders.length ? String(favFolders[0].id) : "";
     renderFavFolderTabs();
-    renderFavorites();
+    if (favFolderId) await loadFavoritesPage(1);
+    else renderFavorites();
   } catch (e) {
     if (box) box.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>加载失败: ${escapeHtml(e.message)}</div></div>`;
   }
@@ -170,30 +177,24 @@ async function loadFavorites() {
 function renderFavorites() {
   const box = document.getElementById("selfContent");
   const favCount = document.getElementById("favCount");
-  // 按当前选中的收藏夹子 TAB 过滤（favFolderId 为空表示没有任何收藏夹）
-  let all = [];
-  let f = null;
-  if (favFolderId) {
-    f = favFolders.find((x) => String(x.id) === String(favFolderId));
-    if (f) all = (f.items || []).slice();
-  }
-  const totalVideos = favFolders.reduce((s, f) => s + (f.items ? f.items.length : 0), 0);
+  const f = favFolderId ? favFolders.find((x) => String(x.id) === String(favFolderId)) : null;
+  const totalVideos = favFolders.reduce((s, x) => s + (Number(x.media_count) || 0), 0);
   if (favCount) favCount.textContent = totalVideos;
   if (!favFolders.length) {
     if (box) box.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-inbox"/></svg></div><div>还没有创建收藏夹</div></div>`;
     return;
   }
-  if (!all.length) {
-    const msg = favFolderId ? "该收藏夹暂无内容" : "收藏夹暂无内容";
-    if (box) box.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-inbox"/></svg></div><div>${msg}</div></div>`;
+  if (!favItems.length) {
+    if (box) box.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-inbox"/></svg></div><div>该收藏夹暂无内容</div></div>`;
     return;
   }
-  const totalPages = Math.ceil(all.length / SELF_PER_PAGE);
+  const declared = f ? (Number(f.media_count) || 0) : 0;
+  const totalCount = declared > 0 ? declared
+    : (favPage - 1) * SELF_PER_PAGE + favItems.length + (favHasMore ? SELF_PER_PAGE : 0);
+  const totalPages = Math.max(1, Math.ceil(totalCount / SELF_PER_PAGE));
   if (favPage > totalPages) favPage = totalPages;
   if (favPage < 1) favPage = 1;
-  const start = (favPage - 1) * SELF_PER_PAGE;
-  const pageItems = all.slice(start, start + SELF_PER_PAGE);
-  const grid = `<div class="self-grid">${pageItems.map(v => selfVideoCard(v, f ? f.title : "")).join("")}</div>`;
+  const grid = `<div class="self-grid">${favItems.map(v => selfVideoCard(v, f ? f.title : "")).join("")}</div>`;
   const pagination = renderPagination(favPage, totalPages, "loadFavoritesPage");
   if (box) box.innerHTML = grid + pagination;
   queueMicrotask(revealMultiP);
@@ -205,7 +206,7 @@ function renderFavFolderTabs() {
   if (!bar) return;
   let html = "";
   for (const f of favFolders) {
-    const cnt = (f.items || []).length;
+    const cnt = Number(f.media_count) || 0;
     const active = String(f.id) === String(favFolderId) ? "active" : "";
     html += `<div class="fav-sub-tab ${active}" onclick='switchFavFolder(${jsAttr(f.id)})' title="${escapeAttr(f.title)}">${escapeHtml(f.title)} <span>${cnt}</span></div>`;
   }
@@ -215,15 +216,54 @@ function renderFavFolderTabs() {
 function switchFavFolder(id) {
   favFolderId = id;
   favPage = 1;
+  favItems = [];
+  favHasMore = false;
   renderFavFolderTabs();
-  renderFavorites();
+  loadFavoritesPage(1);
 }
 
-function loadFavoritesPage(page) {
+async function fetchFavoritePage(folderId, page) {
+  const url = `/api/favorites?folder_id=${encodeURIComponent(folderId)}&page=${encodeURIComponent(page)}&page_size=${SELF_PER_PAGE}`;
+  const resp = await fetch(url);
+  const data = await resp.json();
+  if (!resp.ok || data.error) throw new Error(data.error || ("HTTP " + resp.status));
+  return data;
+}
+
+async function loadFavoritesPage(page) {
+  if (!favFolderId) { renderFavorites(); return; }
+  const seq = ++favReqSeq;
   favPage = page;
-  renderFavorites();
-  const sv = document.getElementById("selfView");
-  if (sv) sv.scrollTop = 0;
+  const box = document.getElementById("selfContent");
+  try {
+    const data = await fetchFavoritePage(favFolderId, page);
+    if (seq !== favReqSeq) return;
+    favItems = data.items || [];
+    favHasMore = !!data.has_more;
+    const f = favFolders.find((x) => String(x.id) === String(favFolderId));
+    if (f && data.media_count != null) f.media_count = data.media_count;
+    renderFavFolderTabs();
+    renderFavorites();
+    const sv = document.getElementById("selfView");
+    if (sv) sv.scrollTop = 0;
+  } catch (e) {
+    if (seq !== favReqSeq) return;
+    if (box) box.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>加载失败: ${escapeHtml(e.message)}</div></div>`;
+  }
+}
+
+// 切换/清除 B 站账号后清空本会话缓存，避免继续显示上一个账号的稍后再看/收藏夹
+function invalidateSelfData() {
+  selfLoaded.watchlater = false;
+  selfLoaded.favorites = false;
+  wlItems = [];
+  favFolders = [];
+  favItems = [];
+  favHasMore = false;
+  wlPage = 1;
+  favPage = 1;
+  favFolderId = "";
+  if (selfActive) switchSelfTab(selfStab);
 }
 
 // 渲染一个视频卡片（稍后再看 / 收藏夹 共用）
@@ -232,7 +272,7 @@ function selfVideoCard(v, favName = "") {
   const dur = formatDuration(v.duration);
   const durHtml = dur ? `<span class="sc-duration">${dur}</span>` : "";
   const cover = v.cover
-    ? `<div class="sc-cover-wrap"><img class="sc-cover" src="${escapeAttr(thumbUrl(v.cover, 320))}" loading="lazy" onerror="this.style.display='none'">${durHtml}</div>`
+    ? `<div class="sc-cover-wrap"><img class="sc-cover" src="${escapeAttr(thumbUrl(v.cover, 320))}" alt="" loading="lazy" onerror="this.style.display='none'">${durHtml}</div>`
     : "";
   const owner = v.owner_name ? `<div class="sc-owner">UP: ${escapeHtml(v.owner_name)}</div>` : "";
   const direct = v.bvid
@@ -245,8 +285,19 @@ function selfVideoCard(v, favName = "") {
     : "";
   const isDl = v.bvid && (v.downloaded || isDownloadedCheck("0", v.bvid));
   const dl = v.bvid
-    ? `<button class="btn-download${isDl ? " downloaded" : ""}" ${isDl ? "disabled" : ""} onclick='downloadVideo(${jsAttr(v.bvid)}, ${jsAttr(v.title)}, ${jsAttr(v.owner_name || "未知UP主")}, false, null, "", ${jsAttr(selfStab)}, ${jsAttr(favName)})'>${isDl ? "已下载" : "下载"}</button>`
+    ? `<button class="btn-download${isDl ? " downloaded" : ""}" ${isDl ? "disabled" : ""} onclick='downloadVideo(${jsAttr(v.bvid)}, ${jsAttr(v.title)}, ${jsAttr(v.owner_name || "未知UP主")}, false, null, "", ${jsAttr(selfStab)}, ${jsAttr(favName)}, null, ${jsAttr(String(v.owner_mid || ""))})'>${isDl ? "已下载" : "下载"}</button>`
     : "";
+  // 分P弹窗下载时复用：标题/UP/来源（稍后再看或收藏夹）/收藏夹名
+  if (v.bvid) {
+    videoMetaById[v.bvid] = {
+      title: v.title,
+      username: v.owner_name || "未知UP主",
+      dynType: "",
+      source: selfStab,
+      favName: favName || "",
+      ownerUid: String(v.owner_mid || ""),
+    };
+  }
   return `<div class="self-card" data-bvid="${escapeAttr(v.bvid || '')}">
     ${cover}
     <div class="sc-body">

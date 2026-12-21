@@ -31,6 +31,7 @@ cloudsync.py - 下载目录 → 百度网盘 自动同步
     （bypy 当年没有 SecretKey，只能靠它的中转服务器，而那些早已下线）。
 """
 
+import hashlib
 import json
 import os
 import threading
@@ -59,8 +60,8 @@ DEFAULT_CONFIG = {
     "settle_seconds": 300,          # 文件最后修改后至少等这么久才上传
     "on_dup": "overwrite",           # 远端已存在同名文件时：overwrite（内容变了要覆盖）/ skip
     "delete_local": False,          # 上传成功后删除本地文件并清理变空的目录（默认保留）
-    "local_retention_days": 7,      # delete_local 生效时，上传完成后再保留几天才删（0=传完立即删）
-    "record_retention_days": 7,     # 录播文件上传后的保留天数（共享 delete_local 开关，独立于普通文件）
+    "local_retention_hours": 168,   # delete_local 生效时，上传完成后再保留几小时才删（0=传完立即删；默认 7 天）
+    "record_retention_hours": 168,  # 录播文件上传后的保留小时数（共享 delete_local 开关，独立于普通文件）
     "exclude_suffixes": [".m4s", ".part", ".tmp", ".download", ".crdownload", ".log"],
     "upload_timeout": 600,          # 单个文件上传超时（秒，上限 600）
     "upload_speed_limit": 0,        # 上传限速（KB/s），0=不限速
@@ -77,7 +78,7 @@ _MIN_INTERVAL = 15                   # 扫描间隔下限（与页面 min="15" �
 _MAX_UPLOAD_TIMEOUT = 600            # 单文件上传超时上限（原 7200s 会拖死一整轮）
 _SCAN_TIME_BUDGET = 1800             # 单轮扫描总时限 30 分钟，超时余量下轮再传
 _FRESH_TTL = 600                     # 下载完成后"刚落盘"标记的存活期，用于跳过 settle 等待
-_MAX_RETENTION_DAYS = 365           # 保留天数上限
+_MAX_RETENTION_HOURS = 365 * 24     # 保留小时上限（365 天）
 _MAX_SPEED_LIMIT = 102400            # 上传限速上限（KB/s，即 100MB/s）
 _MAX_CLEANUP_PER_SCAN = 200         # 单轮最多清理多少个本地文件，避免一轮删太久
 
@@ -107,6 +108,32 @@ def _normalize_window(raw):
     if a == b:
         return ""          # 起止相同视为全天，避免"零长度窗口"永远不许传
     return "%02d:%02d-%02d:%02d" % (a // 60, a % 60, b // 60, b % 60)
+
+
+def _upload_todo_priority(item):
+    """上传排序：上次中断遗留的 pending 记录优先（越早写入越先重传），其余保持原顺序。
+
+    state 为 sync_files 旧记录（无记录时为空 dict）。旧实现纯按目录遍历顺序上传，
+    刚被重启打断的大视频会排在几十张图片后面，表现为“pending 一直不动”。
+    """
+    state = item[3] if len(item) > 3 and isinstance(item[3], dict) else {}
+    if state.get("status") == "pending":
+        return (0, float(state.get("ts") or 0))
+    return (1, 0.0)
+
+
+def _migrate_legacy_retention(cfg):
+    """把旧版按天保留配置迁移为按小时；旧键不进入新配置。"""
+    out = dict(cfg or {})
+    for old_k, new_k in (("local_retention_days", "local_retention_hours"),
+                         ("record_retention_days", "record_retention_hours")):
+        old_v = out.pop(old_k, None)
+        if new_k not in out and old_v is not None:
+            try:
+                out[new_k] = max(0, int(old_v or 0) * 24)
+            except Exception:
+                pass
+    return out
 
 
 def in_upload_window(window, now=None):
@@ -140,8 +167,11 @@ def normalize_config(cfg):
     （比如把上限从 7200 改成 600 之前的 7200）会原样生效 —— 之前
     upload_timeout=7200 就是这么绕过 600 上限的。
     """
+    # 兼容旧版「按天」配置：local_retention_days/record_retention_days 换算为小时；
+    # 只有新键缺失时才换算，避免新键已有值时被旧键覆盖。
+    raw = _migrate_legacy_retention(cfg)
     out = dict(DEFAULT_CONFIG)
-    out.update({k: v for k, v in (cfg or {}).items() if k in DEFAULT_CONFIG and v is not None})
+    out.update({k: v for k, v in raw.items() if k in DEFAULT_CONFIG and v is not None})
     for k in ("enabled", "delete_local"):
         out[k] = _as_bool(out.get(k))
     try:
@@ -157,13 +187,13 @@ def normalize_config(cfg):
     except Exception:
         out["upload_timeout"] = DEFAULT_CONFIG["upload_timeout"]
     try:
-        out["local_retention_days"] = max(0, min(_MAX_RETENTION_DAYS, int(out.get("local_retention_days") or 0)))
+        out["local_retention_hours"] = max(0, min(_MAX_RETENTION_HOURS, int(out.get("local_retention_hours") or 0)))
     except Exception:
-        out["local_retention_days"] = DEFAULT_CONFIG["local_retention_days"]
+        out["local_retention_hours"] = DEFAULT_CONFIG["local_retention_hours"]
     try:
-        out["record_retention_days"] = max(0, min(_MAX_RETENTION_DAYS, int(out.get("record_retention_days") or 0)))
+        out["record_retention_hours"] = max(0, min(_MAX_RETENTION_HOURS, int(out.get("record_retention_hours") or 0)))
     except Exception:
-        out["record_retention_days"] = DEFAULT_CONFIG["record_retention_days"]
+        out["record_retention_hours"] = DEFAULT_CONFIG["record_retention_hours"]
     try:
         out["upload_speed_limit"] = max(0, min(_MAX_SPEED_LIMIT, int(out.get("upload_speed_limit") or 0)))
     except Exception:
@@ -230,6 +260,10 @@ class CloudSync:
         self._progress = {"done": 0, "total": 0, "name": "", "err": ""}
         self._logs = []              # [(id, ts, level, text)] 最近 50 条
         self._log_seq = 0            # 日志自增 id，供前端增量轮询
+        # 持久化同步日志：之前只看内存 50 条，服务重启即丢，排查“为什么没同步”时没有历史证据。
+        self._log_file = os.path.join(
+            os.environ.get("BILI_DL_LOG_DIR") or os.path.join(base_dir, "logs"),
+            "sync.log")
         self._fresh = {}             # path|dir -> 标记时间（下载完成后跳过 settle 等待）
         self._session_id = uuid.uuid4().hex[:8]  # 进程实例 ID，前端据此识别重启并重置日志游标
         self._force_scan = False     # 「立即扫描」一次性强制标志：即使 enabled=false 也扫一轮
@@ -238,7 +272,6 @@ class CloudSync:
 
     # ---------------------------- 配置 ----------------------------
     def _load(self):
-        cfg = dict(DEFAULT_CONFIG)
         with self._lock:
             # 数据库（sync_config 表）是唯一存储。旧版 sync.json 的导入由
             # db.init_db() 在启动时一次性完成并删除文件，这里不再回落读文件。
@@ -247,11 +280,9 @@ class CloudSync:
                 stored = db.load_sync_config()
             except Exception as e:
                 self._log("warn", "读取同步配置失败（数据库）：%s" % e)
-            if isinstance(stored, dict):
-                for k, v in stored.items():
-                    if k in DEFAULT_CONFIG and v is not None:
-                        cfg[k] = v
-        return normalize_config(cfg)
+        # 把整份 stored 交给 normalize_config：它同时负责旧「天」→「小时」迁移、
+        # 默认值补齐和范围收敛。
+        return normalize_config(stored if isinstance(stored, dict) else {})
 
     def _save(self, cfg):
         with self._lock:
@@ -270,6 +301,7 @@ class CloudSync:
 
     def _update_config_locked(self, patch):
         """假设调用方已持有 self._lock。"""
+        patch = _migrate_legacy_retention(patch)
         cfg = self._load()
         for k, v in (patch or {}).items():
             if k in DEFAULT_CONFIG and v is not None:
@@ -331,8 +363,26 @@ class CloudSync:
         with self._lock:
             self._log_seq += 1
             self._logs.append((self._log_seq, time.time(), level, str(text)[:500]))
-            if len(self._logs) > 50:
-                del self._logs[:-50]
+            if len(self._logs) > 200:
+                del self._logs[:-200]
+            try:
+                os.makedirs(os.path.dirname(self._log_file), exist_ok=True)
+                try:
+                    if os.path.getsize(self._log_file) > 2 * 1024 * 1024:
+                        _bak = self._log_file + ".1"
+                        try:
+                            os.remove(_bak)
+                        except OSError:
+                            pass
+                        os.replace(self._log_file, _bak)
+                except OSError:
+                    pass
+                with open(self._log_file, "a", encoding="utf-8") as _f:
+                    _f.write("%s [%s] %s\n" % (
+                        time.strftime("%Y-%m-%d %H:%M:%S"),
+                        str(level or "info").upper(), str(text)[:500]))
+            except Exception:
+                pass
 
     def _roots(self):
         try:
@@ -409,16 +459,29 @@ class CloudSync:
                 "last_error": (self._last.get("error") or "")[:200]}
 
     def export_logs(self):
-        """导出内存环形缓冲中的全部日志（不是当前 DOM 的 300 行）。"""
-        with self._lock:
-            rows = list(self._logs)
+        """导出同步日志：优先读取落盘的 logs/sync.log（跨重启保留，最多 8MB）。"""
         lines = ["# bilibili-downloader 网盘同步日志",
                  "# session=%s  导出时间=%s" % (
                      self._session_id, time.strftime("%Y-%m-%d %H:%M:%S")), ""]
-        for i, t, lv, tx in rows:
-            lines.append("[%s] [%-5s] %s" % (
-                time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)),
-                str(lv).upper(), tx))
+        body = ""
+        try:
+            if os.path.isfile(self._log_file):
+                with open(self._log_file, "rb") as f:
+                    size = os.path.getsize(self._log_file)
+                    if size > 8 * 1024 * 1024:
+                        f.seek(size - 8 * 1024 * 1024)
+                    body = f.read().decode("utf-8", "replace")
+        except OSError:
+            body = ""
+        if body:
+            lines.append(body.rstrip("\n"))
+        else:
+            with self._lock:
+                rows = list(self._logs)
+            for i, t, lv, tx in rows:
+                lines.append("[%s] [%-5s] %s" % (
+                    time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)),
+                    str(lv).upper(), tx))
         return "\n".join(lines) + "\n"
 
     def is_running(self):
@@ -602,23 +665,29 @@ class CloudSync:
                     stat["skipped"] += 1
                     continue
                 todo.append((root, path, st, state))
+            # 上次被中断的 pending 文件优先续传，避免大文件排在许多小图之后干等
+            todo.sort(key=_upload_todo_priority)
             stat["found"] = len(todo)
 
-            for root, path, st, state in todo[:_MAX_UPLOADS_PER_SCAN]:
+            _todo_slice = todo[:_MAX_UPLOADS_PER_SCAN]
+            # 同一轮扫描内，同一远端目录只确认/创建一次（否则每个文件都做一次远端 mkdir 检查）
+            ensured_dirs = set()
+            for _idx, (root, path, st, state) in enumerate(_todo_slice):
                 if self._stop.is_set():
                     break
                 # 单轮总时限：一个 2GB 文件卡满 upload_timeout 也不能拖死整轮扫描。
                 if time.time() - t0 > _SCAN_TIME_BUDGET:
+                    _left = max(0, len(_todo_slice) - _idx)
                     self._log("info", "本轮同步达到 %ds 时限，剩余 %d 个文件下轮继续"
-                              % (_SCAN_TIME_BUDGET, _MAX_UPLOADS_PER_SCAN))
+                              % (_SCAN_TIME_BUDGET, _left))
                     break
                 # 实时进度：前端据此显示「同步中 3/9 · 文件名」
-                todo_len = len(todo[:_MAX_UPLOADS_PER_SCAN])
+                todo_len = len(_todo_slice)
                 self._progress = {"done": stat["uploaded"] + stat["failed"],
                                   "total": todo_len,
                                   "name": os.path.basename(path)[:60], "err": ""}
                 try:
-                    if self._upload_one(cfg, root, path, st, state):
+                    if self._upload_one(cfg, root, path, st, state, ensured_dirs):
                         stat["uploaded"] += 1
                     else:
                         stat["failed"] += 1
@@ -714,7 +783,7 @@ class CloudSync:
                     continue
                 yield path, st
 
-    def _upload_one(self, cfg, root, path, st, state):
+    def _upload_one(self, cfg, root, path, st, state, ensured_dirs=None):
         prev_state = dict(state or {})  # 调用方传入的旧状态（写 pending 之前），用于判断内容是否变化
         rel = os.path.relpath(path, root).replace(os.sep, "/")
         remote_dir = (cfg.get("remote_dir") or REMOTE_DEFAULT).strip("/")
@@ -723,8 +792,12 @@ class CloudSync:
         self._db.sync_upsert(path, st.st_size, st.st_mtime, "pending",
                              remote_file, "", attempts)
         try:
-            if not self._ensure_remote_dir(cfg, os.path.dirname(remote_file)):
-                raise RuntimeError("创建远端目录失败")
+            _rdir = os.path.dirname(remote_file)
+            if ensured_dirs is None or _rdir not in ensured_dirs:
+                if not self._ensure_remote_dir(cfg, _rdir):
+                    raise RuntimeError("创建远端目录失败")
+                if ensured_dirs is not None:
+                    ensured_dirs.add(_rdir)
             # 拿重负载闸门后再真正上传（含 MD5 计算 + 网络传输）。
             # 与下载任务共享额度：下载在跑时上传会让行，反之亦然。
             _heavy = None
@@ -748,11 +821,11 @@ class CloudSync:
                                  remote_file, "", 0)  # 成功后清零失败计数
             self._log("info", f"已上传 {rel} → {APPS_ROOT}/{remote_file}")
             # 保留 0 天 = 传完立即删（旧行为）；>0 交给本轮末尾的清理阶段按时间裁。
-            # 录播文件按 record_retention_days 判断是否立即删。
+            # 录播文件按 record_retention_hours 判断是否立即删。
             if cfg.get("delete_local"):
                 _is_rec = self._is_record_path(path)
-                _limit = int(cfg.get("record_retention_days") if _is_rec
-                             else cfg.get("local_retention_days") or 0)
+                _limit = int((cfg.get("record_retention_hours") if _is_rec
+                              else cfg.get("local_retention_hours")) or 0)
                 if _limit <= 0:
                     self._try_delete_local(cfg, [root], path, st, rel)
             return True
@@ -805,6 +878,12 @@ class CloudSync:
             self._delete_retry.add(path)
             self._log("warn", f"删除本地文件失败 {rel}（下一轮重试）：{e}")
             return False
+        # 本地文件已删除：同步记录一并清掉。否则下一轮清理仍会拿到这些「文件不存在」
+        # 的旧记录占满单轮 200 条名额，导致后面的文件永远轮不到删除（且「已同步」计数虚高）。
+        try:
+            self._db.sync_delete_paths([path])
+        except Exception:
+            pass
         _why = f"（{why}）" if why else ""
         self._log("info", f"已删除本地文件 {rel}{_why}")
         # 清理变空的父目录，但只清到「B站昵称」这一层（相对 _base 的第一段）为止：
@@ -836,19 +915,26 @@ class CloudSync:
         以 sync_files.ts（最后一次成功上传的时间戳）为准，不用文件 mtime ——
         文件可能是很久以前创建的、今天才传上去，按 mtime 会立刻被删。
 
-        录播文件（路径含 /录播/）用 record_retention_days，其余用 local_retention_days。
+        录播文件（路径含 /录播/）用 record_retention_hours，其余用 local_retention_hours。
         两者共享 delete_local 开关。
+
+        0 天 = 上传完成即可删（包括配置变更前已 done 的存量文件）；
+        旧逻辑把 <=0 当成「不启用清理」跳过，并且查询截止时间取了两个保留期的
+        最大值，导致「普通 0 天 + 录播 1 天」时新上传的普通文件既不在查询范围、
+        又因 0 天被跳过，永远不会删。
         """
         if not cfg.get("delete_local"):
             return 0
-        retention = int(cfg.get("local_retention_days") or 0)
-        rec_retention = int(cfg.get("record_retention_days") or 0)
-        # 两种保留天数都为 0（立即删已在 _upload_one 处理）时，这里无事可做
-        if retention <= 0 and rec_retention <= 0:
-            return 0
-        # 取较宽松的 cutoff 查一次，再按路径细分（避免漏掉录播 vs 普通各自的天数）
-        max_retention = max(retention, rec_retention)
-        cutoff = time.time() - max_retention * 86400
+        retention = int(cfg.get("local_retention_hours") or 0)
+        rec_retention = int(cfg.get("record_retention_hours") or 0)
+        now = time.time()
+        if retention <= 0 or rec_retention <= 0:
+            # 只要有一种类型是 0 小时，就需要把全部 done 记录纳入候选（按行再细分）
+            cutoff = now
+        else:
+            # 取较早到期的天数查询，再按路径细分；用 min 而不是 max，
+            # 否则短保留期的文件会被长保留期的截止时间漏掉
+            cutoff = now - min(retention, rec_retention) * 3600
         try:
             rows = self._db.sync_done_before(cutoff)
         except Exception as e:
@@ -860,13 +946,12 @@ class CloudSync:
             if not path or not os.path.isfile(path):
                 continue          # 本地已经没了，无需处理
             is_record = self._is_record_path(path)
-            day_limit = rec_retention if is_record else retention
-            if day_limit <= 0:
-                continue          # 该类型不启用按天数清理
-            # 该文件的实际上传时间是否已满它对应类型的天数
+            hour_limit = rec_retention if is_record else retention
+            # 该文件的实际上传时间是否已满它对应类型的小时数
             ts = float(r.get("ts") or 0)
-            if ts > time.time() - day_limit * 86400:
-                continue          # 还没满对应类型的天数
+            # 0 小时：已上传完成（done）即可删；>0 小时：必须满对应小时数
+            if hour_limit > 0 and ts > time.time() - hour_limit * 3600:
+                continue          # 还没满对应类型的小时数
             try:
                 st = os.stat(path)
             except OSError:
@@ -877,10 +962,10 @@ class CloudSync:
                 continue
             kind = "录播" if is_record else "普通"
             if self._try_delete_local(cfg, roots, path, st, os.path.basename(path),
-                                      why=f"{kind}上传完成已满 {day_limit} 天"):
+                                      why=f"{kind}上传完成已满 {hour_limit} 小时"):
                 removed += 1
         if removed:
-            self._log("info", "按保留天数清理本地文件 %d 个（普通 %d 天 / 录播 %d 天）"
+            self._log("info", "按保留小时清理本地文件 %d 个（普通 %d 小时 / 录播 %d 小时）"
                       % (removed, retention, rec_retention))
         return removed
 
@@ -893,7 +978,9 @@ class CloudSync:
         核对。每轮限量，避免表很大时拖慢扫描。
         """
         try:
-            paths = self._db.sync_all_paths(limit=_MAX_CLEANUP_PER_SCAN)
+            # 全量核对：以前只取最新 200 条（ORDER BY ts DESC），较早被手动删除的文件
+            # 永远轮不到检查，残留记录越积越多。
+            paths = self._db.sync_all_paths(limit=0)
         except Exception as e:
             self._log("warn", "查询同步记录失败：%s" % str(e)[:200])
             return 0
@@ -947,8 +1034,8 @@ class CloudSync:
                     "请确认文件存在且可被 Python 导入")
         key, sec = self._app_credentials()
         if not key or not sec:
-            return ("未配置百度网盘应用凭据：请在程序目录下创建 .baidu_app.json "
-                    "（JSON 内含 api_key 与 secret_key 两个字段，文件权限 600），"
+            return ("未配置百度网盘应用凭据：请在 data/ 目录下创建 .baidu_app.json "
+                    "（兼容旧版程序目录；JSON 内含 api_key 与 secret_key 两个字段，文件权限 600），"
                     "或设置环境变量 BILI_DL_BAIDU_KEY 与 BILI_DL_BAIDU_SECRET")
         return ""
 
@@ -957,20 +1044,31 @@ class CloudSync:
         if _blblbdy is None:
             return None
         cfg = cfg or self._load()
+        _timeout = int(cfg.get("upload_timeout") or 120)
+        def _file_sig(p):
+            try:
+                _st = os.stat(p)
+                return (int(_st.st_mtime_ns), int(_st.st_size))
+            except OSError:
+                return (0, 0)
+        # 缓存键必须包含超时与凭据文件签名：否则改 upload_timeout / 备份导入新 token
+        # 后仍复用旧客户端（旧超时或旧 token），表现为设置没生效/同步失败。
+        _token_file = self.credential_path(".blblbdy_token.json")
+        _app_file = self.credential_path(".baidu_app.json")
         ck = (self.base_dir, self.app_dir_name(cfg),
-              int(cfg.get("upload_speed_limit") or 0))
+              int(cfg.get("upload_speed_limit") or 0), _timeout,
+              _file_sig(_token_file), _file_sig(_app_file))
         cached = getattr(self, "_client_cache", None)
         if cached and cached[0] == ck and cached[1] is not None:
             return cached[1]
         key, sec = self._app_credentials()
         cli = None
         if key and sec:
-            token_file = self.credential_path(".blblbdy_token.json")
             try:
                 cli = _blblbdy.Blblbdy(
-                    key, sec, token_file=token_file,
+                    key, sec, token_file=_token_file,
                     app_dir_name=self.app_dir_name(cfg),
-                    timeout=int(cfg.get("upload_timeout") or 120),
+                    timeout=_timeout,
                     speed_limit=int(cfg.get("upload_speed_limit") or 0),
                     log=lambda lv, m: self._log(lv if lv in ("info", "warn", "error") else "info", m))
             except Exception as e:
@@ -1015,9 +1113,20 @@ class CloudSync:
         def _progress(done, total, name):
             self._progress = {"done": done, "total": total, "name": name, "err": ""}
 
+        # 续传状态文件：按远端路径固定命名放在 data/.cache/upload_resume/，
+        # 进程重启/网络失败后同一文件可跳过已传分片（uploadid 失效时自动回退全新上传）。
+        resume_path = None
+        try:
+            data_dir = getattr(db, "_DATA_DIR", "") or ""
+            if data_dir and remote_file:
+                resume_path = os.path.join(
+                    data_dir, ".cache", "upload_resume",
+                    hashlib.sha1(str(remote_file).encode("utf-8")).hexdigest()[:24] + ".json")
+        except Exception:
+            resume_path = None
         try:
             cli.upload(local_path, remote_file, timeout=timeout,
-                       on_progress=_progress)
+                       on_progress=_progress, resume_path=resume_path)
             return True, ""
         except Exception as e:
             return False, str(e)[:300] or "上传失败"

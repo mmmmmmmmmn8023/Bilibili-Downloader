@@ -65,7 +65,8 @@ class QrMixin:
         with _qr_lock:
             expected = st.get("qrcode_key") or ""
             expires = float(st.get("expires_at") or 0)
-        if expected and key != expected:
+        # 必须存在本轮生成的 key 且完全一致；旧逻辑 expected 为空时直接放行任意 key。
+        if not expected or key != expected:
             self._json({"ok": False, "error": "二维码已失效，请重新生成"})
             return
         if expires and time.time() > expires:

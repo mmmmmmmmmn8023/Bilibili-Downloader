@@ -10,6 +10,7 @@
 # GET 路由表
 GET_ROUTES = {
     "/api/health": "_api_health",
+    "/api/overview": "_api_overview",
     "/api/me": "_api_me",
     "/api/search": "_api_search",
     "/api/videos": "_api_videos",
@@ -27,6 +28,7 @@ GET_ROUTES = {
     "/api/video_page_counts": "_api_video_page_counts",
     "/api/video_infos": "_api_video_infos",
     "/api/auto/log": "_api_auto_log",
+    "/api/auto/log/export": "_api_auto_log_export",
     "/api/logs/download": "_api_logs_download",
     "/api/qr/status": "_api_qr_status",
     "/api/sync/status": "_api_sync_status",

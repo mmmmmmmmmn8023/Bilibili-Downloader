@@ -17,6 +17,7 @@ let pollTimer = null;      // 轮询定时器
 let downloadedItems = new Set();  // 已下载记录：{data-dyid}|{bvid} 键集合
 let autoUpList = [];              // 监控UP主列表 [{uid, name, enabled}]（自动化下载弹窗共用）
 const dlInflightKeys = new Set(); // 提交下载请求中的目标，防双击/请求中断后重复提交
+const dlSubmitFailedKeys = new Set(); // 静默提交失败的目标键（批量下载据此保留勾选）
 const doneTasksNoMappingHandled = new Set(); // 已处理过的「无本地映射」终态任务（重载前提交的任务）
 
 function markDownloaded(dataDyid, bvid) {
@@ -104,13 +105,14 @@ function _apiToken() {
 window.fetch = async function (url, options) {
   let path = "";
   try { path = new URL(String(url), location.href).pathname; } catch (e) {}
+  let opts = options;
   if (path.indexOf("/api/") === 0) {
     const tok = _apiToken();
     if (tok) {
-      options = options || {};
-      const h = new Headers(options.headers || {});
+      opts = opts || {};
+      const h = new Headers(opts.headers || {});
       if (!h.has("X-Access-Token")) h.set("X-Access-Token", tok);
-      options = Object.assign({}, options, { headers: h });
+      opts = Object.assign({}, opts, { headers: h });
     }
   }
   const gated = _isBiliGateUrl(url);
@@ -122,7 +124,42 @@ window.fetch = async function (url, options) {
       need_bili_login: true,
     }), { status: 412, headers: { "Content-Type": "application/json" } });
   }
-  const resp = await _nativeFetch(url, options);
+  const method = String((opts && opts.method) || "GET").toUpperCase();
+  const isApiGet = path.indexOf("/api/") === 0 && (method === "GET" || method === "HEAD");
+  // 后端重启/部署期间 nginx 会返回 502/503/504（HTML 错误页）或连接被拒。GET 请求短暂重试，
+  // 避免正在翻页/「下载 UP 全部」时直接中断；POST 不自动重试以免重复提交。
+  const retryDelays = isApiGet ? [600, 1200, 1800, 2400, 3000] : [];
+  let resp = null;
+  for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+    try {
+      const r = await _nativeFetch(url, opts);
+      if (isApiGet && (r.status === 502 || r.status === 503 || r.status === 504) && attempt < retryDelays.length) {
+        try { if (r.body && r.body.cancel) r.body.cancel(); } catch (e) {}
+        await new Promise((res) => setTimeout(res, retryDelays[attempt]));
+        continue;
+      }
+      resp = r;
+      break;
+    } catch (e) {
+      if (isApiGet && attempt < retryDelays.length) {
+        await new Promise((res) => setTimeout(res, retryDelays[attempt]));
+        continue;
+      }
+      if (isApiGet) {
+        return new Response(JSON.stringify({
+          error: "服务暂时不可用（无法连接后端），可能正在重启，请稍后重试",
+          __http_html: true, __status: 0,
+        }), { status: 503, headers: { "Content-Type": "application/json; charset=utf-8" } });
+      }
+      throw e;
+    }
+  }
+  if (!resp) {
+    return new Response(JSON.stringify({
+      error: "服务暂时不可用，可能正在重启，请稍后重试",
+      __http_html: true, __status: 503,
+    }), { status: 503, headers: { "Content-Type": "application/json; charset=utf-8" } });
+  }
   // token 失效/未登录：清 token 并弹登录门，避免把 401 响应当正常数据处理。
   // /api/login 自身的 401 是「账号或密码错误」，由 submitLogin 显示错误，不弹登录门。
   if (resp.status === 401 && path.indexOf("/api/login") === -1) {
@@ -138,6 +175,24 @@ window.fetch = async function (url, options) {
       if (d && d.need_bili_login) _biliGatePrompt();
     } catch (e) {}
   }
+  // API 返回非 JSON 的错误页（nginx 502/504 HTML 等）：转成 JSON 错误，
+  // 避免调用方 resp.json() 抛 "Unexpected token '<' ... is not valid JSON"。
+  if (!resp.ok && path.indexOf("/api/") === 0 && path !== "/api/logs/download") {
+    const ct = (resp.headers.get("content-type") || "").toLowerCase();
+    if (!ct.includes("json")) {
+      let msg;
+      if (resp.status === 502 || resp.status === 503 || resp.status === 504) {
+        msg = "服务暂时不可用（HTTP " + resp.status + "），可能正在重启，请稍后重试";
+      } else if (resp.status === 413) {
+        msg = "请求内容过大（HTTP 413）";
+      } else {
+        msg = "服务返回异常（HTTP " + resp.status + "），请稍后重试";
+      }
+      return new Response(JSON.stringify({ error: msg, __http_html: true, __status: resp.status }), {
+        status: resp.status, headers: { "Content-Type": "application/json; charset=utf-8" }
+      });
+    }
+  }
   return resp;
 };
 
@@ -146,6 +201,8 @@ window.fetch = async function (url, options) {
 async function initApp() {
   // 先同步服务端下载偏好（唯一权威），确保 _dlTypes 读到的是服务端值
   await syncDownloadPrefs();
+  // 同步自动下载监控列表：用户卡片的「监控」按钮需要与服务端一致，不能等打开弹窗才加载
+  if (typeof refreshAutoUids === "function") await refreshAutoUids();
   // 1. 先从localStorage读取
   const saved = _lsGet("bilibili_sessdata");
   if (saved) {

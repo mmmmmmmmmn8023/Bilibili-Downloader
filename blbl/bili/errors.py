@@ -105,6 +105,8 @@ def _classify_error(e):
     low = msg.lower()
     if "timed out" in low or "timeout" in low:
         return "TIMEOUT", "请求超时（网络较慢或 CDN 不稳定）"
+    if "磁盘空间不足" in msg or "no space left on device" in low or "enospc" in low:
+        return "DISK", "磁盘空间不足，已中止下载（请清理磁盘后重试）"
     if "could not connect" in low or "connection refused" in low:
         return "CONN", "连接被拒绝（CDN 节点不可达）"
     if "no such file" in low or "视频流文件不存在" in msg:

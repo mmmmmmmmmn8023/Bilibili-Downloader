@@ -27,11 +27,56 @@ _wbi_lock = threading.Lock()
 # 只允许一个线程去网络拉 WBI key；其余线程立刻降级返回旧值而不是排队等网络。
 _wbi_fetch_lock = threading.Lock()
 
+# 浏览器指纹 Cookie 缓存：buvid3/buvid4 不需要每个 API 实例都打一次 spi 接口。
+_FP_CACHE = {"ts": 0.0, "b3": "", "b4": ""}
+_FP_LOCK = threading.Lock()
+_FP_TTL = 6 * 3600
+# 登录 Cookie（DedeUserID 等）缓存：按 SESSDATA 哈希短缓存，避免每个实例都打 nav。
+_LOGIN_COOKIE_CACHE = {}
+_LOGIN_COOKIE_LOCK = threading.Lock()
+_LOGIN_COOKIE_TTL = 600
+
+# 全局 B站风控冷却：412 / -352 / -412 / -509 / -799 等触发后，短时间暂停所有
+# BilibiliAPI 请求，避免自动检查、下载、批量查询多路并发继续轰接口加深风控。
+_BILI_COOLDOWN_LOCK = threading.Lock()
+_BILI_COOLDOWN_UNTIL = 0.0
+_BILI_COOLDOWN_STREAK = 0
+
+
+def bili_cooldown_remaining():
+    """剩余风控冷却秒数（0 表示未冷却）。"""
+    with _BILI_COOLDOWN_LOCK:
+        return max(0.0, _BILI_COOLDOWN_UNTIL - time.time())
+
+
+def bili_batch_workers(default=3):
+    """批量查询并发数：风控后自动降为 1；冷却结束且首个请求成功再恢复。"""
+    with _BILI_COOLDOWN_LOCK:
+        if _BILI_COOLDOWN_STREAK > 0 or time.time() < _BILI_COOLDOWN_UNTIL:
+            return 1
+        return int(default)
+
+
+def _bili_note_rate_limit():
+    global _BILI_COOLDOWN_UNTIL, _BILI_COOLDOWN_STREAK
+    with _BILI_COOLDOWN_LOCK:
+        _BILI_COOLDOWN_STREAK += 1
+        secs = min(300, 60 * (2 ** min(_BILI_COOLDOWN_STREAK - 1, 2)))
+        _BILI_COOLDOWN_UNTIL = max(_BILI_COOLDOWN_UNTIL, time.time() + secs)
+        return secs
+
+
+def _bili_note_success():
+    global _BILI_COOLDOWN_STREAK
+    with _BILI_COOLDOWN_LOCK:
+        if time.time() >= _BILI_COOLDOWN_UNTIL:
+            _BILI_COOLDOWN_STREAK = 0
+
 
 class ClientMixin:
     """http 内核：会话初始化 / cookies / WBI 签名 / _api_get。"""
 
-    def __init__(self, sessdata="", proxy="", speed_limit=0):
+    def __init__(self, sessdata="", proxy=None, speed_limit=0):
         """
         sessdata: B站 SESSDATA cookie 值
         proxy: HTTP 代理地址，如 http://127.0.0.1:7890
@@ -45,6 +90,9 @@ class ClientMixin:
         self.session = requests.Session(impersonate="chrome", verify=RUNTIME.verify_ssl,
                                           curl_options={CurlOpt.HTTP_VERSION: 2})
         self.session.headers.update(DEFAULT_HEADERS)
+        # 代理：显式传空串表示强制不走代理；不传（None）则使用运行期全局配置
+        if proxy is None:
+            proxy = RUNTIME.proxy
         # 代理设置（如配置了 proxy 则生效）
         if proxy and proxy.strip():
             self.session.proxies = {"http": proxy.strip(), "https": proxy.strip()}
@@ -56,22 +104,52 @@ class ClientMixin:
 
     def _init_fingerprint_cookies(self):
         """获取 buvid3/buvid4 等浏览器指纹 cookie，绕过B站风控"""
-        try:
-            resp = self.session.get(
-                "https://api.bilibili.com/x/frontend/finger/spi", timeout=10, verify=RUNTIME.verify_ssl
-            )
-            data = resp.json()
-            if data.get("code") == 0 and data.get("data"):
-                self.session.cookies.set("buvid3", data["data"]["b_3"], domain=".bilibili.com")
-                self.session.cookies.set("buvid4", data["data"]["b_4"], domain=".bilibili.com")
-        except Exception:
-            pass  # 获取失败不阻塞，后续请求可能仍能工作
+        now = time.time()
+        with _FP_LOCK:
+            b3, b4 = _FP_CACHE["b3"], _FP_CACHE["b4"]
+            fresh = bool(b3 and (now - _FP_CACHE["ts"]) < _FP_TTL)
+        if not fresh and bili_cooldown_remaining() <= 0:
+            fetched_b3 = fetched_b4 = ""
+            try:
+                resp = self.session.get(
+                    "https://api.bilibili.com/x/frontend/finger/spi", timeout=10, verify=RUNTIME.verify_ssl
+                )
+                data = resp.json()
+                if data.get("code") == 0 and data.get("data"):
+                    fetched_b3 = str(data["data"].get("b_3") or "")
+                    fetched_b4 = str(data["data"].get("b_4") or "")
+            except Exception:
+                fetched_b3 = fetched_b4 = ""
+            if fetched_b3 and fetched_b4:
+                b3, b4 = fetched_b3, fetched_b4
+                with _FP_LOCK:
+                    _FP_CACHE.update({"ts": now, "b3": b3, "b4": b4})
+            # 失败时沿用旧缓存（如果还有），不阻塞后续请求
+        if b3:
+            self.session.cookies.set("buvid3", b3, domain=".bilibili.com")
+        if b4:
+            self.session.cookies.set("buvid4", b4, domain=".bilibili.com")
         # 生成其他辅助 cookie
         self.session.cookies.set("b_lsid", uuid.uuid4().hex[:24].upper(), domain=".bilibili.com")
         self.session.cookies.set("_uuid", str(uuid.uuid4()), domain=".bilibili.com")
 
     def _init_login_cookies(self):
         """从 nav 接口提取完整登录 Cookie（DedeUserID 等），提高API成功率"""
+        try:
+            ck = hashlib.sha256(str(self.sessdata or "").encode("utf-8")).hexdigest()[:32]
+        except Exception:
+            ck = ""
+        if ck:
+            with _LOGIN_COOKIE_LOCK:
+                hit = _LOGIN_COOKIE_CACHE.get(ck)
+            if hit and (time.time() - hit[0]) < _LOGIN_COOKIE_TTL:
+                for k, v in (hit[1] or {}).items():
+                    self.session.cookies.set(k, v, domain=".bilibili.com")
+                return
+        # 风控冷却期内不要再用 spi/nav 初始化请求继续轰 B站；先用现有 SESSDATA 继续，
+        # 等冷却结束后的新实例再补全登录 Cookie。
+        if bili_cooldown_remaining() > 0:
+            return
         try:
             resp = self.session.get(
                 "https://api.bilibili.com/x/web-interface/nav", timeout=10, verify=RUNTIME.verify_ssl
@@ -80,10 +158,21 @@ class ClientMixin:
             if data.get("code") == 0 and data.get("data"):
                 d = data["data"]
                 mid = str(d.get("mid", ""))
+                cookie_vals = {}
                 if mid:
                     self.session.cookies.set("DedeUserID", mid, domain=".bilibili.com")
                     self.session.cookies.set("DedeUserID__ckMd5", d.get("mid_md5", ""), domain=".bilibili.com")
                     self.session.cookies.set("sid", mid, domain=".bilibili.com")
+                    cookie_vals = {
+                        "DedeUserID": mid,
+                        "DedeUserID__ckMd5": str(d.get("mid_md5", "") or ""),
+                        "sid": mid,
+                    }
+                if ck and cookie_vals:
+                    with _LOGIN_COOKIE_LOCK:
+                        if len(_LOGIN_COOKIE_CACHE) >= 32:
+                            _LOGIN_COOKIE_CACHE.clear()
+                        _LOGIN_COOKIE_CACHE[ck] = (time.time(), cookie_vals)
                 # 刷新WBI密钥缓存（持锁，与 _get_wbi_keys 互斥）
                 global _wbi_keys, _wbi_keys_time
                 if d.get("wbi_img"):
@@ -196,6 +285,10 @@ class ClientMixin:
         两者都保留 status=NNN 字样，便于 _classify_error 归类成 HTTP 4xx/5xx
         （不同状态码的可恢复性完全不同：412 风控可重试，403/452 不可重试）。
         """
+        _rem = bili_cooldown_remaining()
+        if _rem > 0:
+            # 冷却中直接失败，不再发网络请求；错误文案带 code=-352 让 _classify_error 归为可重试
+            raise Exception(f"B站风控冷却中（code=-352，剩余 {int(_rem)} 秒），请稍后重试")
         # 合并默认头和额外头（curl_cffi 不会自动合并 session headers 和传入的 headers）
         headers = dict(DEFAULT_HEADERS)
         if extra_headers:
@@ -203,15 +296,24 @@ class ClientMixin:
         resp = self.session.get(url, params=params, headers=headers, timeout=15, verify=RUNTIME.verify_ssl)
         ct = resp.headers.get("content-type", "")
         status = resp.status_code
+        if status in (412, 429):
+            secs = _bili_note_rate_limit()
+            raise Exception(f"服务器返回异常 (status={status})，已触发风控冷却 {secs} 秒，请稍后重试")
         if status != 200:
             raise Exception(f"服务器返回异常 (status={status})，可能是请求过于频繁或该接口已受限")
         if "json" not in ct:
             # B站 风控时常用 200 + HTML 验证页返回，content-type 不是 json。
             # 单独报出来，避免被误判成「接口返回空数据」而走无意义的降级重试。
+            secs = _bili_note_rate_limit()
             raise Exception(
                 f"响应不是 JSON (status={status}, content-type={ct or '空'})，"
-                f"通常是触发了 B站 风控验证页，请稍后重试或更换网络/代理"
+                f"通常是触发了 B站 风控验证页，已触发风控冷却 {secs} 秒，请稍后重试或更换网络/代理"
             )
-        return resp.json()
+        data = resp.json()
+        if isinstance(data, dict) and data.get("code") in (-352, -412, -509, -799):
+            _bili_note_rate_limit()
+        else:
+            _bili_note_success()
+        return data
 
-__all__ = ['ClientMixin']
+__all__ = ['ClientMixin', 'bili_cooldown_remaining', 'bili_batch_workers']

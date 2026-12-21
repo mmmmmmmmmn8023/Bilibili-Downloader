@@ -1,6 +1,10 @@
 // ==================== 搜索 ====================
 
 let _searchTimer = null;  // 0.5s 防抖，避免快速连击搜索
+// 请求序号：翻页/切筛选连点时丢弃过期响应，避免慢请求覆盖新页面
+let dynReqSeq = 0;
+let videoReqSeq = 0;
+let searchSeq = 0;      // 搜索请求序号：快速连续搜索时丢弃过期响应
 
 // 从输入里提取 UID：纯数字，或 space.bilibili.com/123 之类的主页链接。
 // 规则必须与服务端 BilibiliAPI.parse_uid 保持一致，否则前端放行、后端报错。
@@ -34,7 +38,7 @@ function renderUserCandidates(keyword, candidates) {
     const name = escapeHtml(u.name || ("UID:" + uid));
     const init = escapeHtml((u.name || "?").slice(0, 1));
     const avatar = u.face
-      ? `<img class="uc-avatar" src="${escapeAttr(u.face)}" loading="lazy"
+      ? `<img class="uc-avatar" src="${escapeAttr(u.face)}" alt="" loading="lazy"
               onerror="this.style.display='none';var p=this.nextElementSibling;if(p)p.style.display='flex';">
          <span class="uc-avatar uc-avatar-fb" style="display:none;">${init}</span>`
       : `<span class="uc-avatar uc-avatar-fb">${init}</span>`;
@@ -77,6 +81,7 @@ let bvResultVideos = [];   // 当前 BV 结果集的镜像，供勾选/下载回
 
 async function showVideosByBvids(bvids) {
   const btn = document.getElementById("searchBtn");
+  const seq = ++searchSeq;
   document.getElementById("userCard").style.display = "none";
   document.getElementById("tabs").style.display = "none";
   const content = document.getElementById("content");
@@ -90,6 +95,7 @@ async function showVideosByBvids(bvids) {
     const url = `/api/video_infos?bvids=${encodeURIComponent(bvids.join(","))}`;
     const resp = await fetch(url);
     const data = await resp.json();
+    if (seq !== searchSeq) return;
     if (data.error && !(data.infos && data.infos.length)) {
       content.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>${escapeHtml(data.error)}</div></div>`;
       return;
@@ -102,9 +108,10 @@ async function showVideosByBvids(bvids) {
     // 顺序：内容渲染完再探测多P，让「分P」按钮按实际情况出现
     queueMicrotask(revealMultiP);
   } catch (e) {
+    if (seq !== searchSeq) return;
     content.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>获取失败: ${escapeHtml(e.message)}</div></div>`;
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "搜索"; }
+    if (btn && seq === searchSeq) { btn.disabled = false; btn.textContent = "搜索"; }
   }
 }
 
@@ -121,6 +128,8 @@ function renderBvCards(infos, missing, requestedCount) {
   const cards = infos.map((v) => {
     const date = v.created ? new Date(v.created * 1000).toLocaleDateString("zh-CN") : "";
     videoTitleById[v.bvid] = v.title;
+    videoMetaById[v.bvid] = { title: v.title, username: v.owner_name || undefined, dynType: "普通视频" };
+    videoById[v.bvid] = v;
     const isDl = v.downloaded || isDownloadedCheck("0", v.bvid);
     const dlBtn = isDl
       ? `<button class="btn-download downloaded" disabled>已下载</button>`
@@ -182,6 +191,7 @@ async function searchByQuery(query) {
   // 允许昵称：不再要求必须是 UID / 主页链接，非这两种格式由后端按名称搜索候选。
   const input = document.getElementById("searchInput");
   if (input) input.value = query;  // 回显当前查询（点常用UP主时输入框显示其UID）
+  const seq = ++searchSeq;
   const btn = document.getElementById("searchBtn");
   btn.disabled = true;
   btn.textContent = "搜索中...";
@@ -198,6 +208,7 @@ async function searchByQuery(query) {
     const url = `/api/search?query=${encodeURIComponent(query)}`;
     const resp = await fetch(url);
     const data = await resp.json();
+    if (seq !== searchSeq) return;
 
     // 按昵称搜索：后端返回候选列表而非某个 UP 主的详情。
     // 此时渲染选择列表，用户点一个再走正常流程（以该 uid 重新搜索）。
@@ -214,6 +225,9 @@ async function searchByQuery(query) {
     }
 
     currentData = data;
+    // 让此前在途的翻页/搜索请求全部作废
+    dynReqSeq++;
+    videoReqSeq++;
     currentData.video_limited = data.video_limited || false;
     currentData.video_fallback = data.video_fallback || false;
     currentUid = data.user && data.user.uid ? String(data.user.uid) : "";
@@ -225,11 +239,19 @@ async function searchByQuery(query) {
     dynHasMore = !!data.dyn_has_more;
     dynLoaded = data.dyn_loaded || 0;
     dynImageText = data.dyn_image_text || 0;
-    dynTypeFilter = restoreDynFilter();            // 恢复上次筛选状态
+    // 重新选择 UP 主后回到「全部动态」，不沿用之前的类型筛选
+    dynTypeFilter = "全部";
+    updateDynFilterState();   // 清掉会话存储/URL hash 里可能残留的筛选
     dynTypeCounts = data.dyn_type_counts || {};   // 整个缓冲的类型计数（筛选栏用）
     dynFilteredLoaded = dynLoaded;
     selectedVideos.clear();
     selectedDynamics.clear();
+    // 新搜索清空旧 UP 主的对象缓存，避免跨 UP 取到旧数据；选中集同步清空
+    for (const k of Object.keys(dynById)) delete dynById[k];
+    for (const k of Object.keys(videoById)) delete videoById[k];
+    for (const k of Object.keys(videoTitleById)) delete videoTitleById[k];
+    for (const k of Object.keys(videoMetaById)) delete videoMetaById[k];
+    for (const k of Object.keys(pageDataCache)) delete pageDataCache[k];
     renderUser(data.user, data.live);
     renderCounts(videoTotal, dynLoaded);
     document.getElementById("tabs").style.display = "flex";
@@ -247,12 +269,15 @@ async function searchByQuery(query) {
       document.getElementById("content").insertBefore(warnDiv, document.getElementById("content").firstChild);
     }
   } catch (e) {
+    if (seq !== searchSeq) return;
     document.getElementById("content").innerHTML = `
       <div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>请求失败: ${escapeHtml(e.message)}</div></div>
     `;
   } finally {
-    btn.disabled = false;
-    btn.textContent = "搜索";
+    if (seq === searchSeq) {
+      btn.disabled = false;
+      btn.textContent = "搜索";
+    }
   }
 }
 
@@ -361,7 +386,7 @@ function renderFavUps() {
     const init = (u.name || "?").slice(0, 1);
     const placeholder = `<span class="fav-up-avatar" style="display:${u.face ? "none" : "flex"};align-items:center;justify-content:center;background:#fb7299;color:#fff;font-size:12px;">${escapeHtml(init)}</span>`;
     const face = u.face
-      ? `<img class="fav-up-avatar" src="${escapeAttr(u.face)}" onerror="var p=this.nextElementSibling;if(p){this.style.display='none';p.style.display='flex';}else{this.style.visibility='hidden';}">` + placeholder
+      ? `<img class="fav-up-avatar" src="${escapeAttr(u.face)}" alt="" onerror="var p=this.nextElementSibling;if(p){this.style.display='none';p.style.display='flex';}else{this.style.visibility='hidden';}">` + placeholder
       : placeholder;
     const name = escapeHtml(u.name || ("UID:" + uid));
     return `<div class="fav-up-item" onclick='searchByQuery(${jsAttr(uid)})' title="${escapeAttr(u.name || ("UID:" + uid))}">
@@ -606,7 +631,14 @@ function syncMonitorBtn() {
 async function toggleMonitorCurrentUp() {
   const uid = String(currentUid || "");
   if (!uid) return;
+  // 先确保拿到服务端真实监控列表：否则空列表上操作会被 openAutoModal 的 loadAutoData 覆盖，
+  // 表现为「点了监控，但自动下载列表里没有这个 UP」。
+  if (!autoUidsLoaded) {
+    const ok = await refreshAutoUids();
+    if (!ok) { showToast("读取监控列表失败，请稍后重试", "err"); return; }
+  }
   const idx = autoUpList.findIndex(u => String(u.uid) === uid);
+  const before = autoUpList.slice();
   if (idx >= 0) {
     // 与监控列表里的「×」走同一套确认口径，避免两个入口一个问一个不问
     const uu = autoUpList[idx] || {};
@@ -623,18 +655,36 @@ async function toggleMonitorCurrentUp() {
     });
     if (!okDel) return;
     autoUpList.splice(idx, 1);
+    try {
+      await persistAutoUids();
+    } catch (e) {
+      autoUpList = before;
+      syncMonitorBtn();
+      if (typeof renderAutoList === "function") renderAutoList();
+      showToast("取消监控失败：" + (e && e.message ? e.message : "网络异常"), "err");
+      return;
+    }
     showToast("已取消监控");
   } else {
     const usr = (currentData && currentData.user) || {};
     const name = usr.name || ("UID:" + uid);
     autoUpList.push({ uid, name, face: usr.face || "", enabled: true });
-    showToast("已加入自动下载监控");
+    try {
+      await persistAutoUids();
+    } catch (e) {
+      autoUpList = before;
+      syncMonitorBtn();
+      if (typeof renderAutoList === "function") renderAutoList();
+      showToast("加入监控失败：" + (e && e.message ? e.message : "网络异常"), "err");
+      return;
+    }
+    showToast("已加入自动下载监控，可在「设置 → 自动下载」查看");
   }
-  markAutoUidsDirty();
   syncMonitorBtn();
-  renderAutoList();
+  if (typeof renderAutoList === "function") renderAutoList();
   // 让自动化弹窗下次打开时拉到最新状态
   if (typeof autoStatus === "object") autoStatus = {};
+  if (typeof autoStatusAt === "number") autoStatusAt = 0;
 }
 
 function renderCounts(videoCount, dynamicCount) {
@@ -659,9 +709,9 @@ function updateSelectAllVisibility(tab) {
 function switchTab(tab) {
   currentTab = tab;
   // 点击「全部投稿」Tab 时，若正处于某类型筛选，则回到"全部"视图（该 Tab 即代表全部）
-  // 仅当用户主动点 Tab 时触发；doSearch 已先把 dynTypeFilter 重置为"全部"，不会误触发
   if (tab === "dynamics" && dynTypeFilter !== "全部") {
     dynTypeFilter = "全部";
+    updateDynFilterState();   // 同步清掉 sessionStorage 和 URL hash，避免筛选状态残留复发
     loadDynPage(1, true);
     return;
   }
@@ -781,6 +831,8 @@ function renderVideos(videos) {
         ? new Date(v.created * 1000).toLocaleDateString("zh-CN")
         : "";
       videoTitleById[v.bvid] = v.title;
+      videoMetaById[v.bvid] = { title: v.title, username: v.owner_name || undefined, dynType: getFolderDynType(v) };
+      videoById[v.bvid] = v;
       const isDl = v.downloaded || isDownloadedCheck("0", v.bvid);
       // 充电专属角标：压在封面右上角，与动态卡共用 .charge-badge 样式
       const chargeBadge = v.charge_only
@@ -891,28 +943,6 @@ function updateDynFilterState() {
   }
 }
 
-// 读取筛选状态
-function restoreDynFilter() {
-  // 白名单校验：URL hash 是外部可控输入（谁都能发个链接过来），
-  // 不校验就原样回填到 filter 变量，会顺着 setDynFilter(label) 拼进 onclick 属性。
-  // 只接受 DYN_CATEGORIES 里的值或「全部」，其余一律丢弃。
-  const isKnown = (v) => v === "全部" || DYN_CATEGORIES.includes(v);
-  // 优先 URL hash（外部直达），其次浏览器存储
-  let filter = "全部";
-  if (location.hash) {
-    try {
-      const raw = decodeURIComponent(location.hash.slice(1));
-      filter = isKnown(raw) ? raw : "全部";
-    } catch (e) { /* 忽略 */ }
-  } else {
-    try {
-      const stored = sessionStorage.getItem("dynTypeFilter") || "全部";
-      filter = isKnown(stored) ? stored : "全部";
-    } catch (e) { /* 忽略 */ }
-  }
-  return filter;
-}
-
 // ===== 分类单一数据源：TAB 栏筛选胶囊 与 下载类型复选框 都从这里派生 =====
 // 修改这里一处，TAB 栏和下载设置会自动同步，无需再改两处。
 // 「转发」既用于 TAB 筛选也是可下载分类；分类列表与 TAB 栏完全一致（无「未知」兜底）。
@@ -928,7 +958,9 @@ function renderDownloadTypeCheckboxes(selectedTypes) {
   const group = document.getElementById("typeCheckGroup");
   if (!group) return;
   const cats = getDownloadTypeCategories();
-  const sel = new Set((selectedTypes && selectedTypes.length) ? selectedTypes : getDownloadTypeCategories()); // 未传/空 → 默认全选
+  // 必须区分「未传（首次渲染默认全选）」与「传了空数组（用户明确全部禁用）」；
+  // 旧逻辑用 length 判断，把 download_types=[] 显示成全部勾选，用户以为已启用。
+  const sel = new Set(Array.isArray(selectedTypes) ? selectedTypes : getDownloadTypeCategories());
   group.innerHTML = cats.map((c) =>
     `<label class="type-check-item"><input type="checkbox" value="${c}" ${sel.has(c) ? "checked" : ""}> ${c}</label>`
   ).join("");
@@ -976,16 +1008,22 @@ function renderDynamics(dynamics) {
 
   const cards = shown
     .map((d) => {
-      // 九宫格最多 9 张（B站 上限）。
-      // 高度问题已由 CSS 解决：.dy-images 用 aspect-ratio:16/9 固定显示区高度，
-      // 与视频封面等高，超出部分在容器内滚动 —— 不再靠削减图片数量来控制高度。
-      const imgList = (d.images || []).slice(0, 9);
+      // 图片区保持固定 16:9（与视频封面等高）且不内部滚动：
+      // 最多分两行展示前 8 张（列数按图片数量 2/3/4 自适应，确保 16:9 内放得下），
+      // 其余图片点击图片或「查看全部」在弹层里查看（下载仍保存全部图片）。
+      const allImages = d.images || [];
+      const imgList = allImages.slice(0, 8);
+      // 16:9 固定高度下能完整放下的列数：2~4 张一行，5~8 张四列两行（均不超出 16:9，不滚动）
+      const imgCols = imgList.length <= 4 ? Math.max(2, imgList.length) : 4;
       // 单图：整张铺满 16:9（与投稿视频封面完全同款），不用九宫格。
       // 九宫格是 3 列布局，单图只占 1/3 宽、左边空出 2/3，
       // 而单图恰恰是「一张主图」的语义，铺满才对。
       const singleImage = imgList.length === 1 ? imgList[0] : "";
       const images = imgList.length > 1
-        ? imgList.map((url) => `<img src="${escapeAttr(thumbUrl(url))}" loading="lazy" onclick='previewImage(${jsAttr(url)})'>`).join("")
+        ? imgList.map((url, idx) => `<img src="${escapeAttr(thumbUrl(url))}" alt="" loading="lazy" onclick='openDynGallery(${jsAttr(d.id)}, ${idx})' onerror="this.style.opacity=0.3">`).join("")
+        : "";
+      const galleryBtn = allImages.length > imgList.length
+        ? `<button type="button" class="dy-gallery-btn" onclick='openDynGallery(${jsAttr(d.id)}, 0)'>查看全部 ${allImages.length} 张</button>`
         : "";
       // 标题也走表情渲染：opus 图文的标题里可能含 [表情名] 占位符或 Unicode emoji
       const titleHtml = d.title ? `<div class="dy-title">${renderTextWithEmoji(d.title, d.emoji_map)}</div>` : "";
@@ -1018,7 +1056,7 @@ function renderDynamics(dynamics) {
         : singleImage;   // 图文单图
       const coverHtml = coverSrc
         ? `<div class="dy-cover-wrap">
-             <img class="dy-cover" src="${escapeAttr(thumbUrl(coverSrc, 320))}" loading="lazy" onclick='previewImage(${jsAttr(coverSrc)})' onerror="this.style.display='none'">
+             <img class="dy-cover" src="${escapeAttr(thumbUrl(coverSrc, 320))}" alt="" loading="lazy" onclick='previewImage(${jsAttr(coverSrc)})' onerror="this.style.display='none'">
              ${d.charge_only ? `<span class="charge-badge">充电专属</span>` : ""}
              ${durationHtml}
            </div>`
@@ -1028,6 +1066,7 @@ function renderDynamics(dynamics) {
       const isDl = d.downloaded || isDownloadedCheck(d.id, d.bvid)
         || (d.bvid && isDownloadedCheck("0", d.bvid));
       dynById[d.id] = d;
+      if (d.bvid && d.type === "video") videoById[d.bvid] = d;
       // 类型徽章：充电专属优先（把"投稿视频"替换为"充电专属"）；否则视频动态显示 动态视频/投稿视频；其余用默认标签
       const typeLabel = getDynTypeLabel(d);
       const dyTypeCls = d.charge_only ? "charge" : d.type;
@@ -1062,8 +1101,8 @@ function renderDynamics(dynamics) {
         <div class="dy-header-wrap"><div class="dy-header">
           ${checkbox}
           ${d.pinned ? `<span class="dy-pinned">置顶</span>` : ""}
-          <span class="dy-type ${dyTypeCls}">${typeLabel}</span>
-          <span class="dy-time">${d.time_str}</span>
+          <span class="dy-type ${dyTypeCls}">${escapeHtml(typeLabel)}</span>
+          <span class="dy-time">${escapeHtml(d.time_str || "")}</span>
         </div></div>
         <!-- 标题区始终渲染：它固定占两行高度，是各卡封面图竖向对齐的基准。
              若在「无标题无正文」时跳过这个容器，该卡封面会整体上移约 41px，
@@ -1073,7 +1112,7 @@ function renderDynamics(dynamics) {
              是否占用图片区高度（16:9），以保持各卡等高。 -->
         ${textHtml}
         ${coverHtml}
-        ${images ? `<div class="dy-images-wrap"><div class="dy-images">${images}</div></div>` : ""}
+        ${images ? `<div class="dy-images-wrap"><div class="dy-images cols-${imgCols}">${images}</div>${galleryBtn}</div>` : ""}
         <div class="dy-actions-wrap"><div class="dy-actions">
           ${pagesBtn}
           ${directBtn}
@@ -1091,8 +1130,8 @@ function renderDynamics(dynamics) {
   const gridHtml = shown.length > 0
     ? `<div class="dyn-grid">${cards}</div>`
     : (dynHasMore
-        ? `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-search"/></svg></div><div>已加载的 ${dynLoaded} 条里暂无更多「${dynTypeFilter}」，点「下一页」继续向后查找</div></div>`
-        : `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-search"/></svg></div><div>没有「${dynTypeFilter}」类型的动态</div></div>`);
+        ? `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-search"/></svg></div><div>已加载的 ${dynLoaded} 条里暂无更多「${escapeHtml(dynTypeFilter)}」，点「下一页」继续向后查找</div></div>`
+        : `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-search"/></svg></div><div>没有「${escapeHtml(dynTypeFilter)}」类型的动态</div></div>`);
   // 后台探测哪些视频动态是多P，仅对多P显示 分P 按钮
   queueMicrotask(revealMultiP);
   return topPagination + gridHtml + bottomPagination;
@@ -1146,7 +1185,7 @@ function renderDynPagination(current, hasMore, loaded, inputId) {
   // 上一页
   html += `<button class="page-btn" onclick="loadDynPage(${current - 1})" ${current <= 1 ? "disabled" : ""}>‹ 上一页</button>`;
   const tail = hasMore ? "" : "（已全部加载）";
-  const loadedLabel = dynTypeFilter === "全部" ? "已缓冲" : `「${dynTypeFilter}」已找到`;
+  const loadedLabel = dynTypeFilter === "全部" ? "已缓冲" : `「${escapeHtml(dynTypeFilter)}」已找到`;
   // 已全部加载时不显示「每页 N 条」，并加深字体
   const perPageText = hasMore ? ` · 每页 ${dynPerPage} 条` : "";
   const infoClass = hasMore ? "page-info" : "page-info all-loaded";
@@ -1176,52 +1215,47 @@ async function loadDynPage(page, force) {
   const effLoaded = dynTypeFilter === "全部" ? dynLoaded : dynFilteredLoaded;
   if (!force && !dynHasMore && page * dynPerPage > effLoaded) return;
   const content = document.getElementById("content");
+  const reqSeq = ++dynReqSeq;
+  const uidAtReq = currentUid;
+  const filterAtReq = dynTypeFilter;
   content.innerHTML = `<div class="loading"><div class="spinner"></div>正在加载第 ${page} 页动态...</div>`;
   try {
-    const dtypeParam = dynTypeFilter !== "全部" ? `&dtype=${encodeURIComponent(dynTypeFilter)}` : "";
-    const url = `/api/dynamics?uid=${encodeURIComponent(currentUid)}&page=${page}${dtypeParam}`;
+    const dtypeParam = filterAtReq !== "全部" ? `&dtype=${encodeURIComponent(filterAtReq)}` : "";
+    const url = `/api/dynamics?uid=${encodeURIComponent(uidAtReq)}&page=${page}${dtypeParam}`;
     const resp = await fetch(url);
     const data = await resp.json();
+    // 竞态保护：期间又点了别的页/切了筛选/换了 UP 主，丢弃过期响应
+    if (reqSeq !== dynReqSeq || uidAtReq !== currentUid || filterAtReq !== dynTypeFilter) return;
     if (data.error) {
       content.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>${escapeHtml(data.error)}</div></div>`;
       return;
     }
-    if (!data.dynamics || data.dynamics.length === 0) {
-      if (data.has_more) {
-        // 缓冲还有更多动态没拉完，该稀少类型可能埋在更深处：提示继续查找而非假"没有更多"
-        const tip = dynTypeFilter === "全部"
-          ? `已加载 ${data.loaded} 条，点「下一页」继续加载`
-          : `已加载 ${data.loaded} 条里暂未找到「${escapeHtml(dynTypeFilter)}」类型的动态，点「下一页」继续向后查找`;
-        content.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-search"/></svg></div><div>${tip}</div></div>`;
-      } else {
-        content.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-inbox"/></svg></div><div>${dynTypeFilter === "全部" ? "没有更多动态了" : "没有「" + escapeHtml(dynTypeFilter) + "」类型的动态"}</div></div>`;
-      }
-      return;
-    }
-    // 更新动态分页状态（筛选状态下本页可能为空——继续渲染筛选栏和"继续查找"提示）
-    currentData.dynamics = data.dynamics || [];
-    // 后端在极端深页会把 page clamp 到缓冲能提供的最后一页，
-    // 用响应里的实际页码同步分页控件，避免显示与实际内容不一致。
+    const dyns = data.dynamics || [];
+    // 同步服务端状态（空页时也要更新，否则分页栏与后续加载判断会停在旧值）
     currentDynPage = data.page || page;
-    dynHasMore = data.has_more;
-    dynLoaded = data.loaded;
-    dynImageText = data.image_text;
-    dynFilteredLoaded = data.filtered_loaded != null ? data.filtered_loaded : data.loaded;
+    dynHasMore = !!data.has_more;
+    dynLoaded = data.loaded != null ? data.loaded : dynLoaded;
+    dynImageText = data.image_text != null ? data.image_text : dynImageText;
+    dynFilteredLoaded = data.filtered_loaded != null ? data.filtered_loaded : dynLoaded;
     if (data.type_counts) dynTypeCounts = data.type_counts;
-    // 标记已下载（服务端历史 + 本地集合）
-    for (const d of data.dynamics) {
+    for (const d of dyns) {
       d.downloaded = d.downloaded || isDownloadedCheck(d.id, d.bvid);
     }
-    // 同步 Tab 栏动态数（累计已加载）
+    currentData.dynamics = dyns;
     const dc = document.getElementById("dynamicCount");
     if (dc) dc.textContent = dynLoaded;
-    content.innerHTML = renderDynamics(currentData.dynamics);
-    updateSelectAllVisibility(currentTab);  // 筛选恢复分支 early return 时 switchTab 漏显示，这里补
+    // 无论本页有无内容都走 renderDynamics：空页时它会把筛选栏和分页控件一起渲染出来，
+    // 用户才有「下一页」可点（旧实现空页直接 return，提示让点下一页却没有按钮）。
+    content.innerHTML = renderDynamics(dyns);
+    updateSelectAllVisibility(currentTab);
     updateSelectAllCheckbox();
+    updateSelectedCount();
   } catch (e) {
+    if (reqSeq !== dynReqSeq) return;
     content.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>加载失败: ${escapeHtml(e.message)}</div></div>`;
   }
 }
+
 
 // 视频列表渲染后的收尾钩子：同步「全选栏显隐」。
 function refreshSelectAllVisibility(content) {
@@ -1235,6 +1269,8 @@ async function loadVideoPage(page) {
   if (page > totalPages) return;
 
   const content = document.getElementById("content");
+  const reqSeq = ++videoReqSeq;
+  const uidAtReq = currentUid;
 
   // 1) 命中缓存：直接渲染，零网络请求（深页重复浏览/失败兜底都不回退）
   if (videoPageCache[page] && videoPageCache[page].length) {
@@ -1251,9 +1287,11 @@ async function loadVideoPage(page) {
 
   try {
     // 带上最近一次已知有效总数，便于服务端在深页受限时沿用、避免前端误判到底
-    const url = `/api/videos?uid=${encodeURIComponent(currentUid)}&page=${page}&last_total=${videoTotal}`;
+    const url = `/api/videos?uid=${encodeURIComponent(uidAtReq)}&page=${page}&last_total=${videoTotal}`;
     const resp = await fetch(url);
     const data = await resp.json();
+    // 竞态保护：期间又点了别的页或换了 UP 主，丢弃过期响应
+    if (reqSeq !== videoReqSeq || uidAtReq !== currentUid) return;
 
     // 2) 失败/受限但非首页：保留当前页与列表，仅显示可重试提示，不覆盖数据、不置 videoTotal=0
     //    判定条件：明确 error，或「本页无数据(partial/空 total)」——服务端深页受限会下发 partial=true
@@ -1292,6 +1330,7 @@ async function loadVideoPage(page) {
     // 更新全选框状态
     updateSelectAllCheckbox();
   } catch (e) {
+    if (reqSeq !== videoReqSeq) return;
     // 4) 网络异常：保留当前页，显示可重试提示（不回退）
     content.innerHTML = `
       <div class="empty">

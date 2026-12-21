@@ -29,7 +29,7 @@ import sys
 import types
 
 from .bili.constants import DEFAULT_HEADERS, MIXIN_KEY_ENC_TAB
-from .bili.runtime import RUNTIME, set_ffmpeg_timeout
+from .bili.runtime import RUNTIME, set_ffmpeg_timeout, set_proxy
 
 # ---- 纯函数模块 ----
 from .bili.naming import _RESERVED_NAMES, sanitize_filename, render_template

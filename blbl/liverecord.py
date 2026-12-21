@@ -112,6 +112,7 @@ class LiveRecorder:
         self._logs = []                    # 最近日志（供前端轮询）
         self._log_seq = 0
         self._poll_lock = threading.Lock() # poll_live_states 防并发（定时检查 + 独立定时器）
+        self._start_locks = {}             # mid -> Lock：同一 UP 的 start 串行化
         self._sched_lock = threading.Lock()
         self._sched_timer = None
         self._sched_stopped = False
@@ -247,6 +248,15 @@ class LiveRecorder:
         return best, roomid, title
 
     # ------------------------- 录制 -------------------------
+    def _start_lock_for(self, mid):
+        """同一 mid 的启动串行化锁（避免并发 start 各起一个 ffmpeg 会话）。"""
+        with self._lock:
+            lk = self._start_locks.get(mid)
+            if lk is None:
+                lk = threading.Lock()
+                self._start_locks[mid] = lk
+            return lk
+
     def start(self, mid, uname=""):
         """开始录制。已在录则直接返回现有会话（不会起第二个 ffmpeg）。"""
         mid = str(mid or "").strip()
@@ -262,80 +272,83 @@ class LiveRecorder:
                 "need_enable": True,
                 "error": "录播总开关已关闭，请先在「直播录制」里勾选「开启录播总开关」并保存设置",
             }
-        with self._lock:
-            cur = self._sessions.get(mid)
-            if cur and cur.get("status") in ("recording", "reconnecting") and not cur.get("stop_flag"):
-                return {"ok": True, "already": True, "session": self._public(cur)}
-            _wait_old = bool(cur and cur.get("status") in ("recording", "reconnecting") and cur.get("stop_flag"))
-        if _wait_old:
-            # 旧会话正在被停止（例如刚关掉总开关又马上打开）：等它收尾再开新会话，
-            # 否则 start 会误判「已在录制中」返回旧会话，而旧会话几秒后变成 cancelled。
-            _deadline = time.time() + 5
-            while time.time() < _deadline:
-                with self._lock:
-                    _cur2 = self._sessions.get(mid)
-                    if not (_cur2 and _cur2.get("status") in ("recording", "reconnecting")):
-                        break
-                time.sleep(0.2)
+        # 同一 mid 并发 start 串行：_resolve_stream 是网络请求，若在锁外并发，
+        # 两个请求会各自通过「未在录制」检查后都创建会话/ffmpeg。
+        with self._start_lock_for(mid):
+            with self._lock:
+                cur = self._sessions.get(mid)
+                if cur and cur.get("status") in ("recording", "reconnecting") and not cur.get("stop_flag"):
+                    return {"ok": True, "already": True, "session": self._public(cur)}
+                _wait_old = bool(cur and cur.get("status") in ("recording", "reconnecting") and cur.get("stop_flag"))
+            if _wait_old:
+                # 旧会话正在被停止（例如刚关掉总开关又马上打开）：等它收尾再开新会话，
+                # 否则 start 会误判「已在录制中」返回旧会话，而旧会话几秒后变成 cancelled。
+                _deadline = time.time() + 5
+                while time.time() < _deadline:
+                    with self._lock:
+                        _cur2 = self._sessions.get(mid)
+                        if not (_cur2 and _cur2.get("status") in ("recording", "reconnecting")):
+                            break
+                    time.sleep(0.2)
 
-        ffmpeg = bilibili.find_ffmpeg()
-        if not ffmpeg:
-            return {"ok": False, "error": "未找到 ffmpeg，无法录制直播"}
+            ffmpeg = bilibili.find_ffmpeg()
+            if not ffmpeg:
+                return {"ok": False, "error": "未找到 ffmpeg，无法录制直播"}
 
-        try:
-            url, roomid, title = self._resolve_stream(mid, cfg.get("live_qn"))
-        except Exception as e:
-            self._log("error", f"[{uname or mid}] 开录失败：{e}")
-            return {"ok": False, "error": str(e)}
+            try:
+                url, roomid, title = self._resolve_stream(mid, cfg.get("live_qn"))
+            except Exception as e:
+                self._log("error", f"[{uname or mid}] 开录失败：{e}")
+                return {"ok": False, "error": str(e)}
 
-        # 昵称兜底：手动录制时前端可能只传 mid（该 UP 不在监控列表里），
-        # 于是会话卡与录制目录都会显示一串 UID。这里主动查一次用户信息补全。
-        # 查不到的极少数情况才退回 UID，避免整段流程因查询失败而中断。
-        if not str(uname or "").strip():
-            uname = self._resolve_uname(mid) or mid
+            # 昵称兜底：手动录制时前端可能只传 mid（该 UP 不在监控列表里），
+            # 于是会话卡与录制目录都会显示一串 UID。这里主动查一次用户信息补全。
+            # 查不到的极少数情况才退回 UID，避免整段流程因查询失败而中断。
+            if not str(uname or "").strip():
+                uname = self._resolve_uname(mid) or mid
 
-        # 录播归档结构与下载一致：<下载根>/<账号B站昵称>/录播/<被录制UP主>/...
-        # 账号昵称取不到时退回 "default"（与下载路径的单用户兜底一致）。
-        owner = self._owner_nickname(cfg) or "default"
-        out_dir = os.path.join(self._download_root(cfg), self._safe(owner),
-                               "录播", self._safe(uname or mid))
-        try:
-            os.makedirs(out_dir, exist_ok=True)
-        except OSError as e:
-            return {"ok": False, "error": f"创建录制目录失败：{e}"}
+            # 录播归档结构与下载一致：<下载根>/<账号B站昵称>/录播/<被录制UP主>/...
+            # 账号昵称取不到时退回 "default"（与下载路径的单用户兜底一致）。
+            owner = self._owner_nickname(cfg) or "default"
+            out_dir = os.path.join(self._download_root(cfg), self._safe(owner),
+                                   "录播", self._safe(uname or mid))
+            try:
+                os.makedirs(out_dir, exist_ok=True)
+            except OSError as e:
+                return {"ok": False, "error": f"创建录制目录失败：{e}"}
 
-        with self._lock:
-            sess = {
-                "mid": mid,
-                "uname": uname or mid,
-                "roomid": roomid,
-                "title": title,
-                "dir": out_dir,
-                "started_at": time.time(),
-                "status": "recording",
-                "segments": [],
-                "proc": None,
-                "thread": None,
-                "stop_flag": False,
-                "retry": 0,
-                "error": "",
-                "url": url,
-            }
-            sess["task_id"] = "live-" + mid
-            self._sessions[mid] = sess
-        self._log("info", f"[{sess['uname']}] 开始录制：{title or '未命名'}（房间 {roomid}）")
+            with self._lock:
+                sess = {
+                    "mid": mid,
+                    "uname": uname or mid,
+                    "roomid": roomid,
+                    "title": title,
+                    "dir": out_dir,
+                    "started_at": time.time(),
+                    "status": "recording",
+                    "segments": [],
+                    "proc": None,
+                    "thread": None,
+                    "stop_flag": False,
+                    "retry": 0,
+                    "error": "",
+                    "url": url,
+                }
+                sess["task_id"] = "live-" + mid
+                self._sessions[mid] = sess
+            self._log("info", f"[{sess['uname']}] 开始录制：{title or '未命名'}（房间 {roomid}）")
 
-        # 注册进下载任务面板（type=live）：开始即显示，录制中持续更新进度，
-        # 结束标 done/error，手动停止标 cancelled。不写下载历史（downloads 表）。
-        task_id = sess["task_id"]
-        bilibili.update_task(task_id, "downloading", 0, "正在录制...",
-                             quality="录播", title=title or "直播录制",
-                             upname=uname or mid, task_type="live", params={})
-        t = threading.Thread(target=self._record_loop, args=(sess, cfg, ffmpeg),
-                             name=f"liverec-{mid}", daemon=True)
-        sess["thread"] = t
-        t.start()
-        return {"ok": True, "session": self._public(sess)}
+            # 注册进下载任务面板（type=live）：开始即显示，录制中持续更新进度，
+            # 结束标 done/error，手动停止标 cancelled。不写下载历史（downloads 表）。
+            task_id = sess["task_id"]
+            bilibili.update_task(task_id, "downloading", 0, "正在录制...",
+                                 quality="录播", title=title or "直播录制",
+                                 upname=uname or mid, task_type="live", params={})
+            t = threading.Thread(target=self._record_loop, args=(sess, cfg, ffmpeg),
+                                 name=f"liverec-{mid}", daemon=True)
+            sess["thread"] = t
+            t.start()
+            return {"ok": True, "session": self._public(sess)}
 
     def _record_loop(self, sess, cfg, ffmpeg):
         """录制主循环：拉流 → 进程退出 → 判断下播/断流 → 重连或结束。"""
@@ -345,8 +358,34 @@ class LiveRecorder:
         max_retry = int(cfg.get("live_max_retry") or 10)
         try:
             while not sess["stop_flag"]:
-                url = self._record_acquire_stream(sess, mid, cfg)
+                try:
+                    url = self._record_acquire_stream(sess, mid, cfg)
+                except Exception as e:
+                    msg = str(e)[:200]
+                    if self._is_offline_msg(msg):
+                        self._log("info", f"[{sess['uname']}] {msg}，录制结束")
+                        break
+                    # 网络/接口临时异常不能当成主播下播，按断流重试计数
+                    sess["retry"] += 1
+                    if sess["retry"] > max_retry:
+                        sess["status"] = "error"
+                        sess["error"] = msg or "取流失败"
+                        self._log("error", f"[{sess['uname']}] 取流失败超过 {max_retry} 次：{msg}")
+                        break
+                    sess["status"] = "reconnecting"
+                    self._log("warn", f"[{sess['uname']}] 取流失败（{msg}），{delay}s 后重试"
+                              f"（第 {sess['retry']}/{max_retry} 次）")
+                    for _ in range(delay):
+                        if sess["stop_flag"]:
+                            break
+                        time.sleep(1)
+                    continue
                 if not url:
+                    sess["status"] = "error"
+                    sess["error"] = "未获取到直播流地址"
+                    break
+                if sess["stop_flag"]:
+                    self._log("info", f"[{sess['uname']}] 录制已手动停止")
                     break
                 cmd, out_path = self._record_build_cmd(sess, url, ffmpeg, seg_min)
                 proc = self._record_spawn(sess, cmd, seg_min)
@@ -365,16 +404,18 @@ class LiveRecorder:
             self._record_finish(sess)
 
     def _record_acquire_stream(self, sess, mid, cfg):
-        """取流地址；失败说明已下播，返回 None。"""
-        try:
-            url, roomid, title = self._resolve_stream(mid, cfg.get("live_qn"))
-            sess["url"] = url
-            if title:
-                sess["title"] = title
-            return url
-        except Exception as e:
-            self._log("info", f"[{sess['uname']}] 无法取流（{e}），结束录制")
-            return None
+        """取流地址；失败抛异常，由 _record_loop 区分「已下播」与临时网络错误。"""
+        url, roomid, title = self._resolve_stream(mid, cfg.get("live_qn"))
+        sess["url"] = url
+        if title:
+            sess["title"] = title
+        return url
+
+    @staticmethod
+    def _is_offline_msg(msg):
+        """取流失败消息是否属于「确认未开播/没有直播间」（可结束录制）。"""
+        msg = str(msg or "")
+        return ("当前未开播" in msg) or ("没有直播间" in msg)
 
     def _record_build_cmd(self, sess, url, ffmpeg, seg_min):
         """拼 ffmpeg 下载命令与输出模板。"""
@@ -399,8 +440,10 @@ class LiveRecorder:
         try:
             proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
                                     stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.PIPE)
+                                    stderr=subprocess.DEVNULL)
         except Exception as e:
+            sess["status"] = "error"
+            sess["error"] = f"ffmpeg 启动失败：{str(e)[:160]}"
             self._log("error", f"[{sess['uname']}] ffmpeg 启动失败：{e}")
             return None
         sess["proc"] = proc
@@ -433,9 +476,12 @@ class LiveRecorder:
 
     def _record_should_retry(self, sess, mid, delay, max_retry):
         """进程自行退出后判断：下播就结束；仍直播则重连。返回是否继续 while 循环。"""
-        if not self._is_live(mid):
+        live = self._is_live(mid)
+        if live is False:
             self._log("info", f"[{sess['uname']}] 主播已下播，录制结束")
             return False
+        if live is None:
+            self._log("warn", f"[{sess['uname']}] 无法确认直播状态（接口异常），按断流重试处理")
         sess["retry"] += 1
         if sess["retry"] > max_retry:
             self._log("error", f"[{sess['uname']}] 断流重试超过 {max_retry} 次，放弃录制")
@@ -443,7 +489,7 @@ class LiveRecorder:
             sess["error"] = f"重试超过 {max_retry} 次"
             return False
         sess["status"] = "reconnecting"
-        self._log("warn", f"[{sess['uname']}] 流中断但仍在直播，{delay}s 后重连"
+        self._log("warn", f"[{sess['uname']}] 流中断{'但仍在直播' if live else '（状态未知）'}，{delay}s 后重连"
                           f"（第 {sess['retry']}/{max_retry} 次）")
         for _ in range(delay):
             if sess["stop_flag"]:
@@ -504,6 +550,9 @@ class LiveRecorder:
             names = sorted(os.listdir(sess["dir"]))
         except OSError:
             return
+        # 目录按 UP 共用，只统计本次会话开始之后产生的文件，
+        # 避免把该 UP 以前录制的历史 .flv 算进本场分段/总大小
+        start_ts = float(sess.get("started_at") or 0)
         segs = []
         for n in names:
             if not n.lower().endswith(".flv"):
@@ -514,6 +563,8 @@ class LiveRecorder:
             except OSError:
                 continue
             if st.st_size <= 0:
+                continue
+            if start_ts and st.st_mtime < start_ts:
                 continue
             segs.append({"name": n, "size": st.st_size, "path": p})
         sess["segments"] = segs
@@ -608,7 +659,7 @@ class LiveRecorder:
             )
             return bool(d.get("code") == 0 and (d.get("data") or {}).get("liveStatus") == 1)
         except Exception:
-            return False
+            return None
 
     def stop(self, mid):
         """停止录制：杀掉 ffmpeg 并结束会话。"""
@@ -688,6 +739,9 @@ class LiveRecorder:
                 if not mid.isdigit():
                     continue
                 live = self._is_live(mid)
+                if live is None:
+                    # 探测接口临时失败：不改写上次状态，避免误开/误判下播
+                    continue
                 prev = self._live_state.get(mid)
                 self._live_state[mid] = live
                 if live and prev is not True:

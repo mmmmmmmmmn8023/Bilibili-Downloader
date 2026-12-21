@@ -4,6 +4,43 @@ let autoStatusAt = 0; // 上次拉取 autoStatus 的时间戳（客户端 5 分�
 let autoLogLastId = 0;   // 实时日志轮询游标
 let autoLogTimer = null; // 轮询定时器
 let autoRunning = false; // 自动化是否在运行
+let autoUidsLoaded = false;   // 页面启动后是否已从服务端拉过 auto_uids
+let _autoUidsLoadPromise = null;
+
+// 页面启动/用户卡片点「监控」前先同步服务端 auto_uids：
+// 之前 autoUpList 只有打开「自动下载」弹窗才会填充，用户卡片上的监控按钮
+// 操作的是空列表——点击只是改了内存，打开弹窗时又被 loadAutoData() 覆盖丢失。
+async function refreshAutoUids() {
+  if (_autoUidsLoadPromise) return _autoUidsLoadPromise;
+  _autoUidsLoadPromise = (async () => {
+    try {
+      const r = await fetch("/api/config");
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const cfg = await r.json();
+      autoUpList = Array.isArray(cfg.auto_uids) ? cfg.auto_uids : [];
+      autoUidsLoaded = true;
+      if (typeof syncMonitorBtn === "function") syncMonitorBtn();
+      return true;
+    } catch (e) {
+      return false;
+    } finally {
+      _autoUidsLoadPromise = null;
+    }
+  })();
+  return _autoUidsLoadPromise;
+}
+
+// 把当前 autoUpList 持久化到服务端（用户卡片「监控」按钮用，立即生效不依赖弹窗保存按钮）
+async function persistAutoUids() {
+  const r = await fetch("/api/config", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ auto_uids: autoUpList }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || d.ok === false) throw new Error(d.error || ("HTTP " + r.status));
+  autoUidsLoaded = true;
+}
 
 function openAutoModal() {
   document.getElementById("autoModal").classList.add("show");
@@ -18,6 +55,7 @@ async function loadAutoData() {
     // 每次都从服务器重新读取监控列表：未保存的改动在关闭弹窗时即作废，
     // 再次打开看到的就是服务器上的真实状态（所见即已保存）。
     autoUpList = cfg.auto_uids || [];
+    autoUidsLoaded = true;
     clearAutoUidsDirty();
     // 同步起始日期
     const di = document.getElementById("autoCutoffDate");
@@ -57,6 +95,7 @@ async function loadAutoData() {
     }
   } catch (e) {
     autoStatus = {};
+    showToast("读取自动化设置失败：" + (e && e.message ? e.message : "网络异常"), "err");
   }
   renderAutoList();
   syncMonitorBtn();
@@ -151,6 +190,8 @@ async function pollAutoLog() {
 function appendAutoLogs(logs) {
   const el = document.getElementById("autoLog");
   if (!el) return;
+  // 用户往上翻看历史日志时不要被轮询强行拽回底部
+  const stickBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
   const frag = document.createDocumentFragment();
   for (const l of logs) {
     const div = document.createElement("div");
@@ -161,7 +202,7 @@ function appendAutoLogs(logs) {
   el.appendChild(frag);
   // 限制 DOM 数量，避免长时运行后卡顿
   while (el.childNodes.length > 300) el.removeChild(el.firstChild);
-  el.scrollTop = el.scrollHeight;
+  if (stickBottom) el.scrollTop = el.scrollHeight;
 }
 function updateAutoRunIndicator() {
   const pill = document.getElementById("autoRunPill");
@@ -184,7 +225,7 @@ function clearAutoLog() {
 async function exportAutoLog() {
   // 通过 fetch 下载服务端日志文件，确保走 fetch 包装器注入 token
   try {
-    const resp = await fetch("/api/logs/download");
+    const resp = await fetch("/api/auto/log/export");
     if (!resp.ok) throw new Error("HTTP " + resp.status);
     const blob = new Blob([await resp.text()], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -227,7 +268,18 @@ async function refillAutoFaces() {
       _autoFaceRetryAt[u.uid] = Date.now() + 24 * 3600 * 1000;
     }
   }
-  if (changed) { renderAutoList(); markAutoUidsDirty(); }
+    if (changed) {
+      renderAutoList();
+      // 头像补齐是展示数据，不该把保存按钮标成「有未保存改动」；
+      // 若用户当前没有其它未保存修改，直接静默回写服务端避免每次打开都重拉。
+      if (!autoUidsDirty) {
+        fetch("/api/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ auto_uids: autoUpList }),
+        }).catch(() => {});
+      }
+    }
 }
 
 // 自动下载顶部状态胶囊：与网盘同步/直播录制同一套 status-pill 规格。
@@ -264,7 +316,7 @@ function renderAutoList() {
       : `<span style="width:12px;height:12px;border-radius:50%;border:1.5px solid #30363d;flex-shrink:0;"></span>`;
     const init = escapeHtml((u.name || "?").slice(0, 1));
     const avatar = u.face
-      ? `<img class="au-avatar" src="${escapeAttr(u.face)}" onerror="var p=this.nextElementSibling;if(p){this.style.display='none';p.style.display='flex';}else{this.style.visibility='hidden';}"><span class="au-avatar" style="display:none;align-items:center;justify-content:center;background:#fb7299;color:#fff;font-size:11px;">${init}</span>`
+      ? `<img class="au-avatar" src="${escapeAttr(u.face)}" alt="" onerror="var p=this.nextElementSibling;if(p){this.style.display='none';p.style.display='flex';}else{this.style.visibility='hidden';}"><span class="au-avatar" style="display:none;align-items:center;justify-content:center;background:#fb7299;color:#fff;font-size:11px;">${init}</span>`
       : `<span class="au-avatar" style="display:flex;align-items:center;justify-content:center;background:#fb7299;color:#fff;font-size:11px;">${init}</span>`;
     // 「录直播」开关：仅当该 UP 在这轮直播状态里正在录制或用户勾选时点亮。
     // 用独立按钮而不是整行点击 —— 整行点击已用于开关「监控」，
@@ -354,12 +406,14 @@ async function saveAutoCutoffDate() {
   const input = document.getElementById("autoCutoffDate");
   const val = input ? input.value : "";
   try {
-    await fetch("/api/config", {
+    const r = await fetch("/api/config", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ auto_cutoff_date: val }),
     });
-  } catch (e) { /* 忽略 */ }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.ok === false) showToast(d.error || "保存起始日期失败");
+  } catch (e) { showToast("保存起始日期失败：" + e.message); }
 }
 async function toggleAutoSchedule() {
   const toggle = document.getElementById("autoScheduleToggle");
@@ -369,23 +423,37 @@ async function toggleAutoSchedule() {
   // 顶部胶囊要立刻反映"已开启/已关闭"，否则要点开弹窗才更新
   renderAutoStatusBox(autoUpList.length, 0);
   try {
-    await fetch("/api/config", {
+    const r = await fetch("/api/config", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ auto_schedule_enabled: enabled }),
     });
-  } catch (e) { /* 忽略 */ }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.ok === false) {
+      if (toggle) toggle.checked = !enabled;
+      if (sel) sel.disabled = enabled;
+      renderAutoStatusBox(autoUpList.length, 0);
+      showToast(d.error || "保存定时检查开关失败");
+    }
+  } catch (e) {
+    if (toggle) toggle.checked = !enabled;
+    if (sel) sel.disabled = enabled;
+    renderAutoStatusBox(autoUpList.length, 0);
+    showToast("保存定时检查开关失败：" + e.message);
+  }
 }
 async function saveAutoInterval() {
   const sel = document.getElementById("autoIntervalSel");
   const val = sel ? parseInt(sel.value, 10) : 1800;
   try {
-    await fetch("/api/config", {
+    const r = await fetch("/api/config", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ auto_interval: val }),
     });
-  } catch (e) { /* 忽略 */ }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.ok === false) showToast(d.error || "保存检查间隔失败");
+  } catch (e) { showToast("保存检查间隔失败：" + e.message); }
 }
 // 保存自动化高级设置：风控冷却 / 完成通知 企业微信 webhook（分P集数上限已统一到下载设置）
 async function saveAutoAdvanced() {
@@ -405,7 +473,8 @@ async function saveAutoAdvanced() {
         auto_uids: autoUpList,
       }),
     });
-    if (r.ok) {
+    const d = await r.json().catch(() => ({}));
+    if (r.ok && d.ok !== false) {
       clearAutoUidsDirty();
       const btn = document.querySelector("#autoModal .btn-primary[onclick='saveAutoAdvanced()']");
       if (btn) {
@@ -415,8 +484,11 @@ async function saveAutoAdvanced() {
       }
       // 保存后让自动化状态与勾选一致（取消监控的 UP 不该再显示「未下载 N」）
       if (typeof autoStatus === "object") autoStatus = {};
+      autoStatusAt = 0;   // 同时清节流时间戳，否则 5 分钟内再开弹窗不会重新拉状态
+    } else {
+      showToast(d.error || "保存失败，请检查后重试");
     }
-  } catch (e) { /* 忽略 */ }
+  } catch (e) { showToast("保存失败：" + e.message); }
 }
 async function toggleAutoUp(uid) {
   const u = autoUpList.find(u => String(u.uid) === String(uid));
@@ -608,15 +680,14 @@ async function importBackup(input) {
 async function saveCookie() {
   cookie = document.getElementById("cookieInput").value.trim();
   const remember = document.getElementById("rememberCookie").checked;
-  updateCookieStatus();
 
   // 命名模板由「命名方式」弹窗单独管理，这里只处理 SESSDATA
   const payload = {};
+  let changed = false;
   if (remember) {
     if (cookie) {
-      // 保存到localStorage（前端持久化）
-      _lsSet("bilibili_sessdata", cookie);
       payload.sessdata = cookie;
+      changed = true;
     }
     // 勾选但不填 cookie：不动 SESSDATA
   } else {
@@ -633,30 +704,48 @@ async function saveCookie() {
       });
       if (!okClearCk) { closeAccountModal(); return; }
     }
-    _lsDel("bilibili_sessdata");
     payload.sessdata = "";
+    changed = true;
+  }
+  // 先等配置真正写入成功：以前 fetch 不 await 就 verifyCookie，可能拿旧/空 Cookie 验证，
+  // 误判过期并让前端 B 站接口门禁继续拦截（换新 Cookie 后仍打不开）。
+  try {
+    const resp = await fetch("/api/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const d = await resp.json().catch(() => ({}));
+    if (!resp.ok || d.ok === false) {
+      showToast("保存 Cookie 失败：" + (d.error || ("HTTP " + resp.status)), "err");
+      return;
+    }
+  } catch (e) {
+    showToast("保存 Cookie 失败：" + (e && e.message ? e.message : "网络异常"), "err");
+    return;
   }
   // 同步「服务端是否已保存」标记（前端不再持有明文）
-  if (payload.sessdata) serverHasCookie = true;
-  else if (payload.sessdata === "") serverHasCookie = false;
-
-  // 同时保存到服务器配置文件（跨设备持久化）
-  fetch("/api/config", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  }).catch(() => {});
-
+  if (payload.sessdata) {
+    serverHasCookie = true;
+    _lsSet("bilibili_sessdata", cookie);
+  } else if (payload.sessdata === "") {
+    serverHasCookie = false;
+    _lsDel("bilibili_sessdata");
+  }
   closeAccountModal();
-  // 保存后立即验证 SESSDATA 是否有效
+  updateCookieStatus();
+  // 保存后立即验证 SESSDATA 是否有效（须等上面的配置写入完成后）
   await verifyCookie();
-  // 同步加载导航栏用户信息（头像+用户名），无需整页刷新
-  if (cookie) {
-    loadSelfChip();
-  } else {
-    // 清除了 cookie：隐藏导航栏用户头像
+  if (!cookie && typeof selfActive !== "undefined" && selfActive) closeSelfView();
+  // 换了账号/清除了 Cookie：清掉「我的」里上一账号的稍后再看/收藏夹缓存
+  if (changed && typeof invalidateSelfData === "function") invalidateSelfData();
+  if (!cookie) {
     const chip = document.getElementById("selfChip");
     if (chip) chip.style.display = "none";
+  } else {
+    // 同步加载导航栏用户信息（头像+用户名），无需整页刷新
+    await loadSelfChip();
+    if (typeof selfActive !== "undefined" && selfActive) renderSelfHeader();
   }
 }
 

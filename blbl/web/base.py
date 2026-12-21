@@ -44,6 +44,7 @@ _STATIC_GZ_CACHE_MAX = 32   # 静态文件就十来个，32 足够，防异常�
 # 每次提交下载都新建 BilibiliAPI 并打 3 次 B 站接口（spi+nav+nav），
 # 批量提交 10 个任务时会把提交拖到秒级、还会触发风控；60 秒内复用同一次结果。
 _PREFLIGHT_CACHE = {}
+_PREFLIGHT_INFLIGHT = {}
 _PREFLIGHT_LOCK = threading.Lock()
 _PREFLIGHT_TTL = 60.0
 _PREFLIGHT_CACHE_MAX = 64
@@ -289,6 +290,7 @@ class BaseHandler(BaseHTTPRequestHandler):
             self.send_response(304)
             self.send_header("ETag", etag)
             self.send_header("Cache-Control", "no-cache")
+            self.send_header("Vary", "Accept-Encoding")
             self.end_headers()
             return
 
@@ -338,9 +340,10 @@ class BaseHandler(BaseHTTPRequestHandler):
         # no-cache = 每次用前先协商（发 If-None-Match），命中就 304，未命中才重传。
         # 比 no-store 快得多，又不会像 max-age 那样改动后还用旧文件。
         self.send_header("Cache-Control", "no-cache")
+        if _compressible:
+            self.send_header("Vary", "Accept-Encoding")
         if encoding:
             self.send_header("Content-Encoding", encoding)
-            self.send_header("Vary", "Accept-Encoding")
         self.end_headers()
         self.wfile.write(body)
     def _json(self, data, code=200, extra_headers=None):
@@ -349,6 +352,8 @@ class BaseHandler(BaseHTTPRequestHandler):
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(content)))
+            # API 响应（尤其 config/backup/status）一律不缓存，避免浏览器/代理残留敏感数据
+            self.send_header("Cache-Control", "no-store")
             for h, v in (extra_headers or []):
                 self.send_header(h, v)
             self.end_headers()
@@ -432,29 +437,48 @@ class BaseHandler(BaseHTTPRequestHandler):
         except Exception:
             ck = ""
         now = time.time()
+        wait_event = None
+        is_owner = True
         if ck:
             with _PREFLIGHT_LOCK:
                 hit = _PREFLIGHT_CACHE.get(ck)
-            if hit and (now - hit[0]) < _PREFLIGHT_TTL:
-                return hit[1]
-        try:
-            st = BilibiliAPI(cookie).check_login()
-            if not st.get("login") and st.get("code") in (-101, 0):
-                err = (f"SESSDATA 已失效或过期（{st.get('msg', '')}），"
-                       f"请在右上角「设置 → 账号设置」重新填入有效的 SESSDATA 后再下载。")
-                if ck:
-                    with _PREFLIGHT_LOCK:
-                        if len(_PREFLIGHT_CACHE) >= _PREFLIGHT_CACHE_MAX:
-                            _PREFLIGHT_CACHE.clear()
-                        _PREFLIGHT_CACHE[ck] = (now, err)
-                return err
-        except Exception:
-            pass
-        if ck:
+                if hit and (now - hit[0]) < _PREFLIGHT_TTL:
+                    return hit[1]
+                # 单飞（single-flight）：同 cookie 的并发预检只让第一个请求去问 B 站，
+                # 其余等待它把结果写进缓存后直接复用；否则批量 10 并发会同时打 10 次 checkLogin。
+                wait_event = _PREFLIGHT_INFLIGHT.get(ck)
+                if wait_event is None:
+                    wait_event = threading.Event()
+                    _PREFLIGHT_INFLIGHT[ck] = wait_event
+                else:
+                    is_owner = False
+        if not is_owner:
+            wait_event.wait(timeout=20)
             with _PREFLIGHT_LOCK:
-                if len(_PREFLIGHT_CACHE) >= _PREFLIGHT_CACHE_MAX:
-                    _PREFLIGHT_CACHE.clear()
-                _PREFLIGHT_CACHE[ck] = (now, None)
-        return None
+                hit = _PREFLIGHT_CACHE.get(ck)
+            if hit and (time.time() - hit[0]) < _PREFLIGHT_TTL:
+                return hit[1]
+            return None
+        err = None
+        try:
+            try:
+                st = BilibiliAPI(cookie).check_login()
+                if not st.get("login") and st.get("code") in (-101, 0):
+                    err = (f"SESSDATA 已失效或过期（{st.get('msg', '')}），"
+                           f"请在右上角「设置 → 账号设置」重新填入有效的 SESSDATA 后再下载。")
+            except Exception:
+                err = None
+            if ck:
+                with _PREFLIGHT_LOCK:
+                    if len(_PREFLIGHT_CACHE) >= _PREFLIGHT_CACHE_MAX:
+                        _PREFLIGHT_CACHE.clear()
+                    _PREFLIGHT_CACHE[ck] = (now, err)
+            return err
+        finally:
+            if ck:
+                with _PREFLIGHT_LOCK:
+                    if _PREFLIGHT_INFLIGHT.get(ck) is wait_event:
+                        _PREFLIGHT_INFLIGHT.pop(ck, None)
+                wait_event.set()
     def log_message(self, *args):
         pass

@@ -19,7 +19,7 @@ from ..core.bindutil import bind_namespace
 
 import threading
 
-_NAMES = ('BilibiliAPI', 'DEFAULT_DOWNLOAD_TYPES', 'DEFAULT_USER', 'STATE', '_auto_content_label', '_current_access_token', '_logger', '_mask_secret', '_mask_webhook', '_server_base_url', 'db', 'dyn_folder_type_from_dynamic', 'json', 'load_config', 'time', 'urllib')
+_NAMES = ('BilibiliAPI', 'DEFAULT_DOWNLOAD_TYPES', 'DEFAULT_USER', 'LOGS_DIR', 'STATE', '_auto_content_label', '_current_access_token', '_logger', '_mask_secret', '_mask_webhook', '_server_base_url', 'db', 'download_tasks', 'dyn_folder_type_from_dynamic', 'json', 'load_config', 'os', 'tasks_lock', 'time', 'urllib')
 
 
 def bind(ns):
@@ -251,15 +251,36 @@ def auto_log(msg, level="info"):
 
     with _auto_log_lock:
         STATE.auto_log_seq += 1
-        _auto_log.append({
+        _entry = {
             "id": STATE.auto_log_seq,
             "ts": time.strftime("%H:%M:%S"),
             "msg": msg,
             "level": level,
-        })
+        }
+        _auto_log.append(_entry)
         # 仅保留最近 1000 条，避免内存无限增长
         if len(_auto_log) > 1000:
             del _auto_log[:len(_auto_log) - 1000]
+        # 落盘持久化（原本仅在内存环形缓冲 + 通用 server.log，重启后前端导出拿不到专属日志）
+        try:
+            os.makedirs(LOGS_DIR, exist_ok=True)
+            _p = os.path.join(LOGS_DIR, "auto.log")
+            try:
+                if os.path.getsize(_p) > 2 * 1024 * 1024:
+                    _bak = _p + ".1"
+                    try:
+                        os.remove(_bak)
+                    except OSError:
+                        pass
+                    os.replace(_p, _bak)
+            except OSError:
+                pass
+            with open(_p, "a", encoding="utf-8") as _f:
+                _f.write("%s [%s] %s\n" % (
+                    time.strftime("%Y-%m-%d %H:%M:%S"),
+                    str(level or "info").upper(), msg))
+        except Exception:
+            pass
     if level == "error":
         _logger.error(msg)
     else:
@@ -294,14 +315,17 @@ def _auto_submit(kind, params, retry_on_full=True):
                 payload = {}
             if payload.get("error"):
                 auto_log(f"自动提交被拒绝({kind}): {payload['error']}", "error")
-                return False
+                return "fail"
             if payload.get("already_downloaded"):
                 # 已存在（多因历史归错 default）——不是失败，但不该记成「本次新增」
-                return False
+                return "skipped"
+            if payload.get("already_active"):
+                # 同目标已在队列/下载中：不是本次新提交，避免重复计入「新增」
+                return "active"
             if not payload.get("task_id"):
                 auto_log(f"自动提交未获得任务ID({kind}): {raw[:200]}", "error")
-                return False
-            return True
+                return "fail"
+            return "ok"
 
     try:
         return _do_post()
@@ -314,12 +338,12 @@ def _auto_submit(kind, params, retry_on_full=True):
                 return _do_post()
             except Exception as e2:
                 auto_log(f"自动提交下载重试失败({kind}): {e2}", "error")
-                return False
+                return "fail"
         auto_log(f"自动提交下载失败({kind}): {e}", "error")
-        return False
+        return "fail"
     except Exception as e:
         auto_log(f"自动提交下载失败({kind}): {e}（服务地址 {_server_base_url()}）", "error")
-        return False
+        return "fail"
 def _auto_should_cooldown(uid, cooldown_min):
     """风控冷却检查：连续失败达阈值且仍在冷却期则返回 True（本次跳过该 UP）。"""
     if cooldown_min <= 0 or uid not in _auto_fail_time:
@@ -336,13 +360,17 @@ def _auto_should_cooldown(uid, cooldown_min):
 
 
 def _auto_cutoff_ts(cfg):
-    """解析 auto_cutoff_date（YYYY-MM-DD），返回截止时间戳（含当天）或 None。"""
+    """解析 auto_cutoff_date（YYYY-MM-DD），返回起始日期当天 00:00 的时间戳或 None。
+
+    起始日期含当天：早于该日期 00:00 的内容才跳过（旧实现 +86400 且用 <=，
+    会把用户设置的起始日期当天内容全部漏掉）。
+    """
     cd = cfg.get("auto_cutoff_date", "")
     if not cd:
         return None
     try:
         from datetime import datetime
-        return datetime.strptime(cd, "%Y-%m-%d").timestamp() + 86400
+        return datetime.strptime(cd, "%Y-%m-%d").timestamp()
     except Exception:
         return None
 
@@ -355,7 +383,54 @@ def _auto_item_old(d, dtype, user):
     return bool(did) and db.is_downloaded(data_dyid=did, user=user)
 
 
-def _auto_submit_one(d, dtype, label, uid, uname, cookie, max_pages, seen):
+def _auto_record_submit(res, label, name, stat=None):
+    """把 _auto_submit 结果写日志并返回 1（本次新提交）/ 0（跳过或失败）。"""
+    if res == "ok":
+        auto_log(f"{label} 已提交下载: {name}")
+        return 1
+    if res == "active":
+        auto_log(f"{label} 已有相同下载在队列中，跳过重复提交: {name}")
+        return 0
+    if res == "skipped":
+        return 0
+    if stat is not None:
+        stat["failed"] = int(stat.get("failed") or 0) + 1
+    auto_log(f"{label} 提交失败: {name}", "error")
+    return 0
+
+
+# 这些错误属于「内容本身不可下载/配置明确跳过」，自动下载不应每 5 分钟反复提交
+_AUTO_PERMANENT_ERROR_CODES = frozenset({
+    "SKIP_DUR", "NOPAGE", "PAY", "BADTYPE", "NOBVID", "NOSTREAM", "TEMPLATE",
+    "HTTP 404", "HTTP 403", "HTTP 452",
+})
+
+
+def _auto_permanent_fail_keys():
+    """返回当前任务列表里已永久失败内容的 id/bvid 集合，避免自动检查重复提交。"""
+    keys = set()
+    try:
+        with tasks_lock:
+            items = list(download_tasks.values())
+        for t in items:
+            if t.get("status") != "error":
+                continue
+            if t.get("error_code") not in _AUTO_PERMANENT_ERROR_CODES:
+                continue
+            p = t.get("params") or {}
+            d = p.get("dynamic") or {}
+            did = d.get("id")
+            if did:
+                keys.add(str(did))
+            bv = d.get("bvid") or p.get("bvid")
+            if bv:
+                keys.add(str(bv))
+    except Exception:
+        pass
+    return keys
+
+
+def _auto_submit_one(d, dtype, label, uid, uname, cookie, max_pages, seen, stat=None):
     """处理一条通过过滤的动态：去重后按类型提交下载；返回 1 表示新提交，0 表示跳过/失败。"""
     if dtype == "video" and d.get("bvid"):
         bvid = d["bvid"]
@@ -370,11 +445,8 @@ def _auto_submit_one(d, dtype, label, uid, uname, cookie, max_pages, seen):
             "task_type": "dynamic", "max_pages": max_pages,
             "user": DEFAULT_USER,
         }
-        if _auto_submit("dynamic", params):
-            auto_log(f"{label} 已提交下载: {bvid} {d.get('title','')}")
-            return 1
-        auto_log(f"{label} 提交失败: {bvid}", "error")
-        return 0
+        return _auto_record_submit(_auto_submit("dynamic", params), label,
+                                   f"{bvid} {d.get('title','')}", stat)
     if dtype == "forward" and d.get("bvid"):
         bvid = d["bvid"]
         key = ("forward", bvid)
@@ -389,11 +461,8 @@ def _auto_submit_one(d, dtype, label, uid, uname, cookie, max_pages, seen):
             "cookie": cookie, "task_type": "video", "max_pages": max_pages,
             "user": DEFAULT_USER,
         }
-        if _auto_submit("video", params):
-            auto_log(f"{label} 已提交下载: {bvid} {d.get('title','')}")
-            return 1
-        auto_log(f"{label} 提交失败: {bvid}", "error")
-        return 0
+        return _auto_record_submit(_auto_submit("video", params), label,
+                                   f"{bvid} {d.get('title','')}", stat)
     did = d.get("id", "")
     key = ("dyn", str(did))
     if not did or key in seen:
@@ -406,22 +475,30 @@ def _auto_submit_one(d, dtype, label, uid, uname, cookie, max_pages, seen):
         "task_type": "dynamic", "max_pages": max_pages,
         "user": DEFAULT_USER,
     }
-    if _auto_submit("dynamic", params):
-        auto_log(f"{label} 已提交下载: {did}")
-        return 1
-    auto_log(f"{label} 提交失败: {did}", "error")
-    return 0
+    return _auto_record_submit(_auto_submit("dynamic", params), label, str(did), stat)
 
 
 def _auto_process_batch(dyns, cfg, cutoff_end, types, uid, uname, cookie, max_pages, seen):
-    """处理一批动态：返回 (sub_new, passed_filter, all_older_than_cutoff)。"""
+    """处理一批动态：返回 (sub_new, passed_filter, all_older_than_cutoff, submit_failed, stats)。"""
     all_older_than_cutoff = False
     if cutoff_end is not None and dyns:
         _times = [int(d.get("timestamp") or 0) for d in dyns]
-        if _times and max(_times) <= cutoff_end:
+        if _times and max(_times) < cutoff_end:
             all_older_than_cutoff = True
     passed_filter = False
     sub_new = 0
+    submit_stat = {"failed": 0}
+    stats = {"downloaded": 0, "disabled_type": 0, "old_date": 0, "no_ts": 0, "blocked": 0}
+    _perm_failed = _auto_permanent_fail_keys()
+    # 批量查重：整批一次 SQL 取代逐条 is_downloaded（每批最多几十条，少几十次连接）
+    dyids = [str(d.get("id")) for d in dyns if d.get("id")]
+    bvids = [str(d.get("bvid")) for d in dyns if d.get("bvid")]
+    batch_ok = True
+    hit_d, hit_b = set(), set()
+    try:
+        hit_d, hit_b = db.is_downloaded_many(dyids=dyids, bvids=bvids, user=DEFAULT_USER)
+    except Exception:
+        batch_ok = False
     for d in dyns:
         dtype = d.get("type", "")
         # 类型标签：统一走 _auto_content_label，与监控胶囊的计数口径一致
@@ -429,20 +506,39 @@ def _auto_process_batch(dyns, cfg, cutoff_end, types, uid, uname, cookie, max_pa
         # 日期过滤
         if cutoff_end is not None:
             pub_ts = d.get("timestamp") or 0
-            if not pub_ts or int(pub_ts) <= cutoff_end:
+            if not pub_ts:
+                stats["no_ts"] += 1
+                continue
+            if int(pub_ts) < cutoff_end:
+                stats["old_date"] += 1
                 continue
         # 类型过滤
         if label not in types:
+            stats["disabled_type"] += 1
             continue
         # 已通过类型+日期过滤，标记本批确有相关内容（用于「提前停」判据）
         passed_filter = True
         # 去重检查（按归属用户）
-        if _auto_item_old(d, dtype, DEFAULT_USER):
+        did = str(d.get("id") or "")
+        bv = str(d.get("bvid") or "")
+        if batch_ok:
+            if dtype in ("video", "forward") and bv:
+                old = (did in hit_d) or (bv in hit_b)
+            else:
+                old = bool(did) and did in hit_d
+        else:
+            old = _auto_item_old(d, dtype, DEFAULT_USER)
+        if old:
+            stats["downloaded"] += 1
             continue
-        sub_new += 1
+        if (did and did in _perm_failed) or (bv and bv in _perm_failed):
+            stats["blocked"] += 1
+            continue
         # --- 提交下载 ---
-        _auto_submit_one(d, dtype, label, uid, uname, cookie, max_pages, seen)
-    return sub_new, passed_filter, all_older_than_cutoff
+        # 用真实提交结果计数：失败/重复/已存在不算「本次新增」
+        sub_new += _auto_submit_one(d, dtype, label, uid, uname, cookie, max_pages, seen, submit_stat)
+    stats["failed"] = int(submit_stat.get("failed") or 0)
+    return sub_new, passed_filter, all_older_than_cutoff, stats["failed"], stats
 
 
 def _auto_download_up(api, uid, uname, seen=None):
@@ -455,6 +551,9 @@ def _auto_download_up(api, uid, uname, seen=None):
     try:
         cfg = load_config()
         types = cfg.get("download_types") if "download_types" in cfg else list(DEFAULT_DOWNLOAD_TYPES)
+        if not types:
+            auto_log(f"{uname}({uid}): 下载类型全部禁用，跳过检查")
+            return 0
         cookie = cfg.get("sessdata", "")
         cooldown_min = int(cfg.get("auto_cooldown_minutes", 30) or 0)
         max_pages = int(cfg.get("max_pages", 0) or 0)
@@ -466,6 +565,10 @@ def _auto_download_up(api, uid, uname, seen=None):
         offset = ""
         total_new = 0
         empty_batch_count = 0  # 连续空批计数，稳定后停止
+        total_disabled = 0
+        total_old = 0
+        total_downloaded = 0
+        total_blocked = 0
 
         for batch_no in range(1, 51):  # 安全上限 50 批
             dyns, next_offset, has_more = api.fetch_dynamics_batch(uid, offset)
@@ -481,19 +584,39 @@ def _auto_download_up(api, uid, uname, seen=None):
                 continue
 
             empty_batch_count = 0
-            sub_new, passed_filter, all_older_than_cutoff = _auto_process_batch(
+            sub_new, passed_filter, all_older_than_cutoff, submit_failed, bstat = _auto_process_batch(
                 dyns, cfg, cutoff_end, types, uid, uname, cookie, max_pages, seen)
             total_new += sub_new
+            total_disabled += int(bstat.get("disabled_type") or 0)
+            total_old += int(bstat.get("old_date") or 0)
+            total_downloaded += int(bstat.get("downloaded") or 0)
+            total_blocked += int(bstat.get("blocked") or 0)
 
             # 整批扫完：若本批「有通过过滤的动态、且全部已下载」，则后续批次更老 -> 提前停止。
             # 注意判据是 passed_filter（而非“有提交下载”）—— 即便本批全因去重/已下载被跳过，
             # 只要它确属该类型+日期范围，就说明已扫到历史边界；反之若整批都被类型/日期过滤掉
             # （passed_filter=False），则不提前停，继续翻页找真正的目标内容。
             if all_older_than_cutoff:
-                auto_log(f"{uname}({uid}): 第 {batch_no} 批均早于截止日期，停止继续扫描")
+                auto_log(f"{uname}({uid}): 第 {batch_no} 批均早于起始日期，停止继续扫描")
                 break
-            if passed_filter and sub_new == 0 and dyns:
-                auto_log(f"{uname}({uid}): 第 {batch_no} 批均为已下载内容，停止继续扫描")
+            # 有起始日期时必须按日期边界扫完：中途某批已下载不代表更老批次没有漏下内容；
+            # 无起始日期时才允许「本批无新提交就提前停」避免无界翻页。
+            if cutoff_end is None and passed_filter and sub_new == 0 and dyns:
+                if submit_failed > 0:
+                    auto_log(f"{uname}({uid}): 第 {batch_no} 批提交失败 {submit_failed} 条，停止继续扫描（下次检查重试）", "warn")
+                else:
+                    _parts = []
+                    if total_downloaded:
+                        _parts.append(f"已下载 {total_downloaded} 条")
+                    if total_blocked:
+                        _parts.append(f"{total_blocked} 条此前下载失败已跳过")
+                    if total_disabled:
+                        _parts.append(f"{total_disabled} 条类型未启用")
+                    if total_old:
+                        _parts.append(f"{total_old} 条早于起始日期")
+                    auto_log(f"{uname}({uid}): 第 {batch_no} 批无新提交"
+                             + (f"（{'，'.join(_parts)}）" if _parts else "")
+                             + "，停止继续扫描")
                 break
             if not has_more or not next_offset:
                 auto_log(f"{uname}({uid}): 已翻到底，共 {total_new} 条新内容")
@@ -505,7 +628,16 @@ def _auto_download_up(api, uid, uname, seen=None):
         _auto_fail_count[uid] = 0
         _auto_fail_time.pop(uid, None)
         if total_new == 0:
-            auto_log(f"{uname}({uid}): 无新内容")
+            _parts = []
+            if total_downloaded:
+                _parts.append(f"已下载 {total_downloaded} 条")
+            if total_blocked:
+                _parts.append(f"{total_blocked} 条此前下载失败已跳过")
+            if total_disabled:
+                _parts.append(f"{total_disabled} 条类型未启用")
+            if total_old:
+                _parts.append(f"{total_old} 条早于起始日期")
+            auto_log(f"{uname}({uid}): 无新内容" + (f"（{'，'.join(_parts)}）" if _parts else ""))
         return total_new
     except Exception as e:
         auto_log(f"获取动态失败 uid={uid}: {e}", "error")

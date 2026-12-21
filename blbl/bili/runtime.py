@@ -22,11 +22,17 @@ from __future__ import annotations
 
 
 class BiliRuntime:
-    __slots__ = ("verify_ssl", "ffmpeg_timeout")
+    __slots__ = ("verify_ssl", "ffmpeg_timeout", "proxy")
 
     def __init__(self):
         self.verify_ssl = False       # TLS 证书校验开关
         self.ffmpeg_timeout = 600     # ffmpeg 转码/合并超时（秒）
+        self.proxy = ""               # 全局 HTTP 代理（BilibiliAPI 默认使用）
+
+    def set_proxy(self, proxy):
+        """设置全局 HTTP 代理；空串表示不使用代理。"""
+        self.proxy = str(proxy or "").strip()
+        return self.proxy
 
     def set_ffmpeg_timeout(self, seconds):
         """设置 ffmpeg 超时秒数，夹到 [60, 7200] 之间。返回实际生效值。"""
@@ -45,4 +51,8 @@ def set_ffmpeg_timeout(seconds):
     return RUNTIME.set_ffmpeg_timeout(seconds)
 
 
-__all__ = ["RUNTIME", "BiliRuntime", "set_ffmpeg_timeout"]
+def set_proxy(proxy):
+    return RUNTIME.set_proxy(proxy)
+
+
+__all__ = ["RUNTIME", "BiliRuntime", "set_ffmpeg_timeout", "set_proxy"]

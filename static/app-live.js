@@ -4,6 +4,8 @@ let liveSessionByMid = {};        // mid -> 会话（供监控列表显示「录
 let livePollTimer = null;
 let livePollGen = 0;
 let liveLogLastId = 0;
+let liveFormLoaded = false;      // 弹窗配置表单是否已用最新状态填充（避免轮询重写用户正在编辑的输入）
+let liveCfgSig = "";             // 上次渲染时的配置签名（变化时重绘面板）
 
 const LIVE_FAST_MS = 3000;        // 有录制任务时快轮询
 const LIVE_IDLE_MS = 30000;       // 空闲慢轮询（无录制时没必要 15 秒问一次）
@@ -18,8 +20,11 @@ function scheduleLivePoll(gen) {
   else if (gen !== livePollGen) return;
   pollLiveStatus().finally(() => {
     if (gen !== livePollGen) return;
+    const delay = pageHidden
+      ? LIVE_IDLE_MS
+      : (hasActiveLiveRecord() ? LIVE_FAST_MS : LIVE_IDLE_MS);
     livePollTimer = setTimeout(() => scheduleLivePoll(gen),
-      hasActiveLiveRecord() ? LIVE_FAST_MS : LIVE_IDLE_MS);
+      delay);
   });
 }
 
@@ -44,15 +49,36 @@ async function pollLiveStatus() {
     liveStatusInfo = d;
     const map = {};
     for (const sess of (d.sessions || [])) map[String(sess.mid)] = sess;
+    const _cfg = d.config || {};
+    const _cfgSig = [_cfg.live_record_enabled, _cfg.live_qn, _cfg.live_segment_minutes,
+      _cfg.live_reconnect_delay, _cfg.live_max_retry].join("|");
     const changed = Object.keys(map).length !== Object.keys(liveSessionByMid).length
       || Object.keys(map).some((k) => {
            const a = map[k], b = liveSessionByMid[k];
-           return !b || a.status !== b.status || (a.segments || []).length !== (b.segments || []).length;
-         });
+           return !b || a.status !== b.status
+             || (a.segments || []).length !== (b.segments || []).length
+             || a.title !== b.title || a.error !== b.error;
+         })
+      || _cfgSig !== liveCfgSig;
     liveSessionByMid = map;
-    renderLivePanel();
+    if (changed) {
+      liveCfgSig = _cfgSig;
+      renderLivePanel();
+    } else {
+      // 结构没变时只更新顶部状态与已录时长，不重建 sessions innerHTML，
+      // 避免每 3 秒打断 .live-segs 滚动/文字选中
+      renderLiveStatusBox(d);
+      updateLiveDurations();
+    }
     if (changed) renderAutoList();   // 录制状态变化时刷新监控列表上的按钮文案
-    if (isLivePanelOpen()) await pollLiveLog();
+    if (isLivePanelOpen()) {
+      // 首次拿到状态后把配置表单填上（openLiveModal 时可能还没有 liveStatusInfo）
+      if (!liveFormLoaded && liveStatusInfo && liveStatusInfo.config) {
+        loadLiveConfigForm();
+        liveFormLoaded = true;
+      }
+      await pollLiveLog();
+    }
   } catch (e) { /* 轮询失败忽略 */ }
 }
 
@@ -69,6 +95,8 @@ async function pollLiveLog() {
 function appendLiveLogs(logs) {
   const el = document.getElementById("liveLog");
   if (!el) return;
+  // 用户往上翻看历史日志时不要被每 2 秒的轮询强行拽回底部
+  const stickBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
   const frag = document.createDocumentFragment();
   for (const l of logs) {
     const div = document.createElement("div");
@@ -80,7 +108,7 @@ function appendLiveLogs(logs) {
   }
   el.appendChild(frag);
   while (el.childNodes.length > 200) el.removeChild(el.firstChild);
-  el.scrollTop = el.scrollHeight;
+  if (stickBottom) el.scrollTop = el.scrollHeight;
 }
 
 function isLivePanelOpen() {
@@ -201,13 +229,6 @@ function renderLivePanel() {
       // active 必须先算：下面「已录时长」和状态样式都要用它。
       // （上一版误把它放在使用之后，触发 TDZ 的 ReferenceError，整个面板渲染中断。）
       const active = s.status === "recording" || s.status === "reconnecting";
-      const started = s.started_at ? new Date(s.started_at * 1000).toLocaleString("zh-CN") : "";
-      // 录制中显示「已录时长」，比只给开始时间更有用（长直播时尤其明显）。
-      // 进行中按"此刻"算，已结束则用结束时间。
-      let endedAt = s.ended_at || 0;
-      if (!endedAt && active) endedAt = Math.floor(Date.now() / 1000);
-      const durTxt = (s.started_at && endedAt > s.started_at)
-        ? ` · 已录 ${fmtDuration(endedAt - s.started_at)}` : "";
       const stTxt = { recording: "录制中", reconnecting: "断流重连中", stopped: "已停止", cancelled: "已停止", error: "异常结束" }[s.status] || s.status;
       const stCls = active ? "running" : (s.status === "error" ? "err" : "off");
       const stopBtn = active
@@ -225,7 +246,7 @@ function renderLivePanel() {
           + shown.map((g) => `<span title="${escapeAttr(g.path || g.name)}">${escapeHtml(g.name)} · ${fmtBytes(g.size || 0)}</span>`).join("")
           + `</div>`;
       }
-      return `<div class="live-session">
+      return `<div class="live-session" data-live-mid="${escapeAttr(String(s.mid))}">
         <div class="live-session-head">
           <span class="status-pill ${stCls}"><i class="dot"></i>${stTxt}</span>
           <span class="live-uname">${escapeHtml(s.uname || ("UID:" + s.mid))}</span>
@@ -234,7 +255,7 @@ function renderLivePanel() {
           <span class="live-actions">${stopBtn}</span>
         </div>
         <div class="live-title-line" title="${escapeAttr(s.title || "")}">${escapeHtml(s.title || "（无标题）")}</div>
-        <div class="live-sub">${started}${durTxt}${segs.length ? ` · ${segs.length} 个文件` : ""}</div>
+        <div class="live-sub">${_liveSubText(s)}</div>
         ${segList}
         ${errLine}
       </div>`;
@@ -247,6 +268,40 @@ function renderLivePanel() {
     cfgEl.classList.toggle("on", on);
     // 手动录制按钮跟着总开关状态禁用/启用，避免点了才弹失败提示
     updateLiveManualState(on);
+  }
+}
+
+// 会话副标题（开始时间 + 已录时长 + 文件数）；render 与轮询局部更新共用
+function _liveSubText(s) {
+  const active = s.status === "recording" || s.status === "reconnecting";
+  const started = s.started_at ? new Date(s.started_at * 1000).toLocaleString("zh-CN") : "";
+  let endedAt = s.ended_at || 0;
+  if (!endedAt && active) endedAt = Math.floor(Date.now() / 1000);
+  const durTxt = (s.started_at && endedAt > s.started_at)
+    ? ` · 已录 ${fmtDuration(endedAt - s.started_at)}` : "";
+  const segs = s.segments || [];
+  return `${started}${durTxt}${segs.length ? ` · ${segs.length} 个文件` : ""}`;
+}
+
+// 结构未变时只刷新「已录时长」文本，不重建整个会话列表（保留 .live-segs 滚动与文字选中）
+function updateLiveDurations() {
+  const d = liveStatusInfo;
+  if (!d) return;
+  for (const s of (d.sessions || [])) {
+    let sel = null;
+    try { sel = CSS.escape(String(s.mid)); } catch (e) { sel = String(s.mid); }
+    const el = document.querySelector(`.live-session[data-live-mid="${sel}"] .live-sub`);
+    if (el) {
+      const t = _liveSubText(s);
+      if (el.textContent !== t) el.textContent = t;
+    }
+    // 分段文件大小在录制期间持续增长，session 结构没变时也同步更新右上角总大小/重连次数，
+    // 否则卡片上的文件大小会一直停在首次渲染时的值，直到分段数变化才刷新。
+    const metaEl = document.querySelector(`.live-session[data-live-mid="${sel}"] .live-meta`);
+    if (metaEl) {
+      const mt = fmtBytes(s.total_size || 0) + (s.retry ? ` · 重连 ${s.retry} 次` : "");
+      if (metaEl.textContent !== mt) metaEl.textContent = mt;
+    }
   }
 }
 
@@ -312,7 +367,11 @@ function fmtBytes(n) {
 function openLiveModal() {
   const el = document.getElementById("liveModal");
   if (el) el.classList.add("show");
-  loadLiveConfigForm();
+  liveFormLoaded = false;
+  if (liveStatusInfo && liveStatusInfo.config) {
+    loadLiveConfigForm();
+    liveFormLoaded = true;
+  }
   renderLivePanel();
   liveLogLastId = 0;
   const logEl = document.getElementById("liveLog");
@@ -323,6 +382,7 @@ function openLiveModal() {
 function closeLiveModal() {
   const el = document.getElementById("liveModal");
   if (el) el.classList.remove("show");
+  liveFormLoaded = false;
 }
 
 function loadLiveConfigForm() {
@@ -341,12 +401,18 @@ function loadLiveConfigForm() {
 
 async function saveLiveConfig() {
   const g = (id) => document.getElementById(id);
+  // parseInt(...) || 默认值 会把合法的 0（例如 live_max_retry=0 不重连）当成空值回退，
+  // 必须区分“没填/非法”和“明确填了 0”。
+  const _intOr = (v, dflt) => {
+    const n = parseInt(v, 10);
+    return Number.isFinite(n) ? n : dflt;
+  };
   const payload = {
     live_record_enabled: !!(g("liveEnabled") && g("liveEnabled").checked),
-    live_qn: parseInt((g("liveQn") || {}).value, 10) || 10000,
-    live_segment_minutes: Math.max(0, Math.min(360, parseInt((g("liveSegment") || {}).value, 10) || 0)),
-    live_reconnect_delay: Math.max(5, Math.min(600, parseInt((g("liveDelay") || {}).value, 10) || 30)),
-    live_max_retry: Math.max(0, Math.min(100, parseInt((g("liveMaxRetry") || {}).value, 10) || 10)),
+    live_qn: _intOr((g("liveQn") || {}).value, 10000),
+    live_segment_minutes: Math.max(0, Math.min(360, _intOr((g("liveSegment") || {}).value, 0))),
+    live_reconnect_delay: Math.max(5, Math.min(600, _intOr((g("liveDelay") || {}).value, 30))),
+    live_max_retry: Math.max(0, Math.min(100, _intOr((g("liveMaxRetry") || {}).value, 10))),
   };
   try {
     const r = await fetch("/api/live/config", {

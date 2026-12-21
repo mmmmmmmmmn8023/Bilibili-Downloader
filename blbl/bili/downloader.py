@@ -62,7 +62,7 @@ class DownloaderMixin:
             return final_mp4
         stage = self._dv_make_stage(use_stage, cache_root, task_id)
         try:
-            self._dv_download_cover(pic, out_dir, base_name, stage)
+            cover_stage = self._dv_download_cover(pic, out_dir, base_name, stage, task_id)
             downloaded_files = []
             skipped_no_cid = []
             for idx, p in enumerate(pages):
@@ -76,6 +76,12 @@ class DownloaderMixin:
                     continue
                 downloaded_files.append(final_path)
             self._dv_assert_outputs(downloaded_files, skipped_no_cid)
+            if is_cancelled(task_id):
+                raise DownloadCancelled()
+            # 封面先留在 stage，视频全部成功后才转正，避免失败/取消时留下孤立封面文件
+            if cover_stage and os.path.isfile(cover_stage):
+                os.makedirs(out_dir, exist_ok=True)
+                shutil.move(cover_stage, os.path.join(out_dir, f"{base_name}_封面.jpg"))
             update_task(task_id, "done", 100,
                         f"下载完成：共 {len(downloaded_files)} 个分P" if total_pages > 1 else "下载完成")
             return downloaded_files[0] if len(downloaded_files) == 1 else downloaded_files
@@ -170,20 +176,26 @@ class DownloaderMixin:
         os.makedirs(stage, exist_ok=True)
         return stage
 
-    def _dv_download_cover(self, pic, out_dir, base_name, stage):
-        """下载封面图（仅一次）；失败忽略。"""
+    def _dv_download_cover(self, pic, out_dir, base_name, stage, task_id=None):
+        """下载封面图（仅一次）；失败忽略。
+
+        stage 模式返回 stage 内的封面路径，由调用方在视频分P全部成功后移入最终目录；
+        避免下载中途失败/取消时最终目录留下孤立封面文件。
+        """
         if not pic:
-            return
+            return None
+        cover_name = f"{base_name}_封面.jpg"
         try:
-            cover_path = os.path.join(out_dir, f"{base_name}_封面.jpg")
             if stage:
-                cover_stage = os.path.join(stage, f"{base_name}_封面.jpg")
-                self._download_file_simple(pic, cover_stage)
-                shutil.move(cover_stage, cover_path)
-            else:
-                self._download_file_simple(pic, cover_path)
+                cover_stage = os.path.join(stage, cover_name)
+                self._download_file_simple(pic, cover_stage, task_id)
+                return cover_stage
+            self._download_file_simple(pic, os.path.join(out_dir, cover_name), task_id)
+        except DownloadCancelled:
+            raise
         except Exception:
             pass
+        return None
 
     def _dv_page_base(self, base_name, title_raw, page_no, part, is_multi_source):
         """多P源给单P文件名追加 _P{n} 与分集标题。"""
@@ -330,6 +342,59 @@ class DownloaderMixin:
         update_task(task_id, "downloading", progress_base + progress_span, f"完成: {title}.mp4")
         return output_path
 
+    def _run_ffmpeg_cmd(self, cmd, task_id, log_path=None):
+        """运行 ffmpeg（支持取消与超时）。
+
+        以前用 subprocess.run 阻塞到结束：合并阶段点取消完全无效，合并完还会把任务标 done。
+        现在每 0.5 秒检查取消标记，命中即终止 ffmpeg 并抛 DownloadCancelled；
+        超过 ffmpeg_timeout 同样终止并报错。
+        log_path 给定时 stdout/stderr 重定向到该文件并返回 (returncode, b"")；
+        否则捕获 stderr 返回 (returncode, bytes)。
+        """
+        fh = None
+        proc = None
+        try:
+            if log_path:
+                fh = open(log_path, "w")
+                proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT)
+            else:
+                # 不读管道，避免输出过多把管道写满导致进程阻塞
+                proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            deadline = time.time() + RUNTIME.ffmpeg_timeout
+            while True:
+                rc = proc.poll()
+                if rc is not None:
+                    return rc, b""
+                if is_cancelled(task_id):
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except Exception:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                    raise DownloadCancelled()
+                if time.time() > deadline:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=5)
+                    except Exception:
+                        pass
+                    raise Exception(f"FFmpeg执行超时（{RUNTIME.ffmpeg_timeout}秒）")
+                time.sleep(0.5)
+        finally:
+            if fh is not None:
+                try:
+                    fh.close()
+                except Exception:
+                    pass
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
     def _merge_av(self, ffmpeg, video_path, audio_path, output_path, task_id=None):
         """用FFmpeg合并视频和音频。
 
@@ -362,12 +427,18 @@ class DownloaderMixin:
         cmd = [ffmpeg, "-y", "-i", video_path, "-i", audio_path,
                "-c:v", "copy", "-c:a", "copy", output_path]
         try:
-            with open(log_file, "w") as errf:
-                result = subprocess.run(cmd, stdout=errf, stderr=subprocess.STDOUT, timeout=RUNTIME.ffmpeg_timeout)
+            rc1, _ = self._run_ffmpeg_cmd(cmd, task_id, log_path=log_file)
+        except DownloadCancelled:
+            for _p in (output_path, log_file):
+                try:
+                    os.remove(_p)
+                except OSError:
+                    pass
+            raise
         except Exception as e:
             raise Exception(f"FFmpeg启动失败: {e}")
 
-        if result.returncode == 0:
+        if rc1 == 0:
             # 清理日志文件
             try:
                 os.remove(log_file)
@@ -394,12 +465,18 @@ class DownloaderMixin:
         cmd2 = [ffmpeg, "-y", "-i", video_path, "-i", audio_path,
                 "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", output_path]
         try:
-            with open(log_file, "w") as errf:
-                result2 = subprocess.run(cmd2, stdout=errf, stderr=subprocess.STDOUT, timeout=RUNTIME.ffmpeg_timeout)
+            rc2, _ = self._run_ffmpeg_cmd(cmd2, task_id, log_path=log_file)
+        except DownloadCancelled:
+            for _p in (output_path, log_file):
+                try:
+                    os.remove(_p)
+                except OSError:
+                    pass
+            raise
         except Exception as e:
             raise Exception(f"FFmpeg启动失败(第二次): {e}")
 
-        if result2.returncode == 0:
+        if rc2 == 0:
             # 清理日志文件
             try:
                 os.remove(log_file)
@@ -444,10 +521,29 @@ class DownloaderMixin:
             if ffmpeg and len(seg_paths) > 1:
                 update_task(task_id, "merging", int(progress_base + progress_span * 0.80), "正在合并分段视频")
                 cmd = [ffmpeg, "-y", "-i", "concat:" + "|".join(seg_paths), "-c", "copy", output_path]
-                _merged = subprocess.run(cmd, capture_output=True, timeout=RUNTIME.ffmpeg_timeout)
-                if _merged.returncode != 0:
-                    _err = _merged.stderr.decode("utf-8", "replace")[-500:] if _merged.stderr else ""
-                    raise RuntimeError(f"分段合并失败(ffmpeg returncode={_merged.returncode}): {_err}")
+                _log_durl = os.path.join(save_dir, "_ffmpeg_durl_%s.log" % (task_id or uuid.uuid4().hex[:8]))
+                try:
+                    _rc, _ = self._run_ffmpeg_cmd(cmd, task_id, log_path=_log_durl)
+                    if _rc != 0:
+                        _err = ""
+                        try:
+                            with open(_log_durl, "r", errors="replace") as _f:
+                                _err = _f.read()[-500:]
+                        except OSError:
+                            pass
+                        raise RuntimeError(f"分段合并失败(ffmpeg returncode={_rc}): {_err}")
+                except DownloadCancelled:
+                    for _p in (output_path, _log_durl):
+                        try:
+                            os.remove(_p)
+                        except OSError:
+                            pass
+                    raise
+                finally:
+                    try:
+                        os.remove(_log_durl)
+                    except OSError:
+                        pass
                 for sp in seg_paths:
                     try:
                         os.remove(sp)
@@ -702,13 +798,45 @@ class DownloaderMixin:
             )
         update_task(task_id, "downloading", end_pct, f"{message}{src_tag} 完成")
 
-    def _download_file_simple(self, url, filepath):
-        """简单下载文件（不跟踪进度，用于小文件如封面图）"""
+    def _download_file_simple(self, url, filepath, task_id=None):
+        """简单下载文件（不跟踪进度，用于小文件如封面图/动态图片）。"""
+        # 已存在的非空文件直接跳过：图文动态重试/续下不用把所有图片重下一遍
+        try:
+            if os.path.isfile(filepath) and os.path.getsize(filepath) > 0:
+                return
+        except OSError:
+            pass
         headers = {**DEFAULT_HEADERS, "Referer": "https://www.bilibili.com/"}
-        resp = self.session.get(url, headers=headers, timeout=30, verify=RUNTIME.verify_ssl)
-        resp.raise_for_status()
-        with open(filepath, "wb") as f:
-            f.write(resp.content)
+        tmp_path = filepath + ".part"
+        resp = None
+        try:
+            # 注意：curl_cffi 的 Response 不支持 with 上下文管理器（没有 __exit__），
+            # 必须手动 close()，否则会抛 TypeError 把图片/封面下载全打断。
+            resp = self.session.get(url, headers=headers, timeout=30,
+                                    verify=RUNTIME.verify_ssl, stream=True)
+            resp.raise_for_status()
+            os.makedirs(os.path.dirname(filepath) or ".", exist_ok=True)
+            with open(tmp_path, "wb") as f:
+                for chunk in resp.iter_content(chunk_size=1024 * 256):
+                    if not chunk:
+                        continue
+                    f.write(chunk)
+                    if task_id and is_cancelled(task_id):
+                        raise DownloadCancelled()
+            # 完整下载后再原子改名，取消/失败只留下 .part 会被清掉，不会污染重试时的「已存在」判断
+            os.replace(tmp_path, filepath)
+        except Exception:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+            raise
+        finally:
+            try:
+                if resp is not None and hasattr(resp, "close"):
+                    resp.close()
+            except Exception:
+                pass
 
     def download_dynamic(self, dynamic_data, save_dir, task_id=None, qn=None,
                           folder_template=None, file_template=None, uid="", up_name="",
@@ -784,6 +912,8 @@ class DownloaderMixin:
                     f.write(text)
 
             if not images:
+                if is_cancelled(task_id):
+                    raise DownloadCancelled()
                 update_task(task_id, "done", 100, "文字动态已保存")
                 return out_dir
 
@@ -803,8 +933,10 @@ class DownloaderMixin:
                     round(i / total * 95),
                     f"正在下载图片 {i+1}/{total}",
                 )
-                self._download_file_simple(img_url, img_path)
+                self._download_file_simple(img_url, img_path, task_id)
 
+            if is_cancelled(task_id):
+                raise DownloadCancelled()
             update_task(task_id, "done", 100, f"图文已保存（{total}张图片）")
             return out_dir
 

@@ -144,7 +144,8 @@ class UserMixin:
                 params=params,
                 extra_headers={"Referer": f"https://search.bilibili.com/all?keyword={urllib.parse.quote(kw)}"},
             )
-        except Exception:
+        except Exception as e:
+            _logger.warning("search_users 失败 keyword=%s: %s", kw, e)
             return []
         if not isinstance(data, dict) or data.get("code") != 0:
             return []
@@ -367,7 +368,7 @@ class UserMixin:
 
         错误分类（避免旧版 except: pass 把瞬时网络抖动永久当成受限）：
         - 风控码(-403/-352/-412 等) / 非0业务码 → 直接 limited（不可重试）；
-        - 连接/超时类异常 → 有 SESSDATA 时轻量重试最多3次，仍失败再 limited；
+        - 连接/超时类异常 → 有 SESSDATA 时轻量重试 1 次（等 1 秒），仍失败再 limited；
         - 游客(无 SESSDATA) → 不重试，直接 limited。
         """
         # 游客直接返回 limited，避免无谓重试空等
@@ -390,7 +391,7 @@ class UserMixin:
         referer = f"https://space.bilibili.com/{uid}/video"
 
         last_reason = ""
-        for attempt in range(3):
+        for attempt in range(2):
             try:
                 resp_data = self._api_get(url, params=params, extra_headers={"Referer": referer})
                 code = resp_data.get("code", -1)
@@ -417,9 +418,9 @@ class UserMixin:
             except Exception as e:
                 last_reason = str(e)
                 # 连接/超时类错误才重试；其余（签名失败等）不重试
-                if _is_conn_error(e) and attempt < 2:
+                if _is_conn_error(e) and attempt < 1:
                     _logger.info("get_user_videos uid=%s page=%s 第%d次失败(可重试): %s", uid, page, attempt + 1, last_reason)
-                    time.sleep(3)
+                    time.sleep(1)
                     continue
                 _logger.warning("get_user_videos uid=%s page=%s 失败: %s", uid, page, last_reason)
                 break

@@ -8,9 +8,75 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+from urllib.parse import urlparse
+
 from ..core.bindutil import bind_namespace
 
-_NAMES = ('STATE', '_CONFIG_CACHE', '_CONFIG_CACHE_LOCK', '_CONFIG_VER', '_CONFIG_WRITABLE_KEYS', '_bump_config_version', '_mask_secret', '_sanitize_auto_uids', 'bilibili', 'db', 'json', 'load_config', 'os', 'start_auto_scheduler', 'stop_auto_scheduler', 'time', 'validate_download_dir')
+
+_QN_ALLOWED = frozenset({127, 120, 116, 112, 80, 64, 32, 16})
+_DL_INT_RULES = (
+    ("max_duration", 0, 1000000, "时长上限"),
+    ("download_threads", 1, 8, "下载线程"),
+    ("max_concurrent", 1, 8, "并发任务"),
+    ("max_pages", 0, 10000, "分P上限"),
+    ("speed_limit", 0, 10 * 1024 * 1024, "下载限速"),
+)
+
+
+def _clean_download_settings(mapping):
+    """校验并规范化下载设置（只处理出现的键）。返回 (cleaned, [(key, msg), ...])。"""
+    out = dict(mapping or {})
+    errors = []
+    for k, lo, hi, label in _DL_INT_RULES:
+        if k not in out:
+            continue
+        try:
+            iv = int(out[k])
+        except (TypeError, ValueError):
+            errors.append((k, f"{label}必须是整数"))
+            out.pop(k, None)
+            continue
+        if iv < lo or iv > hi:
+            errors.append((k, f"{label}需在 {lo}~{hi} 之间"))
+            out.pop(k, None)
+            continue
+        out[k] = iv
+    if "qn" in out:
+        try:
+            qv = int(out["qn"])
+        except (TypeError, ValueError):
+            errors.append(("qn", "画质代码必须是整数"))
+            out.pop("qn", None)
+        else:
+            if qv not in _QN_ALLOWED:
+                errors.append(("qn", "不支持的画质代码"))
+                out.pop("qn", None)
+            else:
+                out["qn"] = qv
+    if "proxy" in out:
+        pv = str(out.get("proxy") or "").strip()
+        if pv:
+            pu = urlparse(pv)
+            if pu.scheme not in ("http", "https") or not pu.hostname:
+                errors.append(("proxy", "HTTP 代理需以 http:// 或 https:// 开头"))
+                out.pop("proxy", None)
+            else:
+                out["proxy"] = pv
+        else:
+            out["proxy"] = ""
+    for k, label in (("folder_template", "文件夹结构"), ("file_template", "文件命名")):
+        if k not in out:
+            continue
+        v = str(out.get(k) or "").strip()
+        if len(v) > 300 or "\x00" in v:
+            errors.append((k, f"{label}不能超过 300 字符或包含非法字符"))
+            out.pop(k, None)
+        else:
+            out[k] = v
+    return out, errors
+
+_NAMES = ('DEFAULT_DOWNLOAD_TYPES', 'STATE', '_CONFIG_CACHE', '_CONFIG_CACHE_LOCK', '_CONFIG_VER', '_CONFIG_WRITABLE_KEYS', '_bump_config_version', '_mask_secret', '_sanitize_auto_uids', 'bilibili', 'db', 'json', 'load_config', 'os', 'start_auto_scheduler', 'stop_auto_scheduler', 'time', 'validate_download_dir')
 
 
 def bind(ns):
@@ -143,16 +209,82 @@ class ConfigMixin:
         if want_app and isinstance(payload.get("app_config"), dict):
             incoming = {k: v for k, v in payload["app_config"].items()
                         if k in _CONFIG_WRITABLE_KEYS}
+            incoming, _dl_errs = _clean_download_settings(incoming)
+            for _ek, _em in _dl_errs:
+                skipped.append(f"忽略非法 {_ek}（{_em}）")
+            # 备份导入同样要过边界校验：不能借备份文件绕过 /api/config 对
+            # download_dir / ffmpeg_timeout / 布尔值 / auto_uids 的校验。
+            if "download_dir" in incoming:
+                _ok_dir, _dir_msg = validate_download_dir(incoming.get("download_dir"))
+                if _ok_dir:
+                    incoming["download_dir"] = _dir_msg
+                else:
+                    incoming.pop("download_dir", None)
+                    skipped.append(f"忽略非法 download_dir（{_dir_msg}）")
+            if "ffmpeg_timeout" in incoming:
+                try:
+                    _ff = int(incoming.get("ffmpeg_timeout"))
+                    if _ff < 60 or _ff > 7200:
+                        raise ValueError()
+                    incoming["ffmpeg_timeout"] = _ff
+                except (TypeError, ValueError):
+                    incoming.pop("ffmpeg_timeout", None)
+                    skipped.append("忽略非法 ffmpeg_timeout")
+            if "insecure_tls" in incoming:
+                _it = incoming.get("insecure_tls")
+                if isinstance(_it, str):
+                    _it = _it.strip().lower() in ("1", "true", "yes", "on")
+                else:
+                    _it = bool(_it)
+                incoming["insecure_tls"] = _it
+            if "auto_uids" in incoming:
+                incoming["auto_uids"] = _sanitize_auto_uids(incoming.get("auto_uids") or [])
+            if "download_types" in incoming:
+                _dt = incoming.get("download_types")
+                if (not isinstance(_dt, list)
+                        or any((not isinstance(x, str) or x not in DEFAULT_DOWNLOAD_TYPES) for x in _dt)):
+                    incoming.pop("download_types", None)
+                    skipped.append("忽略非法 download_types")
+                else:
+                    incoming["download_types"] = list(dict.fromkeys(_dt))
+            if "auto_cutoff_date" in incoming:
+                _cd = str(incoming.get("auto_cutoff_date") or "").strip()
+                if _cd:
+                    try:
+                        datetime.strptime(_cd, "%Y-%m-%d")
+                    except ValueError:
+                        incoming.pop("auto_cutoff_date", None)
+                        skipped.append("忽略非法 auto_cutoff_date")
+                    else:
+                        incoming["auto_cutoff_date"] = _cd
+                else:
+                    incoming["auto_cutoff_date"] = ""
             if incoming:
                 ok, _cfg = db.update_config(lambda c: dict(c, **incoming))
                 if ok:
                     _bump_config_version()
+                    if "insecure_tls" in incoming:
+                        bilibili.VERIFY_SSL = not _cfg.get("insecure_tls", False)
+                    if "proxy" in incoming:
+                        bilibili.set_proxy(_cfg.get("proxy", ""))
                     applied.append(f"设置 {len(incoming)} 项")
                     # 与 /api/config 一致：导入的配置把录播总开关关掉时停掉正在进行的录制
                     if "live_record_enabled" in incoming and not _cfg.get("live_record_enabled"):
                         try:
                             if STATE.LIVEREC is not None:
                                 STATE.LIVEREC.stop_all_sessions()
+                        except Exception:
+                            pass
+                    if "auto_interval" in incoming or "auto_schedule_enabled" in incoming:
+                        try:
+                            stop_auto_scheduler()
+                            start_auto_scheduler()
+                        except Exception:
+                            pass
+                    if "live_record_enabled" in incoming and _cfg.get("live_record_enabled"):
+                        try:
+                            if STATE.LIVEREC is not None:
+                                STATE.LIVEREC.poll_now()
                         except Exception:
                             pass
                 else:
@@ -185,7 +317,9 @@ class ConfigMixin:
                         d = STATE.SYNC.credential_dir()
                         p = os.path.join(d, fn)
                     else:
-                        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), fn)
+                        # config.py 位于 blbl/web/，程序根目录是上三层
+                        p = os.path.join(os.path.dirname(os.path.dirname(
+                            os.path.dirname(os.path.abspath(__file__)))), fn)
                     os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
                     with open(p, "w", encoding="utf-8") as f:
                         json.dump(blob, f, ensure_ascii=False, indent=1)
@@ -196,22 +330,9 @@ class ConfigMixin:
 
         # 4) 下载记录：去重插入
         if want_hist and isinstance(payload.get("history"), list):
-            added, dup = 0, 0
             try:
-                for item in payload["history"]:
-                    if not isinstance(item, dict):
-                        continue
-                    ok = db.add_to_history(
-                        data_dyid=str(item.get("data_dyid") or "0"),
-                        bvid=str(item.get("bvid") or "0"),
-                        title=str(item.get("title") or ""),
-                        up_uid=str(item.get("up_uid") or ""),
-                        up_name=str(item.get("up_name") or ""),
-                    )
-                    if ok:
-                        added += 1
-                    else:
-                        dup += 1
+                items = [x for x in payload["history"] if isinstance(x, dict)]
+                added, dup = db.add_history_many(items)
                 applied.append(f"下载记录 +{added}（跳过重复 {dup}）")
             except Exception as e:
                 skipped.append(f"下载记录导入失败:{str(e)[:80]}")
@@ -276,6 +397,13 @@ class ConfigMixin:
         dropped = [k for k in data if k not in _allowed]
         if dropped:
             data = {k: v for k, v in data.items() if k in _allowed}
+        # 下载设置的数值/画质/代理/模板也过边界校验：后端不能只依赖前端 clamp，
+        # 否则脚本或旧客户端可写入字符串/越界值，下载时 int() 报错或线程异常。
+        data, _dl_errs = _clean_download_settings(data)
+        if _dl_errs:
+            _ek, _em = _dl_errs[0]
+            self._json({"error": _em, "field": _ek}, 400)
+            return
         # 不参与热更新、或只允许服务端/环境决定的键，单独拦掉
         data.pop("access_token", None)
         # 下载目录必须过边界校验：空串=默认目录；非空必须落在允许的根目录之内。
@@ -312,6 +440,26 @@ class ConfigMixin:
         # 能往库里塞非法 UID / 畸形字典，导致列表渲染异常或反复无效请求。
         if "auto_uids" in data:
             data["auto_uids"] = _sanitize_auto_uids(data.get("auto_uids") or [])
+        if "download_types" in data:
+            _dt = data.get("download_types")
+            if not isinstance(_dt, list):
+                self._json({"error": "下载类型必须是列表", "field": "download_types"}, 400)
+                return
+            _bad = [x for x in _dt if (not isinstance(x, str) or x not in DEFAULT_DOWNLOAD_TYPES)]
+            if _bad:
+                self._json({"error": "包含不支持的下载类型: %s" % ", ".join(map(str, _bad[:5])),
+                            "field": "download_types"}, 400)
+                return
+            data["download_types"] = list(dict.fromkeys(_dt))
+        if "auto_cutoff_date" in data:
+            _cd = str(data.get("auto_cutoff_date") or "").strip()
+            if _cd:
+                try:
+                    datetime.strptime(_cd, "%Y-%m-%d")
+                except ValueError:
+                    self._json({"error": "起始日期格式应为 YYYY-MM-DD", "field": "auto_cutoff_date"}, 400)
+                    return
+            data["auto_cutoff_date"] = _cd
         # 读-改-写放在 db 的同一把文件锁内：并发保存不再互相覆盖
         def _apply(cfg):
             cfg.update(data)
@@ -321,6 +469,9 @@ class ConfigMixin:
         # 若涉及 TLS 校验开关，立即同步到运行中的 API 客户端
         if "insecure_tls" in data:
             bilibili.VERIFY_SSL = not config.get("insecure_tls", False)
+        # 代理热更新：所有后续构造的 BilibiliAPI 立即使用新值
+        if "proxy" in data:
+            bilibili.set_proxy(config.get("proxy", ""))
         # 如果保存的配置涉及定时检查，重建调度器
         if "auto_interval" in data or "auto_schedule_enabled" in data:
             stop_auto_scheduler()

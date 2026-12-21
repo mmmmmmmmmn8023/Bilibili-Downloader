@@ -8,11 +8,16 @@
 from __future__ import annotations
 
 import re
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+
+from .client import bili_batch_workers
 
 
 # 分P信息缓存：{bvid: (timestamp, data)}，减少重复请求与被风控风险
 _PAGES_CACHE = {}
+_PAGES_CACHE_LOCK = threading.Lock()
 
 
 class VideoMixin:
@@ -45,30 +50,32 @@ class VideoMixin:
     def get_video_infos_batch(self, bvids, max_items=100):
         """批量按 BV 号取视频基本信息，供「输入 BV 号直接出视频卡」使用。
 
-        与 get_video_pages_batch 同样的容错策略：单个失败不影响其余，
-        失败项不进入结果（前端据 missing 列表提示哪几个没取到）。
-        返回 (infos, missing)：
-          infos   = [{bvid,title,cover,duration,created,owner_name,owner_mid,charge_only,pages_count}]
-          missing = [失败的 bvid ...]  保持输入顺序，便于前端逐条提示
+        单个失败不影响其余，失败项进 missing；最多取 max_items 个。
+        用最多 3 个线程并发查询（每个线程独立 BilibiliAPI 实例），避免 100 个 BV 串行等待。
+        返回 (infos, missing)。
         """
-        infos, missing = [], []
         seen = set()
+        unique = []
         for bvid in (bvids or []):
             bvid = str(bvid or "").strip()
             if not bvid or bvid in seen:
                 continue
             seen.add(bvid)
-            if len(infos) >= max_items:
+            unique.append(bvid)
+            if len(unique) >= max_items:
                 break
+        if not unique:
+            return [], []
+
+        def _fetch(bvid):
             try:
-                d = self.get_video_info(bvid)
+                api = self.__class__(self.sessdata)
+                d = api.get_video_info(bvid)
             except Exception:
-                missing.append(bvid)
-                continue
+                return bvid, None
             owner = d.get("owner") or {}
             pages = d.get("pages") or []
-            # duration：view 接口给总时长（秒）；多P视频这里仍是整条视频的总时长
-            infos.append({
+            return bvid, {
                 "bvid": bvid,
                 "title": d.get("title", bvid),
                 "cover": d.get("pic", ""),
@@ -77,9 +84,18 @@ class VideoMixin:
                 "owner_name": owner.get("name", ""),
                 "owner_mid": str(owner.get("mid", "") or ""),
                 "pages_count": len(pages) or 1,
-                # view 接口不带充电专属标记，这里只做基础展示；下载时后端会再判
                 "charge_only": False,
-            })
+            }
+
+        infos, missing = [], []
+        workers = min(bili_batch_workers(3), len(unique))
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            results = list(ex.map(_fetch, unique))
+        for bvid, info in results:
+            if info is None:
+                missing.append(bvid)
+            else:
+                infos.append(info)
         return infos, missing
 
     @staticmethod
@@ -103,33 +119,40 @@ class VideoMixin:
         """批量获取多个视频的分P列表（一次 HTTP 往返判断哪些是多P）。
 
         返回 {bvid: {bvid,title,count,pages}}，单个视频失败不影响其它（不出现在结果里）。
-        前端据此决定是否显示「分P」按钮——只有 count>1 才显示。
-        带 60s 内存缓存（_PAGES_CACHE），减少重复请求与被风控的风险。
+        带 5 分钟内存缓存（_PAGES_CACHE）；未命中项用最多 3 个线程并发查询。
         """
         result = {}
         now = time.time()
-        # 容量上限 + 淘汰：超限时按写入时间丢弃最旧的项，避免缓存无限增长
-        if len(_PAGES_CACHE) > 256:
-            for _k in sorted(_PAGES_CACHE, key=lambda k: _PAGES_CACHE[k][0])[:len(_PAGES_CACHE) - 256]:
-                _PAGES_CACHE.pop(_k, None)
+        with _PAGES_CACHE_LOCK:
+            if len(_PAGES_CACHE) > 256:
+                _drop = sorted(_PAGES_CACHE, key=lambda k: _PAGES_CACHE[k][0])[:len(_PAGES_CACHE) - 256]
+                for _k in _drop:
+                    _PAGES_CACHE.pop(_k, None)
         to_fetch = []
         for bvid in (bvids or []):
             bvid = (bvid or "").strip()
             if not bvid:
                 continue
-            cached = _PAGES_CACHE.get(bvid)
-            if cached and (now - cached[0]) < 60:
+            with _PAGES_CACHE_LOCK:
+                cached = _PAGES_CACHE.get(bvid)
+            if cached and (now - cached[0]) < 300:
                 result[bvid] = cached[1]
             else:
                 to_fetch.append(bvid)
-        for bvid in to_fetch:
-            try:
-                data = self.get_video_pages(bvid)
-                result[bvid] = data
-                _PAGES_CACHE[bvid] = (now, data)
-            except Exception:
-                # 单个失败不影响整体；前端查不到该 bvid 信息时按"单P"处理（不显示按钮）
-                continue
+        if to_fetch:
+            def _fetch(bvid):
+                try:
+                    api = self.__class__(self.sessdata)
+                    return bvid, api.get_video_pages(bvid)
+                except Exception:
+                    return bvid, None
+            workers = min(bili_batch_workers(3), len(to_fetch))
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                for bvid, data in ex.map(_fetch, to_fetch):
+                    if data is not None:
+                        result[bvid] = data
+                        with _PAGES_CACHE_LOCK:
+                            _PAGES_CACHE[bvid] = (time.time(), data)
         return result
 
 __all__ = ['VideoMixin']

@@ -16,9 +16,6 @@ from __future__ import annotations
 import os
 import shutil
 
-from .tasks import update_task
-
-
 def _valid_video_file(path, min_bytes=8192):
     """判定「已下载」不能只看存在：0 字节 / 残留截断文件必须视为不存在，否则永远不会被重下。
 
@@ -65,8 +62,6 @@ def _ensure_disk_space(path, need_bytes, task_id=None):
             "磁盘空间不足：需要约 %.1f MB，当前仅剩 %.1f MB，已中止下载"
             % (need_bytes / 1048576.0, free / 1048576.0)
         )
-        if task_id:
-            update_task(task_id, "failed", 0, msg)
         raise Exception(msg)
 
 

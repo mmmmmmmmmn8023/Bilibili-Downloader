@@ -135,8 +135,11 @@ async function pollQr() {
       setTimeout(async () => {
         closeQrModal();
         updateCookieStatus();
-        verifyCookie();
+        await verifyCookie();
+        // 换账号登录成功后清掉「我的」里上一个账号的稍后再看/收藏夹缓存
+        if (typeof invalidateSelfData === "function") invalidateSelfData();
         await loadSelfChip();
+        if (typeof selfActive !== "undefined" && selfActive) renderSelfHeader();
         if (d.self && d.self.name) {
           const chip = document.getElementById("selfChip");
           if (chip) chip.style.display = "flex";
@@ -150,13 +153,188 @@ async function pollQr() {
 
 // ==================== 图片预览 ====================
 
+// 全屏图片预览：单图预览与图文图片集共用同一层。
+// 预览用的是原图 URL（不经 thumbUrl 的缩放后缀），协议统一升级为 https，
+// 避免 HTTPS 页面下 http 图片被 Mixed Content 拦成空白大图。
+let previewImages = [];
+let previewIndex = 0;
+let previewSwiped = false;   // 刚发生过滑动时抑制紧随其后的 click 关闭
+let previewLoadToken = 0;    // 异步加载序号：快速连点/关闭后丢弃过期回调
+// 预加载缓存：url -> 已开始加载并尽量完成解码的 Image。
+// 点下一张时若原图已在缓存里，img.src 切换基本是瞬时的，不会出现
+// "停在旧图/空白，等新图下载完才整体显示" 的卡顿感。
+const previewPreload = new Map();
+
+function preloadPreviewImage(url) {
+  if (!url) return null;
+  let im = previewPreload.get(url);
+  if (im) return im;
+  im = new Image();
+  im.decoding = "async";
+  im.src = url;
+  if (typeof im.decode === "function") {
+    try { im.decode().catch(() => {}); } catch (e) {}
+  }
+  previewPreload.set(url, im);
+  // 限制缓存规模，避免翻很多图后常驻大量已解码位图占内存
+  while (previewPreload.size > 24) {
+    const oldest = previewPreload.keys().next().value;
+    previewPreload.delete(oldest);
+  }
+  return im;
+}
+
+// 预取当前及相邻图片（上一张/下一张/下下张）
+function preloadPreviewAround(index) {
+  const n = previewImages.length;
+  if (!n) return;
+  const at = ((index % n) + n) % n;
+  preloadPreviewImage(previewImages[at]);
+  for (const off of [1, -1, 2]) {
+    if (n > 1) preloadPreviewImage(previewImages[(at + off + n) % n]);
+  }
+}
+
+// 等待图片真正加载并解码完成（失败时 resolve(null)，不阻塞界面）
+function waitPreviewImage(url) {
+  const im = preloadPreviewImage(url);
+  if (!im) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const finish = () => {
+      if (typeof im.decode === "function") {
+        try {
+          im.decode().then(
+            () => resolve(im.naturalWidth > 0 ? im : null),
+            () => resolve(im.naturalWidth > 0 ? im : null)
+          );
+          return;
+        } catch (e) {}
+      }
+      resolve(im);
+    };
+    if (im.complete) {
+      if (im.naturalWidth > 0) finish();
+      else { previewPreload.delete(url); resolve(null); }
+      return;
+    }
+    if (typeof im.addEventListener === "function") {
+      im.addEventListener("load", finish, { once: true });
+      im.addEventListener("error", () => {
+        previewPreload.delete(url);   // 失败不留在缓存里，下次可重试
+        resolve(null);
+      }, { once: true });
+    } else {
+      finish();
+    }
+  });
+}
+
 function previewImage(url) {
-  // 预览用的是原图 URL（不经 thumbUrl 的缩放后缀），所以协议升级要单独做一次：
-  // 调用方传的是后端原样透传的 cover/images，B站 常给 http://，HTTPS 页面下
-  // 会被 Mixed Content 拦成空白大图。
   const safe = normalizeImageUrl(url);
-  document.getElementById("imgPreviewImg").src = safe || "";
+  openImagePreview(safe ? [safe] : [], 0);
+}
+
+// 图文图片集：传动态 id 与起始序号，打开该动态的全部图片
+function openDynGallery(dynId, startIndex) {
+  const d = (typeof dynById !== "undefined") ? dynById[dynId] : null;
+  const imgs = (d && Array.isArray(d.images) ? d.images : [])
+    .map(normalizeImageUrl).filter(Boolean);
+  if (!imgs.length) return;
+  openImagePreview(imgs, startIndex);
+}
+
+function openImagePreview(images, startIndex) {
+  if (!images || !images.length) return;
+  previewImages = images;
+  previewIndex = Math.max(0, Math.min(images.length - 1, Number(startIndex) || 0));
+  // 打开时就把当前和相邻图预加载好（图少时直接全量预取），
+  // 这样后续点下一张/上一张几乎无等待。
+  if (previewImages.length <= 12) {
+    previewImages.forEach(preloadPreviewImage);
+  } else {
+    preloadPreviewAround(previewIndex);
+  }
+  renderImagePreview();
   document.getElementById("imgPreview").classList.add("show");
+}
+
+function renderImagePreview() {
+  const img = document.getElementById("imgPreviewImg");
+  if (!img) return;
+  const overlay = document.getElementById("imgPreview");
+  const url = previewImages[previewIndex] || "";
+  preloadPreviewAround(previewIndex);
+  const token = ++previewLoadToken;
+  if (img.getAttribute("src") !== url) {
+    // 新图完全加载+解码完成后才切换显示，避免出现半张图/旧图一闪的卡顿感。
+    // 加载期间隐藏图片并显示加载指示（overlay.loading）。
+    if (overlay) overlay.classList.add("loading");
+    waitPreviewImage(url).then((im) => {
+      if (token !== previewLoadToken) return;
+      if ((previewImages[previewIndex] || "") !== url) return;
+      // 无论成功失败都设置 src：失败时交给浏览器显示占位/替代文本，避免一直卡在加载中
+      img.src = url;
+      if (overlay) overlay.classList.remove("loading");
+    });
+  } else if (overlay) {
+    overlay.classList.remove("loading");
+  }
+  const count = document.getElementById("imgPreviewCount");
+  if (count) count.textContent = previewImages.length > 1
+    ? `${previewIndex + 1} / ${previewImages.length}` : "";
+  const prev = document.getElementById("imgPreviewPrev");
+  const next = document.getElementById("imgPreviewNext");
+  const single = previewImages.length <= 1;
+  if (prev) prev.style.display = single ? "none" : "";
+  if (next) next.style.display = single ? "none" : "";
+}
+
+function imagePreviewStep(delta) {
+  if (previewImages.length <= 1) return;
+  previewIndex = (previewIndex + delta + previewImages.length) % previewImages.length;
+  renderImagePreview();
+}
+
+function closeImagePreview() {
+  const overlay = document.getElementById("imgPreview");
+  if (overlay) overlay.classList.remove("show");
+  if (overlay) overlay.classList.remove("loading");
+  previewLoadToken++;
+  const img = document.getElementById("imgPreviewImg");
+  if (img) img.src = "";
+  previewImages = [];
+  previewIndex = 0;
+}
+
+// 全屏预览的左右滑动切换（只在横向位移足够大且明显大于纵向位移时触发）
+(function bindImagePreviewSwipe() {
+  const overlay = document.getElementById("imgPreview");
+  if (!overlay) return;
+  let sx = 0, sy = 0, tracking = false;
+  overlay.addEventListener("touchstart", (e) => {
+    if (e.touches.length !== 1) return;
+    sx = e.touches[0].clientX;
+    sy = e.touches[0].clientY;
+    tracking = true;
+  }, { passive: true });
+  overlay.addEventListener("touchend", (e) => {
+    if (!tracking) return;
+    tracking = false;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - sx;
+    const dy = t.clientY - sy;
+    if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      previewSwiped = true;
+      setTimeout(() => { previewSwiped = false; }, 400);
+      imagePreviewStep(dx < 0 ? 1 : -1);
+    }
+  }, { passive: true });
+})();
+
+// 遮罩点击关闭：刚滑动切换完的那一下 click 不关闭
+function onImagePreviewBackdropClick() {
+  if (previewSwiped) { previewSwiped = false; return; }
+  closeImagePreview();
 }
 
 // ==================== 工具函数 ====================

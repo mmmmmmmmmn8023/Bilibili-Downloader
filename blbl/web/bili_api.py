@@ -160,6 +160,7 @@ class BiliQueryMixin:
                 except Exception as e:
                     errors.append("视频降级到动态流失败（详情见服务端日志）")
         except Exception as e:
+            _logger.warning("视频列表获取失败 uid=%s: %s", uid, e)
             errors.append("视频列表获取失败（详情见服务端日志）")
         return videos, video_total, video_source, video_limited
 
@@ -180,6 +181,7 @@ class BiliQueryMixin:
             dyn_image_text = image_text
             dyn_type_counts = _dyn_type_counts(buf_items)
         except Exception as e:
+            _logger.warning("动态列表获取失败 uid=%s: %s", uid, e)
             errors.append("动态获取失败（详情见服务端日志）")
         return dynamics, dyn_has_more, dyn_loaded, dyn_image_text, dyn_type_counts
 
@@ -297,8 +299,8 @@ class BiliQueryMixin:
                 "partial": partial,
             })
         except Exception as e:
-            _log_internal_error("GET", "/api/video_page_counts", e)
-            self._json({"error": "获取分P信息失败，详情见服务端日志"})
+            _log_internal_error("GET", "/api/videos", e)
+            self._json({"error": "获取视频列表失败，详情见服务端日志"})
     def _api_dynamics(self, params):
         """分页获取UP主动态：每次只返回一页（默认12条），按需翻页拉取。
         翻页时由 _ensure_dyn_buffer 按游标补足缓冲（每次至多一批请求），
@@ -565,13 +567,30 @@ class BiliQueryMixin:
             return
         self._json({"items": items, "count": len(items)})
     def _api_favorites(self, params):
-        """返回登录用户创建的收藏夹列表（每个收藏夹含首页资源）。"""
+        """收藏夹接口。
+
+        - 不带 folder_id：只返回收藏夹列表（不再把所有收藏夹的全部分页一次拉完）；
+        - 带 folder_id：按 page/page_size 分页返回该收藏夹的条目。
+        """
         cookie = params.get("cookie", [""])[0] or load_config().get("sessdata", "")
         if not cookie:
             self._json({"error": "未设置 SESSDATA，无法获取收藏夹", "code": -101})
             return
+        folder_id = (params.get("folder_id") or params.get("media_id") or [""])[0]
         try:
-            folders = BilibiliAPI(cookie).get_favorites()
+            api = BilibiliAPI(cookie)
+            if folder_id:
+                page = self._page_arg(params)
+                try:
+                    size = int((params.get("page_size") or ["12"])[0])
+                except (TypeError, ValueError):
+                    size = 12
+                size = max(1, min(20, size))
+                data = api.get_favorite_items(folder_id, page=page, page_size=size)
+                data["folder_id"] = str(folder_id)
+                self._json(data)
+                return
+            folders = api.get_favorites()
         except Exception as e:
             _log_internal_error("GET", "/api/favorites", e)
             self._json({"error": "获取收藏夹失败，详情见服务端日志"})

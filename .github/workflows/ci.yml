@@ -81,9 +81,259 @@ jobs:
           assert auth_core._is_password_hash(h)
           assert auth_core._verify_password('secret', h)
           assert not auth_core._verify_password('wrong', h)
+          # ── 动态分类口径（前后端一致）──
+          from blbl.bili import dynbuf as _dynbuf
+          _joint = {'id': '1', 'type': 'video', 'type_label': '视频',
+                     'dyn_video_type': '投稿视频', 'title': '合作视频 测试', 'text': ''}
+          _charge = {'id': '2', 'type': 'video', 'type_label': '视频',
+                      'dyn_video_type': '动态视频', 'charge_only': True, 'title': 't', 'text': ''}
+          _fwd = {'id': '3', 'type': 'video', 'type_label': '转发',
+                   'dyn_video_type': '投稿视频', 'title': '', 'text': ''}
+          _img = {'id': '4', 'type': 'image', 'type_label': '图文', 'title': '', 'text': ''}
+          assert _dynbuf._dyn_type_label(_joint) == '联合投稿'
+          assert _dynbuf._dyn_type_label(_charge) == '充电专属'
+          assert _dynbuf._dyn_type_label(_fwd) == '转发'
+          assert _dynbuf._dyn_type_label(_img) == '图文'
+          assert _dynbuf._dyn_type_counts([_joint, _charge, _fwd, _img]) == {
+              '联合投稿': 1, '充电专属': 1, '转发': 1, '图文': 1}
           print('STRUCTURE OK')
           PY
 
+      - name: 核心逻辑回归测试
+        run: |
+          python3 - <<'PY'
+          import os, sys, tempfile, shutil, hashlib, time
+          TMP = tempfile.mkdtemp(prefix="blbl-ci-test-")
+          os.environ["BILI_DL_DATA_DIR"] = os.path.join(TMP, "data")
+          os.environ["BILI_DL_LOG_DIR"] = os.path.join(TMP, "logs")
+          os.environ["BILI_DL_DOWNLOAD_DIR"] = os.path.join(TMP, "downloads")
+          os.makedirs(os.environ["BILI_DL_DATA_DIR"], exist_ok=True)
+          sys.path.insert(0, os.getcwd())
+          import server
+          from blbl import db, cloudsync, liverecord
+          from blbl import blblbdy
+          from blbl.bili import errors, video
+          db.init_db()
+
+          # 1) 云同步：0 天保留清理存量 done；pending 优先排序
+          root = os.path.join(TMP, "downloads")
+          for rel in ("normal_old.jpg", "normal_new.jpg", "录播/rec_old.flv", "录播/rec_new.flv"):
+              p = os.path.join(root, rel)
+              os.makedirs(os.path.dirname(p), exist_ok=True)
+              open(p, "wb").write(b"x" * 64)
+          now = time.time()
+          def mkrow(p, ts):
+              st = os.stat(p)
+              return {"path": p, "size": st.st_size, "mtime": st.st_mtime, "ts": ts}
+          rows = [mkrow(os.path.join(root, "normal_old.jpg"), now - 2*86400),
+                  mkrow(os.path.join(root, "normal_new.jpg"), now - 5),
+                  mkrow(os.path.join(root, "录播/rec_old.flv"), now - 2*86400),
+                  mkrow(os.path.join(root, "录播/rec_new.flv"), now - 5)]
+          class FakeSyncDB:
+              def sync_done_before(self, cutoff): return [r for r in rows if r["ts"] <= cutoff]
+          cs = cloudsync.CloudSync(TMP, lambda: [root], db)
+          cs._db = FakeSyncDB()
+          calls = []
+          cs._try_delete_local = lambda cfg, roots, path, st, rel, why="": calls.append(os.path.basename(path)) or True
+          cfg = dict(cloudsync.DEFAULT_CONFIG)
+          cfg.update({"delete_local": True, "local_retention_hours": 0, "record_retention_hours": 24})
+          assert cs._cleanup_expired_local(cfg, [root]) == 3, calls
+          assert sorted(calls) == ["normal_new.jpg", "normal_old.jpg", "rec_old.flv"], calls
+          # 旧版按天配置迁移：days -> hours
+          migrated = cloudsync.normalize_config({"local_retention_days": 1, "record_retention_days": 2})
+          assert migrated["local_retention_hours"] == 24 and migrated["record_retention_hours"] == 48
+          assert "local_retention_days" not in migrated and "record_retention_days" not in migrated
+          items = [("r", "/b", None, {}), ("r", "/c", None, {"status": "pending", "ts": 200}),
+                   ("r", "/a", None, {"status": "done", "ts": 1}), ("r", "/d", None, {"status": "pending", "ts": 100})]
+          items.sort(key=cloudsync._upload_todo_priority)
+          assert [i[1] for i in items] == ["/d", "/c", "/b", "/a"]
+
+          # 2) 流式上传：按片读取、块 MD5 正确
+          p = os.path.join(TMP, "big.bin")
+          data = os.urandom(700 * 1024 + 17)
+          open(p, "wb").write(data)
+          slice_sz = 256 * 1024
+          cli = object.__new__(blblbdy.Blblbdy)
+          cli.app_dir_name = "bypy"; cli.speed_limit = 0; cli.timeout = 120; cli._token = "t"
+          cli.ensure_token = lambda: None; cli.mkdir = lambda path: None; cli._log = lambda *a, **k: None
+          seen = {"blocks": None, "chunks": []}
+          cli._precreate = lambda rpath, size, blocks: (seen.__setitem__("blocks", list(blocks)), {"uploadid": "u1", "block_list": [0, 2]})[1]
+          cli._upload_slice = lambda rpath, uploadid, seq, chunk: (seen["chunks"].append((seq, chunk)), hashlib.md5(chunk).hexdigest())[1]
+          cli._throttle = lambda n: None
+          cli._request = lambda *a, **k: object(); cli._json = lambda r, what: {"errno": 0}
+          assert cli.upload(p, "bilibili/big.bin", slice_size=slice_sz) is True
+          expected = [hashlib.md5(data[i*slice_sz:(i+1)*slice_sz]).hexdigest() for i in range((len(data)+slice_sz-1)//slice_sz)]
+          assert seen["blocks"] == expected
+          assert [s for s, _ in seen["chunks"]] == [0, 2]
+          for seq, chunk in seen["chunks"]:
+              assert chunk == data[seq*slice_sz:(seq+1)*slice_sz]
+          # 2b) 断点续传：第一次失败留下状态，第二次跳过已传分片且不再 precreate
+          rp = os.path.join(TMP, "resume.json")
+          rcalls = {"pre": 0, "slices": [], "failed": False}
+          def _pc(rpath, size, blocks):
+              rcalls["pre"] += 1
+              return {"uploadid": "ru1", "block_list": [0, 1, 2]}
+          def _sl(rpath, uploadid, seq, chunk):
+              if seq == 1 and not rcalls["failed"]:
+                  rcalls["failed"] = True
+                  raise RuntimeError("network fail")
+              rcalls["slices"].append(seq)
+              return hashlib.md5(chunk).hexdigest()
+          cli._precreate = _pc; cli._upload_slice = _sl
+          try:
+              cli.upload(p, "bilibili/resume.bin", slice_size=slice_sz, resume_path=rp)
+              raise AssertionError("first upload should fail")
+          except Exception:
+              pass
+          assert rcalls["pre"] == 1 and rcalls["slices"] == [0], rcalls
+          assert os.path.isfile(rp)
+          rcalls["slices"].clear()
+          assert cli.upload(p, "bilibili/resume.bin", slice_size=slice_sz, resume_path=rp) is True
+          assert rcalls["pre"] == 1, "resume should not precreate again"
+          assert rcalls["slices"] == [1, 2], rcalls["slices"]
+          assert not os.path.exists(rp)
+
+          # 2c) B站风控冷却 + 自动日志落盘
+          from blbl.bili import client as bclient
+          bclient._bili_note_rate_limit()
+          assert bclient.bili_batch_workers() == 1 and bclient.bili_cooldown_remaining() > 0
+          from blbl.auto import autodl
+          autodl.auto_log("回归测试自动日志")
+          assert os.path.isfile(os.path.join(os.environ["BILI_DL_LOG_DIR"], "auto.log"))
+
+          # 3) 错误分类：磁盘满
+          assert errors._classify_error(Exception("磁盘空间不足：需要约 1.0 MB，当前仅剩 0.5 MB"))[0] == "DISK"
+
+          # 4) 视频分P缓存（含锁）
+          video._PAGES_CACHE.clear()
+          class FakeVideo(video.VideoMixin):
+              calls = 0
+              def __init__(self, sessdata=""): self.sessdata = sessdata
+              def get_video_pages(self, bvid):
+                  FakeVideo.calls += 1
+                  return {"bvid": bvid, "title": bvid, "count": 1, "pages": []}
+          fv = FakeVideo()
+          assert set(fv.get_video_pages_batch(["BV1", "BV2"])) == {"BV1", "BV2"} and FakeVideo.calls == 2
+          fv.get_video_pages_batch(["BV1", "BV2"])
+          assert FakeVideo.calls == 2
+
+          # 5) 录播 spawn 失败必须是 error 而不是 done
+          lr = object.__new__(liverecord.LiveRecorder); lr._log = lambda *a, **k: None
+          sess = {"uname": "测试", "dir": TMP}
+          assert lr._record_spawn(sess, ["/nonexistent/ffmpeg-xyz"], 0) is None
+          assert sess["status"] == "error" and "ffmpeg 启动失败" in sess["error"]
+
+          # 6) 图文动态历史标题回退（无 title 用 text 前 30 字）
+          class FakeApi:
+              def download_dynamic(self, dynamic, save_dir, task_id, **kw):
+                  os.makedirs(save_dir, exist_ok=True)
+                  q = os.path.join(save_dir, "x.txt"); open(q, "w").write("ok"); return q
+          opts = {"qn": 80, "folder_tpl": "", "file_tpl": "", "max_dur": 0, "num_threads": 1, "cache_root": "", "max_pages": 10}
+          dyn = {"id": "999888", "type": "image", "title": "", "text": "图文正文标题回退验证内容", "images": ["u"]}
+          server._dl_run_dynamic("t1", {"dynamic": dyn, "username": "UP", "uid": "7"}, "default", FakeApi(), opts, TMP)
+          conn = db._connect()
+          row = conn.execute("SELECT title FROM downloads WHERE data_dyid=?", ("999888",)).fetchone()
+          conn.close()
+          assert row and row[0].startswith("图文正文标题回退验证")
+
+          # 7) 自动下载起始日期含当天 + 类型过滤统计 + 永久失败跳过
+          from blbl.auto import autodl
+          _t = autodl._auto_cutoff_ts({"auto_cutoff_date": "2026-11-01"})
+          _lt = time.localtime(_t)
+          assert _lt.tm_mday == 1 and _lt.tm_hour == 0 and _lt.tm_min == 0, _lt
+          _orig_submit = autodl._auto_submit
+          autodl._auto_submit = lambda kind, params, retry_on_full=True: "skipped"
+          try:
+              _dyns = [
+                  {"id": "111", "type": "image", "timestamp": _t + 3600, "text": "当天", "title": ""},
+                  {"id": "222", "type": "image", "timestamp": _t - 3600, "text": "前一天", "title": ""},
+              ]
+              _sub, _passed, _older, _fail, _st = autodl._auto_process_batch(
+                  _dyns, {}, _t, ["图文"], "7", "UP", "", 2, set())
+              assert _passed is True and _st["old_date"] == 1 and _st["disabled_type"] == 0, _st
+          finally:
+              autodl._auto_submit = _orig_submit
+          # 8) 下载设置后端校验（与前端范围一致）
+          from blbl.web import config as web_config
+          _clean, _errs = web_config._clean_download_settings({
+              "download_threads": 9, "max_concurrent": "abc", "qn": 999,
+              "proxy": "ftp://bad", "folder_template": "x" * 301,
+              "max_duration": -1, "max_pages": 2, "speed_limit": 0,
+          })
+          assert {k for k, _ in _errs} == {
+              "download_threads", "max_concurrent", "qn", "proxy", "folder_template", "max_duration"
+          }, _errs
+          assert _clean == {"max_pages": 2, "speed_limit": 0}, _clean
+          print("REGRESSION TESTS OK")
+          shutil.rmtree(TMP, ignore_errors=True)
+          PY
+      - name: 前端关键逻辑回归测试
+        run: |
+          node - <<'JS'
+          const fs = require('fs'), vm = require('vm');
+          function mkClassList(initial) {
+            const s = new Set(initial || []);
+            return { contains: c => s.has(c), add: c => s.add(c), remove: c => s.delete(c),
+              toggle: c => { if (s.has(c)) { s.delete(c); return false; } s.add(c); return true; } };
+          }
+          function mkMockEl() {
+            return { dataset: {}, style: {}, className: "", textContent: "", innerHTML: "", title: "",
+              children: [], appendChild(){}, querySelector(){ return mkMockEl(); }, removeChild(){}, setAttribute(){} };
+          }
+          const panel = { classList: mkClassList(["collapsed"]), attrs: {}, setAttribute(k,v){this.attrs[k]=v;} };
+          const list = mkMockEl(); list.children = [];
+          const stats = { dataset: {}, innerHTML: "" };
+          const els = { downloadPanel: panel, downloadList: list, dlStats: stats };
+          const ctx = {
+            console, setTimeout, clearTimeout, URL, URLSearchParams,
+            localStorage: { getItem: () => "0", setItem(){}, removeItem(){} },
+            document: { hidden: false, getElementById: id => els[id] || null, addEventListener(){},
+              createElement: () => mkMockEl(), createDocumentFragment: () => ({ appendChild(){} }), body: { appendChild(){} } },
+            downloadTasks: {}, prevActiveCount: 0, dlRenderedIds: [], taskItemMap: {},
+            pollTimer: null, pollStatus: async () => {},
+            escapeHtml: s => String(s), formatDuration: () => "",
+            jsAttr: s => JSON.stringify(s), escapeAttr: s => String(s), revealMultiP: () => {},
+          };
+          ctx.window = ctx;
+          vm.createContext(ctx);
+          vm.runInContext(fs.readFileSync("static/app-history.js", "utf8"), ctx);
+          if (panel.classList.contains("collapsed")) throw new Error("saved expanded not restored");
+          if (panel.attrs["aria-expanded"] !== "true") throw new Error("aria not true");
+          if (ctx.statusText({status:"retrying"}) !== "等待重试") throw new Error("retrying label");
+          ctx.downloadTasks = { a: { status:"done", created_at: 1, progress: 100, type:"video", title:"A" } };
+          ctx.renderDownloadPanel();
+          if (!stats.innerHTML.includes("成功 1")) throw new Error("stats initial: " + stats.innerHTML);
+          ctx.downloadTasks = {};
+          ctx.renderDownloadPanel();
+          if (!stats.innerHTML.includes("空闲")) throw new Error("stats idle: " + stats.innerHTML);
+          ctx.downloadTasks = { b: { status:"done", created_at: 1, progress: 100, type:"video", title:"B" } };
+          ctx.renderDownloadPanel();
+          if (!stats.innerHTML.includes("成功 1")) throw new Error("stats stale after idle: " + stats.innerHTML);
+          vm.runInContext("downloadPanelCollapsedByUser = true; pollTimer = null;", ctx);
+          panel.classList.add("collapsed");
+          let kicks = 0; ctx.startPolling = () => {}; ctx.kickStatusPoll = () => { kicks++; };
+          ctx.toggleDownloadPanel(true);
+          if (!panel.classList.contains("collapsed")) throw new Error("force true should respect collapsed");
+          if (kicks !== 1) throw new Error("kick not called when collapsed: " + kicks);
+          function mkNode() {
+            const node = { dataset:{}, style:{}, className:"", _refs:{} };
+            for (const k of ["msg","qn","action","up","st","time","err","bar"]) {
+              const el = mkMockEl(); el.dataset = {}; node._refs[k] = el;
+            }
+            return node;
+          }
+          const node = mkNode(); const r1 = node._refs;
+          ctx.updateDlItem(node, "x", { status:"error", type:"video", title:"T", message:"下载失败：资源不存在", error_detail:"HTTP 404: <URL>", progress:0, created_at: 1 });
+          if (!r1.err.innerHTML.includes("HTTP 404")) throw new Error("error detail not shown");
+          if (!r1.st.textContent.includes("失败") || r1.st.textContent.includes("%")) throw new Error("error pct shown");
+          const node2 = mkNode();
+          ctx.updateDlItem(node2, "y", { status:"queued", type:"image", title:"Q", message:"排队中", progress:0, created_at:1 });
+          if (node2._refs.st.textContent.includes("%")) throw new Error("queued pct shown");
+          const node3 = mkNode();
+          ctx.updateDlItem(node3, "z", { status:"downloading", type:"video", title:"D", message:"下载中", progress:42, created_at:1 });
+          if (!node3._refs.st.textContent.includes("42%")) throw new Error("downloading pct missing");
+          console.log("FRONTEND REGRESSION TESTS OK");
+          JS
       - name: 启动冒烟（完全隔离目录 + 高位端口）
         run: |
           set -euo pipefail

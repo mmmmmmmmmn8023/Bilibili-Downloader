@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from ..core.bindutil import bind_namespace
 
-_NAMES = ('DEFAULT_USER', 'LOGS_DIR', '_autoclean_tasks', 'db', 'json', 'os', 'snapshot_tasks', 'snapshot_tasks_incremental', 'time')
+_NAMES = ('DEFAULT_USER', 'LOGS_DIR', 'STATE', '_autoclean_tasks', 'db', 'get_download_base', 'json', 'os', 'snapshot_tasks', 'snapshot_tasks_incremental', 'time')
 
 
 def bind(ns):
@@ -65,6 +65,68 @@ class MiscMixin:
     def _api_health(self, _payload=None):
         """容器健康探针：匿名可访问、不碰任何用户数据，只报存活。"""
         self._json({"ok": True})
+
+    def _api_overview(self, params=None):
+        """运行状态摘要（需登录）：任务队列、同步进度、录制会话、磁盘余量、B站风控冷却。"""
+        _autoclean_tasks()
+        tasks = snapshot_tasks()
+        by_status = {}
+        for t in tasks.values():
+            st = str(t.get("status") or "")
+            by_status[st] = by_status.get(st, 0) + 1
+        queue_rows = 0
+        try:
+            queue_rows = len(db.queue_load())
+        except Exception:
+            pass
+        sync = {}
+        try:
+            if STATE.SYNC is not None:
+                _sy = STATE.SYNC
+                sync = {
+                    "busy": bool(getattr(_sy, "_busy", False)),
+                    "progress": dict(getattr(_sy, "_progress", {}) or {}),
+                    "last_error": str((getattr(_sy, "_last", {}) or {}).get("error") or ""),
+                }
+        except Exception:
+            pass
+        live = {"active": 0, "total": 0}
+        try:
+            if STATE.LIVEREC is not None:
+                _st = STATE.LIVEREC.status()
+                _sessions = _st.get("sessions") or []
+                live = {
+                    "active": sum(1 for s in _sessions if s.get("status") in ("recording", "reconnecting")),
+                    "total": len(_sessions),
+                }
+        except Exception:
+            pass
+        disk = {}
+        try:
+            import shutil as _shutil
+            _u = _shutil.disk_usage(get_download_base())
+            disk = {
+                "total": int(_u.total), "free": int(_u.free),
+                "used_pct": round((_u.total - _u.free) * 100.0 / _u.total, 1) if _u.total else 0,
+            }
+        except Exception:
+            pass
+        cooldown = 0
+        try:
+            from ..bili.client import bili_cooldown_remaining
+            cooldown = int(bili_cooldown_remaining())
+        except Exception:
+            pass
+        self._json({
+            "ok": True,
+            "time": int(time.time()),
+            "tasks": {"total": len(tasks), "by_status": by_status},
+            "queue": queue_rows,
+            "sync": sync,
+            "live": live,
+            "disk": disk,
+            "bili_cooldown_remaining": cooldown,
+        })
     def _api_logs_download(self, _payload=None):
         """下载日志文件（最多 8MB，避免大日志拖垮服务）"""
         log_path = os.path.join(LOGS_DIR, "server.log")
@@ -72,19 +134,21 @@ class MiscMixin:
             self._json({"error": "日志文件不存在"}, 404)
             return
         _max_bytes = 8 * 1024 * 1024
-        with open(log_path, "r", encoding="utf-8", errors="replace") as f:
-            if os.path.getsize(log_path) > _max_bytes:
-                f.seek(-_max_bytes, os.SEEK_END)
-                content = f.read()
-            else:
-                content = f.read()
+        # 用二进制读取：文本模式 seek(负偏移, SEEK_END) 在 Python 中不允许，
+        # 以前日志超过 8MB 时会直接抛异常变成 500
+        with open(log_path, "rb") as f:
+            size = os.path.getsize(log_path)
+            if size > _max_bytes:
+                f.seek(size - _max_bytes)
+            content = f.read()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Disposition",
                          f'attachment; filename="bili-dl-log-{time.strftime("%Y%m%d")}.log"')
-        self.send_header("Content-Length", str(len(content.encode("utf-8"))))
+        self.send_header("Content-Length", str(len(content)))
         self.end_headers()
-        self.wfile.write(content.encode("utf-8"))
+        self.wfile.write(content)
     def _api_clear_history(self, data=None):
         data = data or {}
         uid = str(data.get("uid") or "").strip()

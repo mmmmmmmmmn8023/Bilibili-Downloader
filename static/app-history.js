@@ -85,6 +85,10 @@ async function openHistoryView() {
   const view = document.getElementById("historyView");
   const body = document.getElementById("historyBody");
   body.innerHTML = '<div class="empty"><div class="icon"><svg class="i"><use href="#ic-inbox"/></svg></div><div>加载中…</div></div>';
+  const topPager = document.getElementById("historyPagerTop");
+  const pg = document.getElementById("historyPagination");
+  if (pg) pg.innerHTML = "";
+  if (topPager) topPager.style.display = "none";
   view.style.display = "flex";
   // 当前 UP主筛选条：有当前搜索用户才显示
   const filterEl = document.getElementById("historyFilter");
@@ -151,6 +155,8 @@ function renderHistory() {
     body.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#${icon}"/></svg></div>`
       + `<div>${tip}</div><div class="empty-hint">${hint}</div></div>`;
     document.getElementById("historyPagination").innerHTML = "";
+    const topPager = document.getElementById("historyPagerTop");
+    if (topPager) topPager.style.display = "none";
     return;
   }
   let html = "";
@@ -160,22 +166,26 @@ function renderHistory() {
   body.innerHTML = html;
   // 分页导航
   const pgEl = document.getElementById("historyPagination");
+  const topPager = document.getElementById("historyPagerTop");
   if (pgEl) {
     let phtml = "";
-    if (historyPage > 1) phtml += `<button class="page-btn" onclick="historyPage=1;loadHistoryPage()">首页</button>
-      <button class="page-btn" onclick="historyPage--;loadHistoryPage()">上一页</button>`;
-    phtml += `<span class="page-info">${historyPage}/${totalPages}</span>`;
-    if (historyPage < totalPages) phtml += `<button class="page-btn" onclick="historyPage++;loadHistoryPage()">下一页</button>
-      <button class="page-btn" onclick="historyPage=${totalPages};loadHistoryPage()">末页</button>`;
-    // 跳页框：80 多页时只能一路点「下一页」太蠢
-    if (totalPages > 1) phtml += `<span class="page-jump">
-      <input id="historyJumpInput" class="page-jump-input" type="number" inputmode="numeric"
-             min="1" max="${totalPages}" value="${historyPage}" data-total="${totalPages}"
-             aria-label="跳转到第几页"
-             onkeydown="if(event.key==='Enter'){event.preventDefault();historyJumpTo()}">
-      <button class="page-btn" onclick="historyJumpTo()">跳转</button>
-    </span>`;
+    if (totalPages > 1) {
+      if (historyPage > 1) phtml += `<button class="page-btn" onclick="historyPage=1;loadHistoryPage()">首页</button>
+        <button class="page-btn" onclick="historyPage--;loadHistoryPage()">上一页</button>`;
+      phtml += `<span class="page-info">${historyPage}/${totalPages}</span>`;
+      if (historyPage < totalPages) phtml += `<button class="page-btn" onclick="historyPage++;loadHistoryPage()">下一页</button>
+        <button class="page-btn" onclick="historyPage=${totalPages};loadHistoryPage()">末页</button>`;
+      // 跳页框：80 多页时只能一路点「下一页」太蠢
+      phtml += `<span class="page-jump">
+        <input id="historyJumpInput" class="page-jump-input" type="number" inputmode="numeric"
+               min="1" max="${totalPages}" value="${historyPage}" data-total="${totalPages}"
+               aria-label="跳转到第几页"
+               onkeydown="if(event.key==='Enter'){event.preventDefault();historyJumpTo()}">
+        <button class="page-btn" onclick="historyJumpTo()">跳转</button>
+      </span>`;
+    }
     pgEl.innerHTML = phtml;
+    if (topPager) topPager.style.display = totalPages > 1 ? "flex" : "none";
   }
 }
 
@@ -196,7 +206,13 @@ function historyJumpTo() {
 function historyItemHtml(item) {
   const dyid = String(item["data-dyid"] || "0");
   const bvid = String(item.bvid || "0");
-  const titleRaw = String(item.title || "(无标题)");
+  // 历史标题为空时按来源给出可读占位：动态显示动态号，视频显示 BV 号；
+  // 后台成功回填 title 后会自动显示真实标题。
+  const titleRaw = String(item.title || "").trim() || (
+    (bvid === "0" && dyid && dyid !== "0")
+      ? `无标题动态 · 动态号 ${dyid}`
+      : ((bvid && bvid !== "0") ? `无标题视频 · ${bvid}` : "(无标题)")
+  );
   const title = escapeHtml(titleRaw);
   const upName = String(item.up_name || "");
   // UP 名放在第一行、标题左侧（与标题同行）
@@ -220,6 +236,9 @@ function historyItemHtml(item) {
     typeCls = "dynamic"; typeTxt = "动态";
   } else if (bvid.includes("#P")) {
     typeTxt = "分P";
+  } else if (dyid && dyid !== "0") {
+    // 动态视频：同时带动态号与 bvid，按来源显示为「视频动态」
+    typeCls = "dynamic"; typeTxt = "视频动态";
   }
   const typeHtml = `<span class="history-type ${typeCls}">${typeTxt}</span>`;
 
@@ -330,6 +349,7 @@ document.addEventListener("visibilitychange", () => {
     kickStatusPoll();
     if (typeof kickAutoLogPoll === "function") kickAutoLogPoll();
     if (typeof kickSyncLogPoll === "function") kickSyncLogPoll();
+    if (typeof kickLivePoll === "function") kickLivePoll();
   }
 });
 
@@ -337,6 +357,8 @@ document.addEventListener("visibilitychange", () => {
 // 是否存在未结束（排队/下载中/合并中）的任务
 function hasActiveTasks() {
   for (const t of Object.values(downloadTasks)) {
+    // 录播任务状态变化很慢，按 3 秒高频轮询几小时没有意义，交给空闲 10 秒兜底
+    if (t.type === "live") continue;
     if (t.status !== "done" && t.status !== "error" && t.status !== "cancelled") return true;
   }
   return false;
@@ -364,7 +386,11 @@ function schedulePoll(gen) {
   }
   pollStatus().finally(() => {
     if (gen !== pollGeneration) return;
-    pollTimer = setTimeout(() => schedulePoll(gen), statusNeedsFast() ? STATUS_FAST_MS : IDLE_POLL_MS);
+    // 页面隐藏时拉长间隔（pollStatus 会早退），不必每 3 秒空转一次
+    const delay = pageHidden
+      ? IDLE_POLL_MS * 3
+      : (statusNeedsFast() ? STATUS_FAST_MS : IDLE_POLL_MS);
+    pollTimer = setTimeout(() => schedulePoll(gen), delay);
   });
 }
 function startPolling() {
@@ -392,6 +418,8 @@ async function pollStatus() {
     const resp = await fetch(url);
     if (!resp.ok) throw new Error("HTTP " + resp.status);
     const data = await resp.json();
+    let needRefresh = false;
+    let needIndexSync = false;
     if (data.changed !== undefined || data.versions !== undefined) {
       // 增量响应：把变化的合并进本地，删掉服务端已没有的，整体替换版本表
       const changed = data.changed || {};
@@ -400,6 +428,9 @@ async function pollStatus() {
       }
       const removed = data.removed || [];
       for (const tid of removed) {
+        const m = taskItemMap[tid];
+        // 任务被服务端清理前若本地还没处理完，同样重拉一次已下载索引
+        if (m && !m.done && m.type !== "live") needIndexSync = true;
         delete downloadTasks[tid];
         delete taskItemMap[tid];
       }
@@ -414,8 +445,6 @@ async function pollStatus() {
       dlTaskVersions = vs;
     }
     // 检查是否有任务完成，只有真正完成（status=done）才标记已下载
-    let needRefresh = false;
-    let needIndexSync = false;
     for (const [taskId, task] of Object.entries(downloadTasks)) {
       const mapping = taskItemMap[taskId];
       if (!mapping) {
@@ -430,21 +459,31 @@ async function pollStatus() {
       if (task.status === "done" && !mapping.done) {
         // 下载成功，标记为已下载
         const mid = String(mapping.id);
+        const page = mapping.page || 0;
         if (mapping.type === "video") {
-          markDownloaded("0", mid);
-          selectedVideos.delete(mid);
-          // 直接回写当前列表项的 downloaded 标志，保证就地重渲染立即生效
-          // （避免集合 key 与 d.id 因字符串/数字类型不一致导致 .has() 失效）
-          if (currentData && currentData.videos) {
-            const v = currentData.videos.find(x => String(x.bvid) === mid);
-            if (v) v.downloaded = true;
+          // 分P下载按 bvid#P{page} 标记，不能把整条视频标成已下载（服务端历史也按分P存）
+          markDownloaded("0", page ? mid + "#P" + page : mid);
+          if (!page) {
+            selectedVideos.delete(mid);
+            // 直接回写当前列表项的 downloaded 标志，保证就地重渲染立即生效
+            // （避免集合 key 与 d.id 因字符串/数字类型不一致导致 .has() 失效）
+            if (currentData && currentData.videos) {
+              const v = currentData.videos.find(x => String(x.bvid) === mid);
+              if (v) v.downloaded = true;
+            }
           }
         } else {
-          markDownloaded(mapping.id, mapping.bvid || "0");
-          selectedDynamics.delete(mapping.id);
-          if (currentData && currentData.dynamics) {
-            const d = currentData.dynamics.find(x => String(x.id) === mid);
-            if (d) d.downloaded = true;
+          // 动态分P同理：按动态id#P / bvid#P 标
+          const dyidKey = page ? mid + "#P" + page : mid;
+          const bvidKey = (mapping.bvid && mapping.bvid !== "0")
+            ? (page ? mapping.bvid + "#P" + page : mapping.bvid) : "0";
+          markDownloaded(dyidKey, bvidKey);
+          if (!page) {
+            selectedDynamics.delete(mapping.id);
+            if (currentData && currentData.dynamics) {
+              const d = currentData.dynamics.find(x => String(x.id) === mid);
+              if (d) d.downloaded = true;
+            }
           }
         }
         mapping.done = true;
@@ -511,10 +550,14 @@ function statusText(t) {
   if (t.type === "live" && t.status === "downloading") return "录制中";
   const map = {
     queued: "排队中", downloading: "下载中", merging: "合并中",
-    cancelling: "取消中", done: "已完成", error: "失败", cancelled: "已取消",
+    cancelling: "取消中", retrying: "等待重试",
+    done: "已完成", error: "失败", cancelled: "已取消",
   };
   return map[t.status] || t.status;
 }
+
+let prevDownloadStatuses = {};   // 上一轮各任务状态，用于只统计本轮新结束的任务
+let batchFinishedCounts = { ok: 0, err: 0, cancelled: 0 };   // 本轮活跃批次里已结束数量（等全部结束再汇总提示）
 
 function renderDownloadPanel() {
   const list = document.getElementById("downloadList");
@@ -532,9 +575,12 @@ function renderDownloadPanel() {
   }
 
   if (ids.length === 0) {
-    statsEl.innerHTML = `<span class="idle">空闲</span>`;
+    setStatsHtml(`<span class="idle">空闲</span>`);
     list.innerHTML = `<div style="text-align:center;color:#7d8590;padding:20px;">暂无下载任务</div>`;
     dlRenderedIds = [];
+    prevActiveCount = 0;
+    prevDownloadStatuses = {};
+    batchFinishedCounts = { ok: 0, err: 0, cancelled: 0 };
     return;
   }
 
@@ -544,11 +590,15 @@ function renderDownloadPanel() {
     `<span class="run">进行 ${run}</span>` +
     (queued ? `<span class="que">排队 ${queued}</span>` : "") +
     `<span class="ok">成功 ${ok}</span>` +
-    `<span class="err">失败 ${err}</span>`;
-  if (statsEl.dataset.html !== statsHtml) {
-    statsEl.dataset.html = statsHtml;
-    statsEl.innerHTML = statsHtml;
+    `<span class="err">失败 ${err}</span>` +
+    (cancelled ? `<span class="cancelled">取消 ${cancelled}</span>` : "");
+  function setStatsHtml(html) {
+    if (statsEl.dataset.html !== html) {
+      statsEl.dataset.html = html;
+      statsEl.innerHTML = html;
+    }
   }
+  setStatsHtml(statsHtml);
 
   // 排序：活跃(排队/下载/合并/取消中)置顶，已完成沉底；同组按「创建时间」倒序(新在上)。
   // 关键：必须用 created_at 而非 time。time 每次进度更新都会变，拿它排序会让
@@ -639,10 +689,25 @@ function renderDownloadPanel() {
   const active = ids.filter((id) =>
     !["done", "error", "cancelled"].includes(downloadTasks[id].status)
   );
-  if (active.length === 0) {
-    if (prevActiveCount > 0 && (ok + err + cancelled) > 0) {
-      showToast(`下载完成 · 成功 ${ok} · 失败 ${err}` + (cancelled ? ` · 取消 ${cancelled}` : ""));
+  // 只统计本轮状态真正变为终态的任务，避免把面板里留着的旧失败/旧取消也算进完成提示。
+  const curStatuses = {};
+  for (const id of ids) {
+    const st = downloadTasks[id].status || "";
+    curStatuses[id] = st;
+    const oldSt = prevDownloadStatuses[id];
+    if (oldSt && oldSt !== st) {
+      if (st === "done") batchFinishedCounts.ok++;
+      else if (st === "error") batchFinishedCounts.err++;
+      else if (st === "cancelled") batchFinishedCounts.cancelled++;
     }
+  }
+  prevDownloadStatuses = curStatuses;
+  if (active.length === 0) {
+    const _b = batchFinishedCounts;
+    if (prevActiveCount > 0 && (_b.ok + _b.err + _b.cancelled) > 0) {
+      showToast(`下载完成 · 成功 ${_b.ok} · 失败 ${_b.err}` + (_b.cancelled ? ` · 取消 ${_b.cancelled}` : ""));
+    }
+    batchFinishedCounts = { ok: 0, err: 0, cancelled: 0 };
     // 不再调用 stopPolling()，保持常驻轮询以接收自动化下发的任务
   }
   prevActiveCount = active.length;
@@ -720,7 +785,11 @@ function updateDlItem(node, id, t) {
   // 状态文字（下载中 · 62%）—— 只有这个数字会变
   const stEl = _ref(node, "st");
   if (stEl) {
-    const want = `${statusText(t)} · ${pct}%`;
+    // 只有真正在传输/合并阶段才显示百分比；排队/失败/取消/完成/录制中显示 0% 会误导。
+    let want = statusText(t);
+    if ((t.status === "downloading" || t.status === "merging") && t.type !== "live") {
+      want += ` · ${pct}%`;
+    }
     if (stEl.textContent !== want) stEl.textContent = want;
   }
 
@@ -729,23 +798,34 @@ function updateDlItem(node, id, t) {
   if (errSlot) {
     let want = "";
     let cls2 = "";
+    let detail = "";
     if (t.status === "error") {
       want = (t.message || "").replace(/^下载失败[:：]\s*/, "");
       cls2 = "dl-err";
+      detail = t.error_detail || "";
     } else if (t.status === "retrying") {
       want = t.message || "等待重试...";
       cls2 = "dl-err retrying";
+      detail = t.error_detail || "";
     } else if (t.status === "cancelled") {
       want = "已被用户取消";
       cls2 = "dl-err cancelled";
     }
-    // 不挂 title 悬浮提示：错误原因已直接显示在行内，tooltip 会多弹一个黑框挡住下方任务。
-    const key = want + "|" + cls2;
+    // 失败详情 error_detail 服务端早已下发但之前没展示；现在作为第二行小字直接显示，
+    // 不用 hover tooltip（手机上弹不出来，也挡下方任务）。
+    const key = want + "|" + cls2 + "|" + detail;
     if (errSlot.dataset.k !== key) {
       errSlot.dataset.k = key;
-      errSlot.innerHTML = want
-        ? `<div class="${cls2}">${escapeHtml(want)}</div>`
-        : "";
+      if (!want) {
+        errSlot.innerHTML = "";
+      } else {
+        let errHtml = `<div class="dl-err-block"><div class="${cls2}">${escapeHtml(want)}</div>`;
+        if (detail && detail !== want) {
+          errHtml += `<div class="dl-err-detail">${escapeHtml(detail)}</div>`;
+        }
+        errHtml += `</div>`;
+        errSlot.innerHTML = errHtml;
+      }
     }
   }
 
@@ -801,11 +881,19 @@ function showToast(msg, type) {
 
 async function cancelTask(taskId) {
   try {
-    await fetch("/api/download/cancel", {
+    const resp = await fetch("/api/download/cancel", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ task_id: taskId }),
     });
-  } catch (e) { /* 忽略网络错误 */ }
+    const d = await resp.json().catch(() => ({}));
+    if (!resp.ok || d.ok === false) {
+      showToast(d.error || ("取消失败：HTTP " + resp.status), "err");
+      return;
+    }
+    kickStatusPoll();
+  } catch (e) {
+    showToast("取消请求失败：" + (e && e.message ? e.message : "网络异常"), "err");
+  }
 }
 
 async function retryTask(taskId) {
@@ -814,28 +902,51 @@ async function retryTask(taskId) {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ task_id: taskId }),
     });
-    const d = await resp.json();
+    const d = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(d.error || ("HTTP " + resp.status));
     if (d.ok && d.task_id) {
-      // 继承旧的 任务→项目 映射，便于下载成功后标记
-      taskItemMap[d.task_id] = taskItemMap[taskId] || { type: "?", id: "" };
+      // 继承旧的 任务→项目 映射，便于下载成功后标记。
+      // 没有旧映射时不要塞占位 {type:"?", id:""}：那会让轮询误以为已映射，
+      // 跳过「无映射任务完成后重拉已下载索引」的分支，卡片永远不刷新
+      if (taskItemMap[taskId]) taskItemMap[d.task_id] = taskItemMap[taskId];
+      // 轮询常驻且空闲间隔 10 秒，点重试后必须立刻拉一次，否则新任务最多等 10 秒才出现
       startPolling();
+      kickStatusPoll();
     } else if (d.reason === "active_exists") {
       // 已有同视频的进行中任务，跳过重发
       showToast(d.message || "该视频正在下载中，已跳过重复提交");
+    } else if (d.error) {
+      showToast(d.error, "err");
+    } else {
+      showToast("重试失败：服务端未返回新任务", "err");
     }
-  } catch (e) { /* 忽略网络错误 */ }
+  } catch (e) {
+    showToast("重试请求失败：" + (e && e.message ? e.message : "网络异常"), "err");
+  }
 }
 
-// 只清真正下载成功的（done）；失败(error)/取消(cancelled) 保留，以便重试或查看，避免误删。
+// 清掉所有「已结束」任务（done/error/cancelled）；进行中/排队的保留，与后端 _api_clear_tasks 一致。
 async function clearTasks() {
   try {
-    await fetch("/api/tasks/clear", {
+    const resp = await fetch("/api/tasks/clear", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: "{}",
     });
-  } catch (e) { /* 忽略网络错误 */ }
+    const d = await resp.json().catch(() => ({}));
+    if (!resp.ok || d.ok === false) {
+      showToast(d.error || ("清空失败：HTTP " + resp.status), "err");
+      return;
+    }
+    if (d.removed === 0) {
+      showToast("没有已结束的任务可清空", "info");
+      return;
+    }
+  } catch (e) {
+    showToast("清空请求失败：" + (e && e.message ? e.message : "网络异常"), "err");
+    return;
+  }
   // 同步本地缓存：后端内存已清，但视图渲染用的是本地 downloadTasks，
-  // 不在这里同步删除的话，列表不会变化（「清空已完成」点了没反应）。
+  // 不在这里同步删除的话，列表不会变化。
   // 规则与后端一致：只留真正在跑的活跃态，其余终态全部清掉。
   const ACTIVE = ["queued", "downloading", "merging", "cancelling", "retrying"];
   for (const tid of Object.keys(downloadTasks)) {
@@ -850,12 +961,29 @@ async function clearTasks() {
 
 // 用户是否手动收起了下载面板（记住选择：刷新页面后仍不自动弹出）
 let downloadPanelCollapsedByUser = false;
+let downloadPanelInitialExpanded = false;
 try {
-  downloadPanelCollapsedByUser = localStorage.getItem("bili_dl_panel_collapsed") === "1";
+  const _savedPanelPref = localStorage.getItem("bili_dl_panel_collapsed");
+  downloadPanelCollapsedByUser = _savedPanelPref === "1";
+  downloadPanelInitialExpanded = _savedPanelPref === "0";
 } catch (e) { /* 隐私模式下 localStorage 不可用，忽略 */ }
+
+function syncDownloadPanelAria() {
+  const p = document.getElementById("downloadPanel");
+  if (p) p.setAttribute("aria-expanded", p.classList.contains("collapsed") ? "false" : "true");
+}
+
+// 页面初始 HTML 写死 collapsed；若上次用户手动展开过（localStorage=0），启动时恢复展开。
+(function restoreDownloadPanelPref() {
+  const p = document.getElementById("downloadPanel");
+  if (!p) return;
+  if (downloadPanelInitialExpanded) p.classList.remove("collapsed");
+  syncDownloadPanelAria();
+})();
 
 function toggleDownloadPanel(force) {
   const p = document.getElementById("downloadPanel");
+  if (!p) return;
   if (force === undefined) {
     // 用户手动点击面板标题栏：记住这次的展开/收起偏好
     p.classList.toggle("collapsed");
@@ -867,11 +995,12 @@ function toggleDownloadPanel(force) {
   } else {
     p.classList.add("collapsed");
   }
-  // 打开面板时立即拉一次状态；关闭时停止轮询，避免后台无谓请求
-  if (isDownloadPanelOpen()) {
+  syncDownloadPanelAria();
+  // 打开面板时立即拉一次状态；轮询保持常驻（空闲 10 秒）以接收自动下载任务。
+  // 历史版本这里调用过未定义的 stopPolling（死代码），已移除。
+  // force=true 代表有新建下载：即使面板保持收起，也要立刻刷新右下角统计（否则最长等 10 秒）。
+  if (isDownloadPanelOpen() || force) {
     startPolling();
     kickStatusPoll();
-  } else if (typeof stopPolling === "function") {
-    stopPolling();
   }
 }

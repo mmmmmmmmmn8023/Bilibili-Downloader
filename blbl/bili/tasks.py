@@ -32,6 +32,12 @@ download_tasks = {}
 # "dictionary changed size during iteration" 与并发写覆盖。
 tasks_lock = threading.Lock()
 
+# 任务版本号：进程内全局单调递增。以前每个任务从自身 _v+1 开始，
+# 进程重启后 _v 又从 1 重新计数，而客户端保留着重启前的高版本号，
+# 增量轮询只回「版本号更大」的任务 → 恢复出来的同 task_id 任务更新会被跳过。
+# 用时间戳做基数，新进程的版本号一开始就大于旧进程里的任何版本号。
+_VERSION_SEQ = int(time.time() * 1000)
+
 
 def update_task(task_id, status, progress, message, quality=None,
                 title=None, upname=None, task_type=None, params=None,
@@ -40,6 +46,7 @@ def update_task(task_id, status, progress, message, quality=None,
     所有扩展字段（quality/title/upname/task_type/params/error_code/error_detail/file_path）为
     None 时保留原有值（保留式更新），让下载全过程不丢失元信息。"""
     if task_id:
+        global _VERSION_SEQ
         with tasks_lock:
             t = download_tasks.get(task_id, {})
             t["status"] = status
@@ -55,7 +62,8 @@ def update_task(task_id, status, progress, message, quality=None,
             # _v：单调递增的版本号，供 /api/status 增量下发使用。
             # 客户端记住上次拿到的 _v，下次只要 _v 更大的任务 —— 150 个任务里
             # 通常只有 1~2 个在变，能省掉 98% 的 JSON 序列化与传输。
-            t["_v"] = int(t.get("_v") or 0) + 1
+            _VERSION_SEQ += 1
+            t["_v"] = _VERSION_SEQ
             if quality is not None:
                 t["quality"] = quality
             if error_code is not None:

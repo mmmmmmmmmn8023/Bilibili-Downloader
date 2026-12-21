@@ -161,7 +161,7 @@ file_template   = (:pubdate 未知日期)-avTitle
 应用凭据 `.baidu_app.json` 同样优先读数据目录、再读程序目录；之后自动免授权。
 
 同步设置（页面里可改）：`enabled`（默认关）、`remote_dir`（相对路径）、
-`interval_seconds`（扫描间隔）、`delete_local` + `local_retention_days`（上传后删本地）、
+`interval_seconds`（扫描间隔）、`delete_local` + `local_retention_hours` / `record_retention_hours`（上传后按小时保留并删本地）、
 `upload_speed_limit`（限速）、`upload_window`（仅指定时段上传，如 `23:00-06:00`）。
 
 ## 功能

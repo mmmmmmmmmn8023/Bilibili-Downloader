@@ -111,8 +111,11 @@ function openDlModal() {
     // 下载类型复选框由 DYN_CATEGORIES 动态渲染（与 TAB 栏同步）；选中状态取自服务端配置，未配置则全选
     const dlTypes = Array.isArray(cfg.download_types) ? cfg.download_types : getDownloadTypeCategories();
     renderDownloadTypeCheckboxes(dlTypes);
-  }).catch(() => {});
-  document.getElementById("dlModal").classList.add("show");
+    // 配置加载成功后才打开弹窗：失败时不让用户面对一片空表单误保存
+    document.getElementById("dlModal").classList.add("show");
+  }).catch((e) => {
+    showToast("加载下载设置失败：" + (e && e.message ? e.message : "请稍后重试"), "err");
+  });
 }
 function closeDlModal() {
   document.getElementById("dlModal").classList.remove("show");
@@ -204,7 +207,8 @@ function pruneSelectionByDownloadTypes() {
   let changed = false;
   if (currentData) {
     for (const bvid of Array.from(selectedVideos)) {
-      const v = (currentData.videos || []).find(x => String(x.bvid) === String(bvid));
+      const v = (typeof videoById !== "undefined" && videoById[bvid])
+        || (currentData.videos || []).find(x => String(x.bvid) === String(bvid));
       // 列表里找不到该条时不强删（可能已翻页离开当前数组），交给全选框状态兜底
       if (v && !checkDownloadType("投稿视频", !!v.charge_only, true)) {
         selectedVideos.delete(bvid);
@@ -212,7 +216,8 @@ function pruneSelectionByDownloadTypes() {
       }
     }
     for (const id of Array.from(selectedDynamics)) {
-      const d = (currentData.dynamics || []).find(x => String(x.id) === String(id));
+      const d = (typeof dynById !== "undefined" && dynById[id])
+        || (currentData.dynamics || []).find(x => String(x.id) === String(id));
       if (!d) continue;
       if (!["video", "image", "text", "article"].includes(d.type)
           || !checkDownloadType(getDynDownloadLabel(d), !!d.charge_only, true)) {
@@ -230,10 +235,12 @@ function pruneSelectionByDownloadTypes() {
 
 // ==================== 网盘同步（百度网盘） ====================
 let syncInfo = null;
-function openSyncModal() {
+async function openSyncModal() {
   const el = document.getElementById("syncModal");
+  // 先取回服务端配置再打开弹窗：加载失败时不让用户面对空表单误保存覆盖
+  const ok = await loadSyncStatus(true);
+  if (!ok) { showToast("读取网盘同步设置失败，请稍后重试", "err"); return; }
   if (el) el.classList.add("show");
-  loadSyncStatus(true);
   kickSyncLogPoll();   // 实时日志：打开弹窗立即拉一次并进入高频轮询
   // 已移除旧的 window._syncPoll setInterval：它与 scheduleSyncLog 重复拉取日志，
   // 状态轮询统一由 scheduleSyncLog 承载（含 generation 防重）。
@@ -309,6 +316,8 @@ async function pollSyncLog() {
 function appendSyncLogs(logs) {
   const el = document.getElementById("syncLog");
   if (!el) return;
+  // 用户往上翻看历史日志时不要被轮询强行拽回底部
+  const stickBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
   const frag = document.createDocumentFragment();
   for (const l of logs) {
     const div = document.createElement("div");
@@ -320,7 +329,7 @@ function appendSyncLogs(logs) {
   }
   el.appendChild(frag);
   while (el.childNodes.length > 300) el.removeChild(el.firstChild);
-  el.scrollTop = el.scrollHeight;
+  if (stickBottom) el.scrollTop = el.scrollHeight;
 }
 function updateSyncRunIndicator() {
   const pill = document.getElementById("syncRunPill");
@@ -436,7 +445,7 @@ async function loadSyncStatus(fillForm) {
     const s = await resp.json();
     if (!s.ok) {
       if (box) box.textContent = s.error || "读取失败";
-      return;
+      return false;
     }
     syncInfo = s;
     syncBusy = !!s.busy;
@@ -456,8 +465,15 @@ async function loadSyncStatus(fillForm) {
         if (g("syncWindowEnd")) g("syncWindowEnd").value = (_parts[1] || "").trim();
       }
       if (g("syncDeleteLocal")) g("syncDeleteLocal").checked = !!cfg.delete_local;
-      if (g("syncRetention")) g("syncRetention").value = (cfg.local_retention_days === undefined || cfg.local_retention_days === null) ? 7 : cfg.local_retention_days;
-      if (g("syncRecordRetention")) g("syncRecordRetention").value = (cfg.record_retention_days === undefined || cfg.record_retention_days === null) ? 7 : cfg.record_retention_days;
+      // 旧接口兼容：优先 hours；若拿到旧版 days 则换算成小时（1 天 = 24 小时）
+      const _localHours = (cfg.local_retention_hours !== undefined && cfg.local_retention_hours !== null)
+        ? cfg.local_retention_hours
+        : ((cfg.local_retention_days === undefined || cfg.local_retention_days === null) ? 168 : Number(cfg.local_retention_days) * 24);
+      const _recHours = (cfg.record_retention_hours !== undefined && cfg.record_retention_hours !== null)
+        ? cfg.record_retention_hours
+        : ((cfg.record_retention_days === undefined || cfg.record_retention_days === null) ? 168 : Number(cfg.record_retention_days) * 24);
+      if (g("syncRetention")) g("syncRetention").value = _localHours;
+      if (g("syncRecordRetention")) g("syncRecordRetention").value = _recHours;
       if (typeof syncRetentionToggle === "function") syncRetentionToggle();
       if (g("syncOnDup")) g("syncOnDup").value = cfg.on_dup || "overwrite";
       if (g("syncRemoteHint")) g("syncRemoteHint").textContent = cfg.remote_dir || "bilibili";
@@ -519,8 +535,10 @@ async function loadSyncStatus(fillForm) {
           it.status === "failed" ? "sync-bad" : "", st));
       });
     }
+    return true;
   } catch (e) {
     if (box) box.textContent = "读取失败: " + e.message;
+    return false;
   }
 }
 
@@ -578,6 +596,11 @@ function clearSyncWindow() {
 
 async function saveSyncConfig() {
   const g = id => document.getElementById(id);
+  const _hoursValue = (id, dflt) => {
+    const el = g(id);
+    const n = el ? parseInt(el.value, 10) : NaN;
+    return Number.isFinite(n) ? Math.max(0, Math.min(8760, n)) : dflt;
+  };
   const payload = {
     enabled: !!(g("syncEnabled") && g("syncEnabled").checked),
     remote_dir: g("syncRemoteDir") ? g("syncRemoteDir").value.trim() : "",
@@ -586,8 +609,8 @@ async function saveSyncConfig() {
     upload_speed_limit: g("syncSpeedLimit") ? Math.max(0, Math.min(102400, parseInt(g("syncSpeedLimit").value, 10) || 0)) : 0,
     upload_window: _readSyncWindow(),
     delete_local: !!(g("syncDeleteLocal") && g("syncDeleteLocal").checked),
-    local_retention_days: g("syncRetention") ? Math.max(0, Math.min(365, parseInt(g("syncRetention").value, 10) || 0)) : 7,
-    record_retention_days: g("syncRecordRetention") ? Math.max(0, Math.min(365, parseInt(g("syncRecordRetention").value, 10) || 0)) : 7,
+    local_retention_hours: _hoursValue("syncRetention", 168),
+    record_retention_hours: _hoursValue("syncRecordRetention", 168),
     on_dup: g("syncOnDup") ? g("syncOnDup").value : "overwrite",
   };
   try {

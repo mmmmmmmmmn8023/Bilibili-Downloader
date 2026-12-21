@@ -481,12 +481,39 @@ class Blblbdy:
                 last = e
         raise UploadError(f"分片 {seq} 上传失败：{last}")
 
+    @staticmethod
+    def _resume_save(resume_path, rpath, size, blocks, uploadid, uploaded, slice_sz):
+        if not resume_path:
+            return
+        try:
+            d = os.path.dirname(resume_path)
+            if d:
+                os.makedirs(d, exist_ok=True)
+            tmp = resume_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"rpath": rpath, "size": int(size), "blocks": blocks,
+                           "slice_sz": int(slice_sz),
+                           "uploadid": uploadid, "uploaded": sorted(uploaded)}, f)
+            os.replace(tmp, resume_path)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _resume_clear(resume_path):
+        if not resume_path:
+            return
+        try:
+            os.remove(resume_path)
+        except OSError:
+            pass
+
     def upload(self, local_path, remote_path, slice_size=DEFAULT_SLICE,
-               timeout=None, on_progress=None):
+               timeout=None, on_progress=None, resume_path=None, _skip_resume=False):
         """上传单个文件（自动分片，支持任意大小）。
 
         remote_path: 相对应用根目录的路径，如 "bilibili/abc.mp4"
                      也接受以 / 开头的绝对路径（会原样使用，便于迁移）。
+        resume_path: 可选续传状态文件路径；同一文件/分片在重启或失败后可跳过已传分片。
         返回 True；失败抛 UploadError。
         """
         self.ensure_token()
@@ -506,56 +533,102 @@ class Blblbdy:
         slice_sz = max(256 * 1024, int(slice_size))
         total = max(1, (size + slice_sz - 1) // slice_sz)
 
-        with open(local_path, "rb") as f:
-            data = f.read()
-        # 一次性算完所有分片 MD5：precreate 需要完整 block_list。
-        # 注意 GIL：hashlib.md5 在 C 层计算时**全程持有 GIL**，大文件（几百 MB）
-        # 连续算下来会把整个 Python 进程卡住几秒 —— 此时下载线程、HTTP 轮询、
-        # 动态翻页全都在等。这里每算若干片就 time.sleep(0) 主动让出 GIL，
-        # 让其他线程能插进来。sleep(0) 只做一次线程调度让出，几乎无额外开销。
+        # 流式计算每片 MD5，precreate 需要完整 block_list。
+        # 旧实现 f.read() 把整个文件读进内存：几百 MB 的视频会直接吃掉同等内存，
+        # 在 1.7GB 内存的小机器上触发 swap/卡顿甚至 OOM，也让上传迟迟不动。
+        # 这里每次只读一片（默认 4MB）。同样地，算 MD5 时每 8 片 sleep(0)
+        # 让出 GIL，避免大文件哈希把下载/HTTP 轮询全部卡住。
         blocks = []
-        for i in range(total):
-            blocks.append(hashlib.md5(data[i * slice_sz:(i + 1) * slice_sz]).hexdigest())
-            if (i & 7) == 7:      # 每 8 片让出一次
-                time.sleep(0)
-
-        j = self._precreate(rpath, size, blocks)
-        # return_type=2 且无 block_list = 云端已存在相同内容，秒传
-        if j.get("return_type") == 2 and not j.get("block_list"):
-            self._log("info", f"秒传完成 {os.path.basename(local_path)}")
-            return True
-        uploadid = j.get("uploadid")
-        if not uploadid:
-            raise UploadError("precreate 未返回 uploadid")
-        need = j.get("block_list")
-        if not isinstance(need, list):
-            need = list(range(total))
-        if not need:
-            # 所有分片都已存在，直接合并
-            need = []
-
-        for n, i in enumerate(need):
-            chunk = data[i * slice_sz:(i + 1) * slice_sz]
-            self._upload_slice(rpath, uploadid, i, chunk)
-            self._throttle(len(chunk))   # 按限速控制实际上传吞吐
-            if on_progress:
-                try:
-                    on_progress(n + 1, len(need),
-                                os.path.basename(local_path))
-                except Exception:
-                    pass
-
-        r3 = self._request("POST", XPAN_FILE, params={
-            "method": "create", "access_token": self._token},
-            data={"path": rpath, "size": str(size), "isdir": "0",
-                  "uploadid": uploadid, "block_list": json.dumps(blocks),
-                  "rtype": "3"},  # rtype=3：覆盖同名文件
-            timeout=timeout or max(self.timeout, 300))
-        j3 = self._json(r3, "create")
-        if j3.get("errno") not in (0, None):
+        with open(local_path, "rb") as f:
+            for i in range(total):
+                chunk = f.read(slice_sz)
+                if not chunk:
+                    break
+                blocks.append(hashlib.md5(chunk).hexdigest())
+                if (i & 7) == 7:      # 每 8 片让出一次
+                    time.sleep(0)
+        if len(blocks) != total:
             raise UploadError(
-                f"create 失败：errno={j3.get('errno')} {j3.get('errmsg','')}")
-        return True
+                f"文件在上传前发生变化（预期 {total} 片，实际读到 {len(blocks)} 片）：{os.path.basename(local_path)}")
+
+        resumed = False
+        uploadid = None
+        need = None
+        uploaded = set()
+        if resume_path and not _skip_resume:
+            try:
+                with open(resume_path, "r", encoding="utf-8") as f:
+                    st = json.load(f)
+                if (isinstance(st, dict) and st.get("rpath") == rpath
+                        and int(st.get("size") or -1) == size
+                        and int(st.get("slice_sz") or 0) == slice_sz
+                        and st.get("blocks") == blocks
+                        and st.get("uploadid")):
+                    uploadid = str(st.get("uploadid"))
+                    uploaded = {int(i) for i in (st.get("uploaded") or [])
+                                if isinstance(i, int) and 0 <= i < total}
+                    need = [i for i in range(total) if i not in uploaded]
+                    resumed = True
+                    self._log("info", f"续传上传 {os.path.basename(local_path)}（已传 {len(uploaded)}/{total} 片）")
+            except Exception:
+                resumed = False
+        try:
+            if not resumed:
+                j = self._precreate(rpath, size, blocks)
+                # return_type=2 且无 block_list = 云端已存在相同内容，秒传
+                if j.get("return_type") == 2 and not j.get("block_list"):
+                    self._log("info", f"秒传完成 {os.path.basename(local_path)}")
+                    self._resume_clear(resume_path)
+                    return True
+                uploadid = j.get("uploadid")
+                if not uploadid:
+                    raise UploadError("precreate 未返回 uploadid")
+                need = j.get("block_list")
+                if not isinstance(need, list):
+                    need = list(range(total))
+                need = [int(i) for i in need if 0 <= int(i) < total]
+                uploaded = set(range(total)) - set(need)
+                self._resume_save(resume_path, rpath, size, blocks, uploadid, uploaded, slice_sz)
+
+            # 分片按需从磁盘读取（最多同时一片），上传完即释放；不在内存保留整个文件。
+            with open(local_path, "rb") as f:
+                for n, i in enumerate(need):
+                    f.seek(i * slice_sz)
+                    chunk = f.read(slice_sz)
+                    if not chunk:
+                        raise UploadError(f"读取第 {i} 片失败：文件可能已变化或被删除")
+                    self._upload_slice(rpath, uploadid, i, chunk)
+                    uploaded.add(i)
+                    self._resume_save(resume_path, rpath, size, blocks, uploadid, uploaded, slice_sz)
+                    self._throttle(len(chunk))   # 按限速控制实际上传吞吐
+                    if on_progress:
+                        try:
+                            on_progress(n + 1, len(need),
+                                        os.path.basename(local_path))
+                        except Exception:
+                            pass
+
+            r3 = self._request("POST", XPAN_FILE, params={
+                "method": "create", "access_token": self._token},
+                data={"path": rpath, "size": str(size), "isdir": "0",
+                      "uploadid": uploadid, "block_list": json.dumps(blocks),
+                      "rtype": "3"},  # rtype=3：覆盖同名文件
+                timeout=timeout or max(self.timeout, 300))
+            j3 = self._json(r3, "create")
+            if j3.get("errno") not in (0, None):
+                raise UploadError(
+                    f"create 失败：errno={j3.get('errno')} {j3.get('errmsg','')}")
+            self._resume_clear(resume_path)
+            return True
+        except Exception:
+            if resumed:
+                # 续传 uploadid 可能过期/失效：清掉状态，从 precreate 重新上传一次
+                self._resume_clear(resume_path)
+                self._log("warn", f"续传状态失效，重新上传 {os.path.basename(local_path)}")
+                return self.upload(local_path, remote_path, slice_size=slice_size,
+                                   timeout=timeout, on_progress=on_progress,
+                                   resume_path=resume_path, _skip_resume=True)
+            raise
 
     # -------------------------------------------------------------- 文件管理
 
