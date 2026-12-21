@@ -12,7 +12,130 @@
 
 from __future__ import annotations
 
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+
 from ..core.bindutil import bind_namespace
+
+
+# ========================================================
+# 链接解析扩展：b23.tv 短链 / av号 / 动态链接
+#   只允许解析 B站域名，短链逐跳校验跳转目标，防 SSRF / 任意代理。
+# ========================================================
+_SHORT_LINK_RE = re.compile(
+    r"(?i)(?:https?://)?(?:www\.)?(?:b23\.tv|bili2233\.cn)/[A-Za-z0-9]+")
+_BV_RE = re.compile(r"BV[1-9A-HJ-NP-Za-km-z]{10}")
+_AV_RE = re.compile(r"(?i)(?:^|[^a-z0-9])av(\d{1,18})(?![a-z0-9])")
+_DYN_URL_RE = re.compile(
+    r"(?i)(?:t\.bilibili\.com/|bilibili\.com/(?:opus|dynamic)/)(\d{8,25})")
+_SHORT_HOSTS = frozenset({"b23.tv", "www.b23.tv", "bili2233.cn", "www.bili2233.cn"})
+
+
+def _extract_short_links(text):
+    out, seen = [], set()
+    for m in _SHORT_LINK_RE.finditer(str(text or "")):
+        u = m.group(0)
+        if not u.lower().startswith(("http://", "https://")):
+            u = "https://" + u
+        key = u.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(u)
+    return out
+
+
+def _extract_avids(text):
+    out, seen = [], set()
+    for m in _AV_RE.finditer(str(text or "")):
+        aid = m.group(1)
+        if aid not in seen:
+            seen.add(aid)
+            out.append(aid)
+    return out
+
+
+def _extract_dynamic_ids(text):
+    out, seen = [], set()
+    for m in _DYN_URL_RE.finditer(str(text or "")):
+        did = m.group(1)
+        if did not in seen:
+            seen.add(did)
+            out.append(did)
+    return out
+
+
+def _is_allowed_bili_host(host):
+    h = str(host or "").lower().strip(".")
+    if h in _SHORT_HOSTS:
+        return True
+    return h == "bilibili.com" or h.endswith(".bilibili.com")
+
+
+def _url_has_target(url):
+    """URL/短链路径本身是否已含可直接解析的 BV/av/动态目标。"""
+    u = str(url or "")
+    return bool(_BV_RE.search(u) or _extract_avids(u) or _extract_dynamic_ids(u))
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _resolve_short_link(url, proxy=""):
+    """解析 b23.tv / bili2233.cn 短链为最终 B站 URL；逐跳校验域名，最多 5 跳。"""
+    cur = str(url or "").strip()
+    for _ in range(5):
+        if not cur or len(cur) > 2000:
+            raise ValueError("短链过长或为空")
+        pu = urllib.parse.urlparse(cur)
+        if pu.scheme not in ("http", "https"):
+            raise ValueError("短链协议不支持")
+        host = (pu.hostname or "").lower()
+        if not _is_allowed_bili_host(host):
+            raise ValueError("仅支持 B站链接")
+        handlers = []
+        if proxy:
+            handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+        handlers.append(_NoRedirect())
+        opener = urllib.request.build_opener(*handlers)
+        req = urllib.request.Request(cur, headers={
+            "User-Agent": "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 "
+                          "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Referer": "https://www.bilibili.com/",
+        })
+        status, headers = None, None
+        try:
+            with opener.open(req, timeout=6) as resp:
+                status, headers = resp.status, resp.headers
+        except urllib.error.HTTPError as e:
+            status, headers = e.code, e.headers
+            try:
+                e.close()
+            except Exception:
+                pass
+        except Exception as e:
+            raise RuntimeError("短链请求失败：%s" % str(e)[:80])
+        if status in (301, 302, 303, 307, 308):
+            loc = (headers.get("Location") if headers else "") or ""
+            if not loc:
+                raise ValueError("短链未返回跳转地址")
+            nxt = urllib.parse.urljoin(cur, loc)
+            np = urllib.parse.urlparse(nxt)
+            if np.scheme not in ("http", "https") or not _is_allowed_bili_host(np.hostname or ""):
+                raise ValueError("短链跳转到了非 B站地址")
+            # 跳转地址已含 BV/av/动态则直接返回，不再请求最终页面（省请求、避免 412）
+            if _url_has_target(nxt):
+                return nxt
+            cur = nxt
+            continue
+        if status is not None and 200 <= status < 400:
+            return cur
+        raise RuntimeError("短链返回 HTTP %s" % status)
+    raise RuntimeError("短链跳转次数过多")
 
 _NAMES = ('BilibiliAPI', 'DEFAULT_USER', '_UP_CARD_CACHE', '_UP_CARD_LOCK', '_UP_CARD_MAX', '_UP_CARD_TTL', '_classify_error', '_drop_expired_dyn_state', '_dyn_buffer_snapshot', '_dyn_type_counts', '_dyn_type_label', '_ensure_dyn_buffer', '_fallback_videos_from_dynamics', '_is_joint_submission', '_log_internal_error', '_logger', '_mask_secret', '_reset_dyn_state', 'db', 'load_config', 'time')
 
@@ -24,6 +147,109 @@ def bind(ns):
 
 class BiliQueryMixin:
     """B站数据查询的 HTTP 接口（混入 Handler）。"""
+
+    def _api_resolve_links(self, params):
+        """解析粘贴文本里的 BV / av号 / 动态链接 / b23.tv 短链。
+
+        返回 {bvids:[...], dynamics:[...], errors:[...]}，前端复用现有视频卡与动态卡。
+        仅支持 B站域名，短链最多 5 跳，不输出原始凭据/中途 URL。
+        """
+        raw = str((params or {}).get("q", [""])[0] or "").strip()
+        if not raw:
+            self._json({"ok": False, "error": "请输入 BV 号、av 号、视频/动态链接或短链"}, 400)
+            return
+        if len(raw) > 4000:
+            self._json({"ok": False, "error": "输入内容过长（上限 4000 字符）"}, 400)
+            return
+
+        errors = []
+        bvids = []
+        avids = []
+        dynids = []
+        short_links = []
+        seen_av, seen_dyn, seen_short = set(), set(), set()
+
+        def _add_bv(v):
+            v = str(v or "").strip()
+            if v and v not in bvids:
+                bvids.append(v)
+
+        for v in BilibiliAPI.extract_bvids(raw):
+            _add_bv(v)
+        for a in _extract_avids(raw):
+            if a not in seen_av:
+                seen_av.add(a)
+                avids.append(a)
+        for d in _extract_dynamic_ids(raw):
+            if d not in seen_dyn:
+                seen_dyn.add(d)
+                dynids.append(d)
+        for s in _extract_short_links(raw):
+            if s.lower() not in seen_short:
+                seen_short.add(s.lower())
+                short_links.append(s)
+
+        cfg = load_config()
+        proxy = (cfg.get("proxy") or "").strip()
+
+        # 先展开短链（最多 6 个），跳转目标再次提取 BV / av / 动态
+        for sl in short_links[:6]:
+            if _url_has_target(sl):
+                continue
+            try:
+                final = _resolve_short_link(sl, proxy)
+            except Exception as e:
+                errors.append("短链解析失败：%s" % str(e)[:100])
+                continue
+            for v in BilibiliAPI.extract_bvids(final):
+                _add_bv(v)
+            for a in _extract_avids(final):
+                if a not in seen_av:
+                    seen_av.add(a)
+                    avids.append(a)
+            for d in _extract_dynamic_ids(final):
+                if d not in seen_dyn:
+                    seen_dyn.add(d)
+                    dynids.append(d)
+
+        cookie = cfg.get("sessdata", "")
+        api = BilibiliAPI(cookie, proxy=proxy) if cookie else BilibiliAPI(proxy=proxy)
+
+        # av号 → 通过 B站 view 接口换成 bvid，复用现有视频信息卡
+        for aid in avids[:10]:
+            try:
+                d = api._api_get(
+                    "https://api.bilibili.com/x/web-interface/view",
+                    params={"aid": aid},
+                )
+                if d.get("code") != 0 or not (d.get("data") or {}).get("bvid"):
+                    msg = d.get("message") or d.get("msg") or ("code=%s" % d.get("code"))
+                    errors.append("av%s 解析失败：%s" % (aid, str(msg)[:80]))
+                    continue
+                _add_bv(d["data"]["bvid"])
+            except Exception as e:
+                errors.append("av%s 解析失败：%s" % (aid, str(e)[:80]))
+
+        dynamics = []
+        for did in dynids[:10]:
+            try:
+                dynamics.append(api.get_dynamic_detail(did))
+            except Exception as e:
+                errors.append("动态 %s 解析失败：%s" % (did, str(e)[:80]))
+
+        if not bvids and not dynamics:
+            self._json({
+                "ok": False, "bvids": [], "dynamics": [],
+                "errors": errors,
+                "error": errors[0] if errors else "未识别到有效的 BV/av/动态链接",
+            }, 400)
+            return
+        self._json({
+            "ok": True,
+            "bvids": bvids[:20],
+            "dynamics": dynamics[:10],
+            "errors": errors,
+        })
 
     def _api_search(self, params):
         """搜索UP主：根据 UID 或链接获取信息 + 视频列表 + 动态列表

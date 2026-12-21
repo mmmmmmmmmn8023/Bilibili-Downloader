@@ -27,6 +27,7 @@ GET_ROUTES = {
     "/api/video_pages": "_api_video_pages",
     "/api/video_page_counts": "_api_video_page_counts",
     "/api/video_infos": "_api_video_infos",
+    "/api/resolve_links": "_api_resolve_links",
     "/api/auto/log": "_api_auto_log",
     "/api/auto/log/export": "_api_auto_log_export",
     "/api/logs/download": "_api_logs_download",

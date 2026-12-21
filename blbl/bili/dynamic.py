@@ -103,6 +103,37 @@ class DynamicMixin:
                     pass  # orig 解析失败不影响转发本身
         return parsed, next_offset, has_more
 
+    def get_dynamic_detail(self, did):
+        """按动态 ID 获取单条动态详情并解析（供动态链接直达下载）。
+
+        返回与动态流一致的解析结构，并附带 owner_uid / owner_name / owner_face 供归属。
+        失败（不存在/已删除/风控/解析失败）抛 RuntimeError，文案脱敏可直接展示。
+        """
+        did = str(did or "").strip()
+        if not did or not did.isdigit():
+            raise RuntimeError("无效的动态 ID")
+        data = self._api_get(
+            "https://api.bilibili.com/x/polymer/web-dynamic/v1/detail",
+            params={"id": did, "features": "itemOpusStyle"},
+            extra_headers={"Referer": f"https://t.bilibili.com/{did}"},
+        )
+        if data.get("code") != 0:
+            code = data.get("code")
+            msg = data.get("message") or data.get("msg") or "接口返回异常"
+            raise RuntimeError(f"获取动态失败(code={code}): {msg}")
+        item = (data.get("data") or {}).get("item")
+        if not isinstance(item, dict):
+            raise RuntimeError("动态不存在、已删除或不可见")
+        author = (item.get("modules") or {}).get("module_author") or {}
+        host_mid = str(author.get("mid") or "")
+        parsed = self._parse_dynamic(item, host_mid=host_mid)
+        if not parsed:
+            raise RuntimeError("动态解析失败")
+        parsed["owner_uid"] = host_mid
+        parsed["owner_name"] = str(author.get("name") or "")
+        parsed["owner_face"] = str(author.get("face") or "")
+        return parsed
+
     def _classify_dyn_video(self, pub_action):
         """根据 module_author.pub_action 区分动态视频/投稿视频。
         对应B站动态时间模块文本：'发布了动态视频' / '投稿了视频'。

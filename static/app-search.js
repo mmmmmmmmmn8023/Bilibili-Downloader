@@ -1,6 +1,7 @@
 // ==================== 搜索 ====================
 
 let _searchTimer = null;  // 0.5s 防抖，避免快速连击搜索
+let directLinkMode = false; // 链接直达结果渲染动态卡时隐藏筛选栏/复选框/分页
 // 请求序号：翻页/切筛选连点时丢弃过期响应，避免慢请求覆盖新页面
 let dynReqSeq = 0;
 let videoReqSeq = 0;
@@ -185,7 +186,104 @@ function extractBvids(text) {
 }
 
 // 核心搜索逻辑（输入框与「常用UP主」列表共用）
+// 链接类输入判定：短链 / av号 / 动态链接。带 BV 的普通视频链接仍走原 extractBvids 快速路径。
+function isLinkLikeQuery(text) {
+  return /(?:b23\.tv|bili2233\.cn)\/|(?:^|[^a-z0-9])av\d{1,18}(?=$|[^a-z0-9])|(?:t\.bilibili\.com|bilibili\.com\/(?:opus|dynamic))\/\d+/i
+    .test(String(text || ""));
+}
+
+// 链接解析直达（b23 短链 / av号 / 动态链接，可混含普通 BV/视频链接）。
+async function showLinksByQuery(query) {
+  const input = document.getElementById("searchInput");
+  if (input) input.value = query;
+  const btn = document.getElementById("searchBtn");
+  const seq = ++searchSeq;
+  const content = document.getElementById("content");
+  document.getElementById("userCard").style.display = "none";
+  document.getElementById("tabs").style.display = "none";
+  if (content) content.innerHTML = `<div class="loading"><div class="spinner"></div>正在解析链接…</div>`;
+  if (btn) { btn.disabled = true; btn.textContent = "解析中..."; }
+  try {
+    const resp = await fetch("/api/resolve_links?q=" + encodeURIComponent(query));
+    const data = await resp.json().catch(() => ({}));
+    if (seq !== searchSeq) return;
+    const bvids = Array.isArray(data.bvids) ? data.bvids : [];
+    const dynamics = Array.isArray(data.dynamics) ? data.dynamics : [];
+    if (!bvids.length && !dynamics.length) {
+      if (content) content.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>${escapeHtml(data.error || "未识别到有效的链接")}</div></div>`;
+      return;
+    }
+    if (bvids.length && !dynamics.length) {
+      if (input) input.value = bvids.join(" ");
+      await showVideosByBvids(bvids);
+      return;
+    }
+    await showResolvedLinks(bvids, dynamics, data.errors || [], seq);
+  } catch (e) {
+    if (seq !== searchSeq) return;
+    if (content) content.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>链接解析失败: ${escapeHtml(e.message)}</div></div>`;
+  } finally {
+    if (btn && seq === searchSeq) { btn.disabled = false; btn.textContent = "搜索"; }
+  }
+}
+
+// 同时含视频与动态链接（或仅动态链接）时的结果页：复用视频卡与动态卡组件。
+async function showResolvedLinks(bvids, dynamics, errors, seq) {
+  const content = document.getElementById("content");
+  let infos = [], missing = [];
+  const errs = Array.isArray(errors) ? errors.slice() : [];
+  if (bvids.length) {
+    try {
+      const r = await fetch("/api/video_infos?bvids=" + encodeURIComponent(bvids.join(",")));
+      const vd = await r.json();
+      if (seq !== searchSeq) return;
+      infos = vd.infos || [];
+      missing = vd.missing || [];
+      if (vd.error && !infos.length) errs.push(vd.error);
+    } catch (e) {
+      errs.push("获取视频信息失败: " + e.message);
+    }
+  }
+  let videoHtml = "";
+  if (bvids.length) {
+    videoHtml = renderBvCards(infos, missing, bvids.length);
+  }
+  let dynHtml = "";
+  if (dynamics.length) {
+    for (const k of Object.keys(dynById)) delete dynById[k];
+    selectedDynamics.clear();
+    const counts = {};
+    for (const d of dynamics) {
+      d._owner = { name: d.owner_name || "未知UP主", uid: String(d.owner_uid || ""), videos: [] };
+      const lbl = getDynTypeLabel(d);
+      counts[lbl] = (counts[lbl] || 0) + 1;
+    }
+    dynTypeCounts = counts;
+    dynTypeFilter = "全部";
+    dynHasMore = false;
+    dynLoaded = dynamics.length;
+    dynFilteredLoaded = dynamics.length;
+    currentDynPage = 1;
+    directLinkMode = true;
+    try {
+      dynHtml = `<div class="uc-head">识别到 ${dynamics.length} 条动态</div>` + renderDynamics(dynamics);
+    } finally {
+      directLinkMode = false;
+    }
+  }
+  const errHtml = errs.length
+    ? `<div class="uc-head" style="color:#f0883e">未解析：${errs.map(escapeHtml).join("；")}</div>`
+    : "";
+  if (content) content.innerHTML = errHtml + videoHtml + dynHtml;
+  queueMicrotask(revealMultiP);
+}
+
 async function searchByQuery(query) {
+  // 短链 / av号 / 动态链接 → 走后端解析（可混含 BV，也会一并解析）
+  if (isLinkLikeQuery(query)) {
+    await showLinksByQuery(query);
+    return;
+  }
   // 输入里含 BV 号 → 直接出视频卡（支持单个/多个，也可混着分享链接）。
   // 优先级放在 UID/昵称判定之前：BV 号是强特征，不存在歧义。
   const bvids = extractBvids(query);
@@ -996,7 +1094,7 @@ function renderDynamics(dynamics) {
   // 筛选按钮渲染到 Tab 栏「全部投稿」右边的 #dynFilterTabs 容器（不占内容区）
   const filterTabs = document.getElementById("dynFilterTabs");
   if (filterTabs) {
-    if (labels.length === 0) {
+    if (directLinkMode || labels.length === 0) {
       filterTabs.style.display = "none"; // 无任何有效类型时隐藏整条筛选栏
     } else {
       filterTabs.innerHTML = labels.map((label) => {
@@ -1009,7 +1107,7 @@ function renderDynamics(dynamics) {
   }
   // 主「全部投稿」Tab 仅在未选子筛选时高亮；选中某类型筛选时仅高亮对应胶囊，避免同时两个 active
   const mainTab = document.querySelector('.tab[data-tab="dynamics"]');
-  if (mainTab) mainTab.classList.toggle("active", dynTypeFilter === "全部");
+  if (mainTab && !directLinkMode) mainTab.classList.toggle("active", dynTypeFilter === "全部");
   // 本页数据已由服务端按筛选类型过滤好，直接渲染
   const shown = dynamics;
 
@@ -1096,7 +1194,7 @@ function renderDynamics(dynamics) {
       // 用占位符保持布局对齐。以前只判前两者，于是充电专属（下载设置里关掉时）
       // 仍会显示可勾选复选框，勾上后批量下载却被静默跳过，用户以为功能坏了。
       const typeAllowed = checkDownloadType(getDynDownloadLabel(d), !!d.charge_only, true);
-      const checkbox = (isDl || !canDownload || !typeAllowed)
+      const checkbox = (directLinkMode || isDl || !canDownload || !typeAllowed)
         ? `<span class="item-checkbox-placeholder"></span>`
         : `<input type="checkbox" class="item-checkbox" data-dyid="${escapeAttr(d.id)}" ${selectedDynamics.has(d.id) ? "checked" : ""} onchange='onDynamicCheck(${jsAttr(d.id)}, this.checked)'>`;
       // 视频动态支持分P（懒加载，仅多P才显示按钮）
@@ -1128,6 +1226,12 @@ function renderDynamics(dynamics) {
       </div>`;
     })
     .join("");
+  if (directLinkMode) {
+    queueMicrotask(revealMultiP);
+    return shown.length > 0
+      ? `<div class="dyn-grid">${cards}</div>`
+      : `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-search"/></svg></div><div>没有可显示的内容</div></div>`;
+  }
   // 分页控件（每页 dynPerPage 条，点下一页才向后拉一批）
   // 顶部 + 底部都放一份，顶部无需下拉即可翻页；输入 id 需唯一避免冲突
   // 筛选状态下按「筛选后的总条数」分页显示

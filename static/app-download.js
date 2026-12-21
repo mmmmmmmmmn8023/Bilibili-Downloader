@@ -126,7 +126,6 @@ async function downloadVideo(bvid, title, username, silent, page, dynType, sourc
 // 下载动态。第一个参数可以是动态对象（批量下载等内部调用），
 // 也可以是动态 id 字符串（卡片 onclick 只传 id，避免把整包 JSON 塞进 HTML 属性）。
 async function downloadDynamic(dynamic, silent, page, owner = null) {
-  const ownerCtx = owner || snapshotOwner();
   if (typeof dynamic === "string") {
     const resolved = dynById[dynamic];
     if (!resolved) {
@@ -139,6 +138,8 @@ async function downloadDynamic(dynamic, silent, page, owner = null) {
     await askNotice({ message: "动态数据已失效，请刷新后重试" });
     return false;
   }
+  // 链接直达结果的动态自带 _owner（真实作者）；普通页面仍用当前 UP 上下文。
+  const ownerCtx = owner || dynamic._owner || snapshotOwner();
   const inflightKey = "d:" + String(dynamic.id || dynamic.bvid || "") + (page ? "#P" + page : "");
   if (dlInflightKeys.has(inflightKey)) {
     if (!silent) showToast("正在提交下载请求，请稍候…");

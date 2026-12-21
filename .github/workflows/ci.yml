@@ -264,6 +264,22 @@ jobs:
               "download_threads", "max_concurrent", "qn", "proxy", "folder_template", "max_duration"
           }, _errs
           assert _clean == {"max_pages": 2, "speed_limit": 0}, _clean
+          # 9) 链接解析扩展：av号/动态链接/b23 短链与域名白名单
+          from blbl.web import bili_api as web_bili
+          assert web_bili._extract_avids("https://www.bilibili.com/video/av170001?p=2") == ["170001"]
+          assert web_bili._extract_avids("av117481532299394") == ["117481532299394"]
+          assert web_bili._extract_dynamic_ids("https://t.bilibili.com/1234567890123456789") == ["1234567890123456789"]
+          assert web_bili._extract_dynamic_ids("https://www.bilibili.com/opus/1234567890123456789") == ["1234567890123456789"]
+          assert web_bili._extract_short_links("看 https://b23.tv/AbC123 和 b23.tv/xyz") == [
+              "https://b23.tv/AbC123", "https://b23.tv/xyz"
+          ]
+          assert web_bili._is_allowed_bili_host("b23.tv") and web_bili._is_allowed_bili_host("www.bilibili.com")
+          assert not web_bili._is_allowed_bili_host("evil.com") and not web_bili._is_allowed_bili_host("bilibili.com.evil.com")
+          try:
+              web_bili._resolve_short_link("http://127.0.0.1:8000/api/health")
+              raise AssertionError("loopback short link must be rejected")
+          except ValueError:
+              pass
           print("REGRESSION TESTS OK")
           shutil.rmtree(TMP, ignore_errors=True)
           PY
