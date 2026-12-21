@@ -128,12 +128,19 @@ function renderBvCards(infos, missing, requestedCount) {
   const cards = infos.map((v) => {
     const date = v.created ? new Date(v.created * 1000).toLocaleDateString("zh-CN") : "";
     videoTitleById[v.bvid] = v.title;
-    videoMetaById[v.bvid] = { title: v.title, username: v.owner_name || undefined, dynType: "普通视频" };
+    const _ownerName = v.owner_name || "未知UP主";
+    const _ownerUid = String(v.owner_mid || "");
+    videoMetaById[v.bvid] = {
+      title: v.title,
+      username: _ownerName,
+      dynType: "普通视频",
+      ownerUid: _ownerUid,
+    };
     videoById[v.bvid] = v;
     const isDl = v.downloaded || isDownloadedCheck("0", v.bvid);
     const dlBtn = isDl
       ? `<button class="btn-download downloaded" disabled>已下载</button>`
-      : `<button class="btn-download" onclick='downloadVideo(${jsAttr(v.bvid)}, ${jsAttr(v.title)}, undefined, false, undefined, "普通视频")'>下载视频</button>`;
+      : `<button class="btn-download" onclick='downloadVideo(${jsAttr(v.bvid)}, ${jsAttr(v.title)}, ${jsAttr(_ownerName)}, false, undefined, "普通视频", null, "", null, ${jsAttr(_ownerUid)})'>下载视频</button>`;
     const direct = `<a class="btn-direct" href="https://www.bilibili.com/video/${encodeURIComponent(v.bvid)}" target="_blank" rel="noopener">直达</a>`;
     const pagesBtn = `<button class="btn-pages" style="display:none" data-bvid="${escapeAttr(v.bvid)}" data-kind="v" data-key="${escapeAttr(v.bvid)}" onclick='openPagesModal("v",${jsAttr(v.bvid)},${jsAttr(v.bvid)})'>分P</button>`;
     const dd = v.pages_count > 1 ? `<span class="dy-duration">${v.pages_count}P</span>` : "";
