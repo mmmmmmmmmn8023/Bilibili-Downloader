@@ -3135,3 +3135,52 @@
     .dyn-scope-item .dyn-scope-count { margin-left: auto; color: #7d8590; font-size: 12px; }
     .dyn-scope-item.active { border-color: #fb7299; background: #fb729915; color: #e6edf3; }
   
+
+/* ===== 手机端作者资料卡：昵称/UID 上移到头像上方，监控按钮固定右上角 ===== */
+@media (max-width: 680px) {
+  .user-info {
+    display: grid;
+    grid-template-columns: 64px minmax(0, 1fr);
+    column-gap: 14px;
+    row-gap: 8px;
+    align-items: start;
+  }
+  .user-info .details { display: contents; }
+  .user-info .name-row {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    margin-bottom: 0;
+    flex-wrap: nowrap;
+    min-width: 0;
+  }
+  .user-info .avatar-wrap {
+    grid-column: 1;
+    grid-row: 2 / span 2;
+    align-self: start;
+  }
+  .user-info .sign {
+    grid-column: 2;
+    grid-row: 2;
+    margin-bottom: 0;
+    min-width: 0;
+  }
+  .user-info .stats {
+    grid-column: 2;
+    grid-row: 3;
+    min-width: 0;
+  }
+  .user-info .name {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .user-info .uid-badge {
+    display: block;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .user-info .monitor-btn { margin-left: auto; flex: 0 0 auto; }
+}
