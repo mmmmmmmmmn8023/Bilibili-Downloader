@@ -160,6 +160,12 @@ jobs:
           migrated = cloudsync.normalize_config({"local_retention_days": 1, "record_retention_days": 2})
           assert migrated["local_retention_hours"] == 24 and migrated["record_retention_hours"] == 48
           assert "local_retention_days" not in migrated and "record_retention_days" not in migrated
+          # 自研 blblbdy 应用目录默认值与粘贴前缀归一化
+          assert cloudsync.DEFAULT_CONFIG["app_dir_name"] == "blblbdy"
+          assert cloudsync.normalize_config({})["app_dir_name"] == "blblbdy"
+          _nc = cloudsync.normalize_config({"remote_dir": "apps/blblbdy/bilibili"})
+          assert _nc["remote_dir"] == "bilibili" and _nc["app_dir_name"] == "blblbdy"
+          assert cloudsync.CloudSync(TMP, lambda: [root], db).app_dir_name({"app_dir_name": ""}) == "blblbdy"
           # 设置与下载记录云备份：配置范围 + 载荷格式 + 去重跳过
           _mb_cfg = cloudsync.normalize_config({"meta_backup_interval_hours": 999, "meta_backup_enabled": "false"})
           assert _mb_cfg["meta_backup_interval_hours"] == 168 and _mb_cfg["meta_backup_enabled"] is False
@@ -192,7 +198,7 @@ jobs:
           open(p, "wb").write(data)
           slice_sz = 256 * 1024
           cli = object.__new__(blblbdy.Blblbdy)
-          cli.app_dir_name = "bypy"; cli.speed_limit = 0; cli.timeout = 120; cli._token = "t"
+          cli.app_dir_name = "blblbdy"; cli.speed_limit = 0; cli.timeout = 120; cli._token = "t"
           cli.ensure_token = lambda: None; cli.mkdir = lambda path: None; cli._log = lambda *a, **k: None
           seen = {"blocks": None, "chunks": []}
           cli._precreate = lambda rpath, size, blocks: (seen.__setitem__("blocks", list(blocks)), {"uploadid": "u1", "block_list": [0, 2]})[1]

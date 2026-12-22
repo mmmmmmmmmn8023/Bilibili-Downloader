@@ -780,7 +780,7 @@ async function verifyCookie() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       // 不传 body cookie：后端统一使用「当前登录用户」配置中的 SESSDATA 校验，
-      // 保证多用户下状态灯反映的是本账号的登录态，而非前端旧缓存。
+      // 保证状态灯反映服务端配置的登录态，而非前端旧缓存。
       body: JSON.stringify({}),
     });
     if (!resp.ok) throw new Error("HTTP " + resp.status);

@@ -1126,7 +1126,7 @@ def sync_upsert(path, size, mtime, status, remote="", error="", attempts=0):
 
 
 def sync_done_before(cutoff):
-    """取「上传完成时间早于 cutoff」的 done 记录，供按保留天数清理本地文件。
+    """取「上传完成时间早于 cutoff」的 done 记录，供按保留小时清理本地文件。
 
     ts 是最后一次 sync_upsert 的时间；对 done 行来说就是上传成功的那一刻。
     """

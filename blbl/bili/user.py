@@ -375,7 +375,7 @@ class UserMixin:
         if not self.sessdata:
             return {"videos": [], "total": 0, "page": page, "source": "limited", "limited": True}
 
-        # 参考 BilibiliDown(INEedBiliAV) 的已知可用请求格式补充参数:
+        # 补充请求参数以对齐 B站 web 端的已知可用格式:
         # tid(分区,0=全部) / keyword(搜索词,空) / platform=web
         # 这几个参数对齐后, 签名与B站服务端预期一致, 可提高请求通过率
         params = self._sign_wbi({

@@ -36,8 +36,8 @@ JOINT_SUBMISSION_KEYWORDS = ("合作视频", "联合投稿")
 def _evict_dyn_state_locked():
     """淘汰最久未用的 UID 缓冲（调用方必须已持 _dyn_lock）。
 
-    以前只有「再次访问该 uid」时才会 pop 过期项 —— 多用户部署下
-    每个被访问过的 uid 都留一份缓冲，内存随历史访问量线性增长且永不释放。
+    以前只有「再次访问该 uid」时才会 pop 过期项 —— 每个被访问过的
+    uid 都留一份缓冲，内存随历史访问量线性增长且永不释放。
     """
     if len(_DYN_STATE) <= _DYN_MAX_UIDS:
         return

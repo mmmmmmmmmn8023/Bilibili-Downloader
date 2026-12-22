@@ -124,7 +124,7 @@ python3 -c "from blbl import db;c=db.load_user_config();c['login_user']='admin';
 | `auto_uids` | 自动监控的 UP主 列表 |
 | `auto_schedule_enabled` | 是否启用定时检查（默认关闭；关闭时仍可手动检查）|
 | `auto_interval` | 定时检查间隔（秒，默认 1800）|
-| `auto_cutoff_date` | 只下载此日期（YYYY-MM-DD）之后的内容 |
+| `auto_cutoff_date` | 只下载此日期及之后发布的内容（YYYY-MM-DD，含当天）|
 | `auto_cooldown_minutes` | 某 UP 连续失败后的冷却时长（分钟，默认 30，0=不冷却）|
 | `wecom_webhook` | 企业微信群机器人 webhook，自动检查完成通知（留空关闭）|
 | `live_record_enabled` | 录播总开关（关闭时禁止任何录制入口）|
@@ -156,13 +156,16 @@ file_template   = (:pubdate 未知日期)-avTitle
 
 下载完成后自动同步到百度网盘，用项目自带的 `blblbdy` 上传，失败不影响主服务。
 
-首次使用：设置 → 百度网盘同步 → 打开授权页 → 登录百度账号 → 复制授权码粘贴提交。
+首次使用：设置 → 网盘同步 → 打开授权页 → 登录百度账号 → 复制授权码粘贴提交。
 授权 token 落在数据目录 `data/.blblbdy_token.json`（旧部署在程序目录的同名文件仍兼容读取），
 应用凭据 `.baidu_app.json` 同样优先读数据目录、再读程序目录；之后自动免授权。
 
-同步设置（页面里可改）：`enabled`（默认关）、`remote_dir`（相对路径）、
+同步设置（页面里可改）：`enabled`（默认关）、`remote_dir`（相对路径）、`app_dir_name`（百度应用目录名，默认 `blblbdy`）、
 `interval_seconds`（扫描间隔）、`delete_local` + `local_retention_hours` / `record_retention_hours`（上传后按小时保留并删本地）、
 `upload_speed_limit`（限速）、`upload_window`（仅指定时段上传，如 `23:00-06:00`）。
+
+远端默认路径为 `/apps/blblbdy/<remote_dir>`。同步弹窗还支持自动/手动把设置与下载记录备份为
+`<远端目录>/backup/blbl-backup-latest.json`，可直接用「备份与恢复」导入（不含百度网盘凭据）。
 
 ## 功能
 
@@ -182,7 +185,7 @@ file_template   = (:pubdate 未知日期)-avTitle
 
 完整实现见 `blbl/web/routes.py` 的 `GET_ROUTES`/`POST_ROUTES`，此处仅列要点：
 
-- **鉴权**：除 `/api/health`、`/api/login`、`/api/me` 外都需令牌（`X-Access-Token` 头）
+- **鉴权**：除 `/api/health`、`/api/login`、`/api/me`、`/api/image` 外都需令牌（`X-Access-Token` 头）；`/api/image` 使用 `/api/me` 下发的图片代理 key（`k` 参数）
 - **B站接口**（搜索/视频/动态/下载等）另需已配置 `sessdata`
 - **GET**：`/api/videos` `/api/dynamics` `/api/status` `/api/history` `/api/config` 等
 - **POST**：`/api/download/video` `/api/download/dynamic` `/api/download/cancel` 等

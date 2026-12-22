@@ -5,7 +5,7 @@
     bilibili.py   B站 API 兼容门面（BilibiliAPI / 下载逻辑 / 任务状态等）
     db.py         SQLite 存储层（历史 / 配置 / 任务队列 / 同步状态）
     cloudsync.py  下载目录 → 百度网盘 的定时同步调度
-    blblbdy.py    百度网盘客户端（分片上传 / 文件管理，替代 bypy）
+    blblbdy.py    自研百度网盘客户端（分片上传 / 文件管理）
     liverecord.py 直播录制（开播检测、ffmpeg 录制、分段落盘）
 
 子包（按功能归类）：

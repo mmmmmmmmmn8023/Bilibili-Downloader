@@ -476,7 +476,11 @@ async function loadSyncStatus(fillForm) {
       if (g("syncRecordRetention")) g("syncRecordRetention").value = _recHours;
       if (typeof syncRetentionToggle === "function") syncRetentionToggle();
       if (g("syncOnDup")) g("syncOnDup").value = cfg.on_dup || "overwrite";
-      if (g("syncRemoteHint")) g("syncRemoteHint").textContent = cfg.remote_dir || "bilibili";
+      if (g("syncRemoteHint")) {
+        const _appDir = cfg.app_dir_name || "blblbdy";
+        const _rdir = cfg.remote_dir || "bilibili";
+        g("syncRemoteHint").textContent = cfg.remote_display || ("/apps/" + _appDir + "/" + _rdir);
+      }
       if (g("syncMetaEnabled")) g("syncMetaEnabled").checked = cfg.meta_backup_enabled !== false;
       if (g("syncMetaInterval")) g("syncMetaInterval").value = cfg.meta_backup_interval_hours || 24;
       if (g("syncMetaHistory")) g("syncMetaHistory").checked = cfg.meta_backup_include_history !== false;
@@ -515,7 +519,7 @@ async function loadSyncStatus(fillForm) {
         sp.appendChild(document.createTextNode(text));
         return sp;
       };
-      // 传输引擎：本项目自研的 blblbdy（已取代 bypy）。
+      // 传输引擎：本项目自研的 blblbdy。
       const engine = s.engine || "blblbdy";
       box.appendChild(pill(s.engine_ready ? `${engine} 已就绪` : `${engine} 未就绪`,
                            s.engine_ready ? "ok" : "bad"));
@@ -583,7 +587,7 @@ async function syncResetFailed() {
   } catch (e) { showToast("重置失败: " + e.message); }
 }
 
-/* 「上传后删本地」勾选时才显示保留天数，未勾选时整行禁用并置灰 */
+/* 「上传后删本地」勾选时才显示保留小时，未勾选时整行禁用并置灰 */
 function syncRetentionToggle() {
   const cb = document.getElementById("syncDeleteLocal");
   const rows = [
@@ -726,7 +730,7 @@ async function syncAuthSubmit() {
 
 async function syncAuthChange() {
   // 「更换账号」必须真的清掉旧凭据：只把 section 的 done 类去掉只是视觉上的，
-  // 旧的 bypy.json 还在，新授权码写进去也不会覆盖（等于换不了账号）。
+  // 旧授权凭据还在，新授权码写进去也不会覆盖（等于换不了账号）。
   // 接 POST /api/sync/reset_auth，删凭据后再让用户走一遍授权流程。
   const okChange = await askConfirm({
     title: "更换网盘账号",

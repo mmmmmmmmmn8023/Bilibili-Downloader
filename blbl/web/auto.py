@@ -79,7 +79,7 @@ class AutoMixin:
                     label = _auto_content_label(d)
                     if label not in types:
                         continue
-                    # 与 _auto_process_batch 同一口径：截止日期前的历史内容不纳入「待下载」
+                    # 与 _auto_process_batch 同一口径：起始日期之前的历史内容不纳入「待下载」
                     if cutoff_end is not None:
                         pub_ts = d.get("timestamp") or 0
                         if not pub_ts or int(pub_ts) < cutoff_end:

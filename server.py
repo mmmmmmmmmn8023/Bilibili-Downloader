@@ -731,7 +731,7 @@ def _dl_config_options(cfg):
 
 
 def _dl_acct_dir(params, owner, cookie, api):
-    """解析归档目录：下载根/<B站昵称>/（多用户版再带账号层）。"""
+    """解析归档目录：下载根/<B站昵称>/。"""
     dl_root = os.path.normpath(get_download_base())
     if os.path.basename(dl_root) == str(owner):
         dl_root = os.path.dirname(dl_root)

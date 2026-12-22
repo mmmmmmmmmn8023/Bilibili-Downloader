@@ -12,23 +12,16 @@ cloudsync.py - 下载目录 → 百度网盘 自动同步
   4. 只上传"稳定"的文件：mtime 距今不足 settle_seconds 的先跳过，避免把
      正在写入的文件传上去（下载本身有临时目录，这里只是双保险）。
 
-传输层为什么从 bypy 换成 blblbdy：
-  bypy 的分片上传调的是已废弃的 /rest/2.0/pcs/file 且缺 uploadid，百度一律回
-  31064 "file is not authorized"，被 bypy 误报成 "Slice MD5 mismatch"，导致
-  大于 20MB 的视频永远传不上去。曾经的绕过办法是把 --slice 调大到 300MB 让
-  所有文件走整文件上传，但那样速度只有 0.47MB/s 且 >300MB 仍失败。
-  blblbdy 按百度现行 xpan 协议重写（precreate → superfile2 → create），
-  实测 4–6MB/s，任意大小都能传。本文件已不含 bypy 代码。
+传输层：本项目自研的 blblbdy（见 blblbdy.py），不依赖第三方网盘客户端。
 
 路径语义：
-  远端根目录是 /apps/<app_dir_name>，默认 app_dir_name="bypy" 以沿用已有数据。
+  远端根目录是 /apps/<app_dir_name>，默认 app_dir_name="blblbdy"。
   配置里 remote_dir 存【相对路径】（如 bilibili），代码负责拼成
-  /apps/bypy/bilibili/...。
+  /apps/blblbdy/bilibili/...。
 
 授权：百度网盘 OAuth。
   - `auth_url()` 生成授权链接，用户在浏览器里打开、登录、复制授权码；
-  - `authorize(code)` 用应用自己的 SecretKey 直接向百度官方 token 端点兑换
-    （bypy 当年没有 SecretKey，只能靠它的中转服务器，而那些早已下线）。
+  - `authorize(code)` 用应用自己的 SecretKey 直接向百度官方 token 端点兑换。
 """
 
 import hashlib
@@ -41,21 +34,19 @@ import uuid
 from . import db  # 同步配置读写全部走 db 存储层（原 sync.json 已移除，仅启动时一次性导入）
 from .core.util import _as_bool
 
-# blblbdy 是本项目自带的百度网盘客户端（见 blblbdy.py），已彻底取代 bypy：
-# 项目不再依赖 bypy 这个第三方包，也不再以子进程方式调用它。
+# blblbdy 是本项目自带的百度网盘客户端（见 blblbdy.py）。
 try:
     from . import blblbdy as _blblbdy
 except Exception:                                    # pragma: no cover
     _blblbdy = None
 
 # 页面里展示/校验用的常量
-APPS_ROOT = "/apps/bypy"     # 默认应用目录（沿用历史数据；可用 app_dir_name 覆盖）
 REMOTE_DEFAULT = "bilibili"
 
 DEFAULT_CONFIG = {
     "enabled": False,               # 总开关：默认关闭，避免刚部署就刷网盘
     "remote_dir": REMOTE_DEFAULT,   # 相对应用根目录的目标目录
-    "app_dir_name": "bypy",         # 应用目录名：远端路径为 /apps/<app_dir_name>
+    "app_dir_name": "blblbdy",      # 应用目录名：远端路径为 /apps/<app_dir_name>
     "interval_seconds": 60,         # 扫描间隔
     "settle_seconds": 300,          # 文件最后修改后至少等这么久才上传
     "on_dup": "overwrite",           # 远端已存在同名文件时：overwrite（内容变了要覆盖）/ skip
@@ -255,14 +246,20 @@ def normalize_config(cfg):
         out["on_dup"] = DEFAULT_CONFIG["on_dup"]
     sm = out.get("remote_dir")
     sm = str(sm or "").strip().strip("/")
-    if sm.lower().startswith(APPS_ROOT.strip("/")):
-        sm = sm[len(APPS_ROOT.strip("/")):].strip("/")
-    out["remote_dir"] = sm or REMOTE_DEFAULT
-    out["exclude_suffixes"] = [str(x).strip().lower() for x in (out.get("exclude_suffixes") or [])
-                               if str(x).strip()]
     # 应用目录名：只允许单层目录名，避免拼出 /apps/a/b 这种非法路径
     ad = str(out.get("app_dir_name") or "").strip().strip("/")
     out["app_dir_name"] = (ad.split("/")[0] if ad else "") or DEFAULT_CONFIG["app_dir_name"]
+    # 用户若直接粘贴 /apps/<app_dir>/bilibili，只保留相对目录 bilibili
+    _ad_low = str(out["app_dir_name"]).lower()
+    _sm_low = sm.lower()
+    _pref = "apps/" + _ad_low
+    if _sm_low == _pref:
+        sm = ""
+    elif _sm_low.startswith(_pref + "/"):
+        sm = sm[len(_pref) + 1:].strip("/")
+    out["remote_dir"] = sm or REMOTE_DEFAULT
+    out["exclude_suffixes"] = [str(x).strip().lower() for x in (out.get("exclude_suffixes") or [])
+                               if str(x).strip()]
     return out
 
 
@@ -912,11 +909,11 @@ class CloudSync:
                     stat["failed"] += 1
                     self._log("warn", f"上传失败：{msg}")
 
-            # 按「保留天数」清理已上传的本地文件（delete_local=true 且天数>0 时才做）
+            # 按「保留小时」清理已上传的本地文件（delete_local=true 且保留小时>0 时才做）
             try:
                 self._cleanup_expired_local(cfg, roots)
             except Exception as e:
-                self._log("warn", "按保留天数清理失败：%s" % str(e)[:200])
+                self._log("warn", "按保留小时清理失败：%s" % str(e)[:200])
 
             # 清理「本地文件已消失」的孤儿同步记录（pending/done 残留）
             try:
@@ -1036,8 +1033,8 @@ class CloudSync:
                 raise RuntimeError(err or "上传失败")
             self._db.sync_upsert(path, st.st_size, st.st_mtime, "done",
                                  remote_file, "", 0)  # 成功后清零失败计数
-            self._log("info", f"已上传 {rel} → {APPS_ROOT}/{remote_file}")
-            # 保留 0 天 = 传完立即删（旧行为）；>0 交给本轮末尾的清理阶段按时间裁。
+            self._log("info", f"已上传 {rel} → /apps/{self.app_dir_name(cfg)}/{remote_file}")
+            # 保留 0 小时 = 传完立即删；>0 交给本轮末尾的清理阶段按时间裁。
             # 录播文件按 record_retention_hours 判断是否立即删。
             if cfg.get("delete_local"):
                 _is_rec = self._is_record_path(path)
@@ -1127,7 +1124,7 @@ class CloudSync:
             return False
 
     def _cleanup_expired_local(self, cfg, roots):
-        """按保留天数清理「上传完成已满 N 天」的本地文件，返回删除个数。
+        """按保留小时清理「上传完成已满 N 小时」的本地文件，返回删除个数。
 
         以 sync_files.ts（最后一次成功上传的时间戳）为准，不用文件 mtime ——
         文件可能是很久以前创建的、今天才传上去，按 mtime 会立刻被删。
@@ -1135,10 +1132,10 @@ class CloudSync:
         录播文件（路径含 /录播/）用 record_retention_hours，其余用 local_retention_hours。
         两者共享 delete_local 开关。
 
-        0 天 = 上传完成即可删（包括配置变更前已 done 的存量文件）；
+        0 小时 = 上传完成即可删（包括配置变更前已 done 的存量文件）；
         旧逻辑把 <=0 当成「不启用清理」跳过，并且查询截止时间取了两个保留期的
-        最大值，导致「普通 0 天 + 录播 1 天」时新上传的普通文件既不在查询范围、
-        又因 0 天被跳过，永远不会删。
+        最大值，导致「普通 0 小时 + 录播 1 天」时新上传的普通文件既不在查询范围、
+        又因 0 小时被跳过，永远不会删。
         """
         if not cfg.get("delete_local"):
             return 0
@@ -1222,7 +1219,7 @@ class CloudSync:
     # blblbdy 按百度现行 xpan 协议实现分片上传，实测 4–6MB/s，任意大小都支持。
 
     def _app_credentials(self):
-        """读取百度应用凭据（自己的应用，不再用 bypy 内嵌的第三方 key）。
+        """读取百度应用凭据（使用用户自己的应用 key/secret）。
 
         优先级：环境变量 > .baidu_app.json（先查 <数据目录>/，再查 <程序目录>/）。
         """
@@ -1295,13 +1292,13 @@ class CloudSync:
         return cli
 
     def app_dir_name(self, cfg=None):
-        """应用目录名（远端路径为 /apps/<name>）。默认 bypy 以沿用历史数据。"""
+        """应用目录名（远端路径为 /apps/<name>），默认 blblbdy。"""
         cfg = cfg or self._load()
         v = str(cfg.get("app_dir_name") or "").strip().strip("/")
-        return v or "bypy"
+        return v or DEFAULT_CONFIG["app_dir_name"]
 
     def _ensure_remote_dir(self, cfg, remote_dir):
-        """创建远端目录（相对应用根目录，如 bilibili/好chi）。
+        """创建远端目录（相对应用根目录，如 bilibili/<UP主>）。
 
         交给 blblbdy：它内部逐级检查存在性后再 create。
         百度对已存在目录不会报错而是自动改名加时间戳，不检查会堆垃圾目录。
@@ -1388,9 +1385,7 @@ class CloudSync:
         """取消百度网盘授权（删除本地 token 文件），用于更换账号。"""
         cli = self._client()
         removed = False
-        # 优先走 blblbdy 的 token 路径；同时清掉历史 bypy 残留，避免误判为已授权
-        for token in (self.token_file(),
-                      os.path.join(self.base_dir, ".bypy", "bypy.json")):
+        for token in (self.token_file(),):
             try:
                 if os.path.exists(token):
                     os.remove(token)

@@ -2,17 +2,6 @@
 # -*- coding: utf-8 -*-
 """blblbdy —— B站下载器专用的百度网盘客户端。
 
-为什么不用 bypy：
-
-1. bypy 的分片上传调用的是已废弃的 /rest/2.0/pcs/file 端点，且缺 uploadid
-   参数，百度一律回 errno=31064 "file is not authorized"。bypy 把任何非零
-   错误码都打成 "Slice MD5 mismatch"，看起来像 MD5 算错，其实与 MD5 无关。
-   结果就是大于 20MB 的视频永远传不上去（实测 22–76MB 全失败）。
-2. bypy 只能靠 const.py 里内嵌的第三方 SecretKey 走 local auth，用户要换成
-   自己的应用得改第三方库源码，pip 升级即被覆盖。
-3. bypy 内部把重复 mkdir 交给百度自动改名（xxx_20261212_014823），批量建
-   目录时会堆出成百个垃圾目录。
-
 本模块按百度现行 xpan 协议自行实现，不依赖任何第三方网盘客户端：
 
     授权（设备码模式，无需回调地址、无需注册 redirect_uri）
@@ -259,9 +248,7 @@ class Blblbdy:
     def authorize_code(self, code):
         """授权码模式：用用户粘贴的 code 直接换 token。
 
-        与 bypy 的区别：bypy 没带 SecretKey，只能把 code 转给它的中转服务器去
-        换 token，而那些中转（heroku/vercel/appspot）早已下线。我们有自己的
-        应用密钥，可以直接向百度官方 token 端点兑换，不依赖任何第三方。
+        使用应用自己的密钥直接向百度官方 token 端点兑换，不依赖任何第三方中转。
         """
         code = (code or "").strip()
         if len(code) < 16:
@@ -521,8 +508,8 @@ class Blblbdy:
             raise UploadError(f"本地文件不存在：{local_path}")
 
         size = os.path.getsize(local_path)
-        # 复盘：relative 走应用根目录；absolute 直接用（filemanager/meta 只允许
-        # 本应用目录，但 upload 对 /apps/bypy 这类老目录仍可写，便于过渡）
+        # relative 走应用根目录；absolute 直接用（filemanager/meta 只允许
+        # 本应用目录，但 upload 对历史应用目录仍可写，便于迁移）
         rpath = remote_path if remote_path.startswith("/") \
             else (self.app_root + "/" + remote_path.lstrip("/"))
 
