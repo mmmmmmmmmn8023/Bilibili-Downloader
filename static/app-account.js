@@ -154,23 +154,16 @@ async function pollQr() {
 // ==================== 图片预览 ====================
 
 // 全屏图片预览：单图预览与图文图片集共用同一层。
-// 默认显示服务端 1280px WebP 预览图，原图仅点「查看原图」时按需加载；
-// 协议统一升级为 https，避免 HTTPS 页面下 http 图片被 Mixed Content 拦成空白大图。
+// 默认直接加载原图；协议统一升级为 https，避免 HTTPS 页面下 http 图片被 Mixed Content 拦成空白大图。
 let previewImages = [];
 let previewIndex = 0;
 let previewSwiped = false;   // 刚发生过滑动时抑制紧随其后的 click 关闭
 let previewLoadToken = 0;    // 异步加载序号：快速连点/关闭后丢弃过期回调
-let previewShowingRaw = false; // 当前是否已切换到原图（默认用 1280 预览）
 // 预加载缓存：url -> 已开始加载并尽量完成解码的 Image。
 // 点下一张时若原图已在缓存里，img.src 切换基本是瞬时的，不会出现
 // "停在旧图/空白，等新图下载完才整体显示" 的卡顿感。
 const previewPreload = new Map();
 
-// 全屏默认显示 1280px 本地代理预览图；原图只在点「查看原图」时加载。
-function previewDisplayUrl(raw) {
-  const local = (typeof localImageUrl === "function") ? localImageUrl(raw, 1280) : "";
-  return local || normalizeImageUrl(raw);
-}
 
 function preloadPreviewImage(url) {
   if (!url) return null;
@@ -196,7 +189,7 @@ function preloadPreviewImage(url) {
   return im;
 }
 
-// 只预取当前及紧邻的上一张/下一张（预览图，不预取原图）
+// 只预取当前及紧邻的上一张/下一张原图（不再预取下下张，缓存上限 4 张）
 function preloadPreviewAround(index) {
   const n = previewImages.length;
   if (!n) return;
@@ -206,9 +199,8 @@ function preloadPreviewAround(index) {
     idxs.push((at + 1) % n, (at - 1 + n) % n);
   }
   for (const idx of idxs) {
-    const raw = previewImages[idx] || "";
-    const disp = previewDisplayUrl(raw);
-    if (disp) preloadPreviewImage(disp);
+    const raw = normalizeImageUrl(previewImages[idx] || "");
+    if (raw) preloadPreviewImage(raw);
   }
 }
 
@@ -264,7 +256,6 @@ function openImagePreview(images, startIndex) {
   if (!images || !images.length) return;
   previewImages = images;
   previewIndex = Math.max(0, Math.min(images.length - 1, Number(startIndex) || 0));
-  previewShowingRaw = false;
   preloadPreviewAround(previewIndex);
   renderImagePreview();
   document.getElementById("imgPreview").classList.add("show");
@@ -274,24 +265,20 @@ function renderImagePreview() {
   const img = document.getElementById("imgPreviewImg");
   if (!img) return;
   const overlay = document.getElementById("imgPreview");
-  const raw = previewImages[previewIndex] || "";
-  const url = previewDisplayUrl(raw);
-  previewShowingRaw = false;
+  const url = normalizeImageUrl(previewImages[previewIndex] || "");
   img.onload = null;
   img.onerror = null;
   preloadPreviewAround(previewIndex);
   const token = ++previewLoadToken;
-  const rawBtn = document.getElementById("imgPreviewRaw");
-  if (rawBtn) rawBtn.style.display = (raw && url && url !== normalizeImageUrl(raw)) ? "" : "none";
   if (img.getAttribute("src") !== url) {
     // 新图完全加载+解码完成后才切换显示，避免出现半张图/旧图一闪的卡顿感。
     // 加载期间隐藏图片并显示加载指示（overlay.loading）。
     if (overlay) overlay.classList.add("loading");
     waitPreviewImage(url).then((im) => {
       if (token !== previewLoadToken) return;
-      if (previewDisplayUrl(previewImages[previewIndex] || "") !== url) return;
-      // 预览失败时回退原图地址，避免一直卡在加载中或空白
-      img.src = im ? url : normalizeImageUrl(raw);
+      if (normalizeImageUrl(previewImages[previewIndex] || "") !== url) return;
+      // 原图加载/解码失败也设置 src：交给浏览器显示占位文本，避免一直卡在加载中
+      img.src = url;
       if (overlay) overlay.classList.remove("loading");
     });
   } else if (overlay) {
@@ -307,32 +294,9 @@ function renderImagePreview() {
   if (next) next.style.display = single ? "none" : "";
 }
 
-function showPreviewOriginal(e) {
-  if (e) e.stopPropagation();
-  const raw = previewImages[previewIndex] || "";
-  const full = normalizeImageUrl(raw);
-  const img = document.getElementById("imgPreviewImg");
-  if (!full || !img) return;
-  previewShowingRaw = true;
-  const overlay = document.getElementById("imgPreview");
-  if (overlay) overlay.classList.add("loading");
-  img.onload = function () {
-    img.onload = null;
-    if (overlay) overlay.classList.remove("loading");
-  };
-  img.onerror = function () {
-    img.onerror = null;
-    if (overlay) overlay.classList.remove("loading");
-  };
-  img.src = full;
-  const rawBtn = document.getElementById("imgPreviewRaw");
-  if (rawBtn) rawBtn.style.display = "none";
-}
-
 function imagePreviewStep(delta) {
   if (previewImages.length <= 1) return;
   previewIndex = (previewIndex + delta + previewImages.length) % previewImages.length;
-  previewShowingRaw = false;
   renderImagePreview();
 }
 
@@ -347,13 +311,10 @@ function closeImagePreview() {
     img.onerror = null;
     img.removeAttribute("src");
   }
-  const rawBtn = document.getElementById("imgPreviewRaw");
-  if (rawBtn) rawBtn.style.display = "none";
   for (const im of previewPreload.values()) {
     try { im.src = ""; } catch (e) {}
   }
   previewPreload.clear();
-  previewShowingRaw = false;
   previewImages = [];
   previewIndex = 0;
 }

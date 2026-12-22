@@ -2369,22 +2369,6 @@
     .img-preview-nav:active { border-color: #fb7299; color: #fb7299; }
     .img-preview-nav.prev { left: 10px; }
     .img-preview-nav.next { right: 10px; }
-    .img-preview-raw {
-      position: absolute;
-      top: calc(14px + env(safe-area-inset-top));
-      right: 14px;
-      padding: 7px 12px;
-      border-radius: 999px;
-      border: 1px solid rgba(255,255,255,0.28);
-      background: rgba(0,0,0,0.58);
-      color: #e6edf3;
-      font-size: 12px;
-      line-height: 1.2;
-      cursor: pointer;
-      z-index: 2;
-      -webkit-tap-highlight-color: transparent;
-    }
-    .img-preview-raw:active { border-color: #fb7299; color: #fb7299; }
 
     /* 滚动条 */
     ::-webkit-scrollbar { width: 8px; }
