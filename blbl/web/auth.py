@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from ..core.bindutil import bind_namespace
+from ..core.auth import _derive_image_key
 
 _NAMES = ('STATE', '_COOKIE_TOKEN', '_LOGIN_BACKOFF', '_LOGIN_FAILS', '_LOGIN_FAILS_MAX', '_LOGIN_FAIL_LOCK', '_LOGIN_MAX_FAILS', '_bump_config_version', '_credentials_problem', '_current_access_token', '_derive_login_token', '_hash_password', '_is_password_hash', '_log_internal_error', '_logger', '_login_credentials', '_migrate_password_to_hash', '_verify_password', 'db', 'hmac', 'load_config', 'parse_qs', 'time', 'urlparse')
 
@@ -60,11 +61,15 @@ class AuthMixin:
         """
         enabled = bool(STATE.AUTH_ENABLED)
         authed = (not enabled) or self._has_valid_token()
+        image_key = ""
+        if enabled and authed:
+            image_key = _derive_image_key(_current_access_token())
         self._json({
             "ok": True,
             "auth_enabled": enabled,
             "authenticated": authed,
             "needs_login": enabled and not authed,
+            "image_key": image_key,
         })
     def _prune_login_fails(self, now):
         """清掉已经解禁的失败记录，防止失败表无界增长（调用方需持锁）。"""
@@ -125,7 +130,9 @@ class AuthMixin:
                 except Exception:
                     pass
             self._login_result(True)
-            self._json({"ok": True, "token": _derive_login_token(eu, ep)})
+            _tok = _derive_login_token(eu, ep)
+            self._json({"ok": True, "token": _tok,
+                        "image_key": _derive_image_key(_tok)})
         else:
             self._login_result(False)
             self._json({"error": "账号或密码错误"}, 401)

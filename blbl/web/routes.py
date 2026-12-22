@@ -31,6 +31,7 @@ GET_ROUTES = {
     "/api/auto/log": "_api_auto_log",
     "/api/auto/log/export": "_api_auto_log_export",
     "/api/logs/download": "_api_logs_download",
+    "/api/image": "_api_image",
     "/api/qr/status": "_api_qr_status",
     "/api/sync/status": "_api_sync_status",
     "/api/sync/log": "_api_sync_log",

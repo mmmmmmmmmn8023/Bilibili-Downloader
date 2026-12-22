@@ -38,8 +38,9 @@ function renderUserCandidates(keyword, candidates) {
     const uid = String(u.uid || "");
     const name = escapeHtml(u.name || ("UID:" + uid));
     const init = escapeHtml((u.name || "?").slice(0, 1));
+    const _faceSrc = thumbUrl(u.face, 160) || u.face || "";
     const avatar = u.face
-      ? `<img class="uc-avatar" src="${escapeAttr(u.face)}" alt="" loading="lazy"
+      ? `<img class="uc-avatar" src="${escapeAttr(_faceSrc)}" alt="" loading="lazy"
               onerror="this.style.display='none';var p=this.nextElementSibling;if(p)p.style.display='flex';">
          <span class="uc-avatar uc-avatar-fb" style="display:none;">${init}</span>`
       : `<span class="uc-avatar uc-avatar-fb">${init}</span>`;
@@ -491,7 +492,7 @@ function renderFavUps() {
     const init = (u.name || "?").slice(0, 1);
     const placeholder = `<span class="fav-up-avatar" style="display:${u.face ? "none" : "flex"};align-items:center;justify-content:center;background:#fb7299;color:#fff;font-size:12px;">${escapeHtml(init)}</span>`;
     const face = u.face
-      ? `<img class="fav-up-avatar" src="${escapeAttr(u.face)}" alt="" onerror="var p=this.nextElementSibling;if(p){this.style.display='none';p.style.display='flex';}else{this.style.visibility='hidden';}">` + placeholder
+      ? `<img class="fav-up-avatar" src="${escapeAttr(thumbUrl(u.face, 160) || u.face)}" alt="" onerror="var p=this.nextElementSibling;if(p){this.style.display='none';p.style.display='flex';}else{this.style.visibility='hidden';}">` + placeholder
       : placeholder;
     const name = escapeHtml(u.name || ("UID:" + uid));
     return `<div class="fav-up-item" onclick='searchByQuery(${jsAttr(uid)})' title="${escapeAttr(u.name || ("UID:" + uid))}">
@@ -612,8 +613,34 @@ function normalizeImageUrl(url) {
   return "";
 }
 
+function isBiliImageHost(host) {
+  const h = String(host || "").toLowerCase().replace(/\.$/, "");
+  return h === "hdslb.com" || h.endsWith(".hdslb.com") ||
+    h === "biliimg.com" || h.endsWith(".biliimg.com");
+}
+
+// 本地图片代理 URL（仅 B站图片域名；未登录/无密钥时返回空串由调用方回退远程地址）
+function localImageUrl(url, width) {
+  const raw = normalizeImageUrl(url);
+  if (!raw) return "";
+  try {
+    const u = new URL(raw);
+    if (!isBiliImageHost(u.hostname)) return "";
+    if (window.__imgAuthEnabled && !window.__imgProxyKey) return "";
+    const allowed = [64, 160, 320, 640, 1280, 1920];
+    const w = allowed.includes(Number(width)) ? Number(width) : 320;
+    let out = "/api/image?url=" + encodeURIComponent(raw) + "&w=" + w;
+    if (window.__imgProxyKey) out += "&k=" + encodeURIComponent(window.__imgProxyKey);
+    return out;
+  } catch (e) {
+    return "";
+  }
+}
+
 function thumbUrl(url, width = 160) {
   if (!url) return url;
+  const local = localImageUrl(url, width);
+  if (local) return local;
   // 安全 + 协议规范化：非 http(s) 一律回退空串（占位图），
   // 协议相对 URL 补成 https 绝对地址。
   url = normalizeImageUrl(url);
@@ -647,7 +674,7 @@ function renderUser(user, live) {
   const avatar = document.getElementById("userAvatar");
   const avatarFallback = document.getElementById("userAvatarFallback");
   if (user.face) {
-    avatar.src = user.face;
+    avatar.src = thumbUrl(user.face, 160) || user.face;
     avatar.style.display = "block";
     if (avatarFallback) avatarFallback.style.display = "none";
   } else {
@@ -708,7 +735,7 @@ function renderUserLive(user, live) {
   if (!live || !live.live) { card.classList.add("hidden"); return; }
   const cover = document.getElementById("userLiveCover");
   if (cover) {
-    cover.src = normalizeImageUrl(live.cover) || "";
+    cover.src = thumbUrl(live.cover, 320) || normalizeImageUrl(live.cover) || "";
     cover.style.display = "";
   }
   const title = document.getElementById("userLiveTitle");

@@ -81,6 +81,23 @@ jobs:
           assert auth_core._is_password_hash(h)
           assert auth_core._verify_password('secret', h)
           assert not auth_core._verify_password('wrong', h)
+          # 图片代理：白名单 / 密钥派生 / 缩放 WebP
+          from blbl.web import misc as web_misc
+          import io as _io
+          assert web_misc._img_url_allowed('https://i0.hdslb.com/bfs/archive/a.jpg')
+          assert web_misc._img_url_allowed('http://archive.biliimg.com/x.png')
+          assert not web_misc._img_url_allowed('http://127.0.0.1/a.jpg')
+          assert not web_misc._img_url_allowed('https://evil.com/a.jpg')
+          assert not web_misc._img_url_allowed('https://i0.hdslb.com.evil.com/a.jpg')
+          assert not web_misc._img_url_allowed('file:///etc/passwd')
+          assert auth_core._derive_image_key('') == ''
+          assert len(auth_core._derive_image_key('tok')) == 40
+          from PIL import Image as _PILImage
+          _b = _io.BytesIO()
+          _PILImage.new('RGB', (800, 400), (20, 30, 40)).save(_b, 'JPEG')
+          _out, _ct, _cacheable = web_misc._img_convert(_b.getvalue(), 'image/jpeg', 320)
+          _im = _PILImage.open(_io.BytesIO(_out))
+          assert _ct == 'image/webp' and _cacheable and (_im.width, _im.height) == (320, 160), (_ct, _im.size)
           # ── 动态分类口径（前后端一致）──
           from blbl.bili import dynbuf as _dynbuf
           _joint = {'id': '1', 'type': 'video', 'type_label': '视频',

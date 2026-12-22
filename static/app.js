@@ -7,6 +7,8 @@
 // 全局状态
 let currentData = null;   // 当前搜索结果
 let currentTab = "dynamics"; // 当前选中的标签（视频标签已移除，默认「全部」）
+window.__imgAuthEnabled = false;
+window.__imgProxyKey = "";
 let cookie = "";           // 本页面持有的 SESSDATA（安全改造后通常为空，由后端兜底）
 let serverHasCookie = false; // 服务端库里是否已保存 SESSDATA（前端不再拿明文）
 let downloadTasks = {};    // 下载任务进度
@@ -237,7 +239,9 @@ async function initApp() {
   renderDownloadPanel(); // 初始化下载面板（空闲态统计）
   renderDownloadTypeCheckboxes(); // 预渲染下载类型复选框（与 TAB 栏同步，默认全选；打开设置时再用服务端配置覆盖）
   if (!window.__cookieWatchTimer) {
-    window.__cookieWatchTimer = setInterval(verifyCookie, 5 * 60 * 1000);
+    window.__cookieWatchTimer = setInterval(function () {
+      if (!document.hidden) verifyCookie();
+    }, 5 * 60 * 1000);
   }
   // 8. 常驻轮询自动化下载实时日志（即使弹窗关闭也更新右下角状态）
   startAutoLogPolling();

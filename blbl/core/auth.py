@@ -153,6 +153,14 @@ def _derive_login_token(user, secret):
                     hashlib.sha256).hexdigest()
 
 
+def _derive_image_key(token):
+    """由当前访问令牌派生「图片代理专用」密钥：只可用于 /api/image，不泄露登录令牌。"""
+    if not token:
+        return ""
+    return hmac.new(str(token).encode("utf-8"), b"bili-image-proxy-v1",
+                    hashlib.sha256).hexdigest()[:40]
+
+
 def _current_access_token():
     """按当前库内账号密码现算令牌；未启用鉴权返回 None。
 

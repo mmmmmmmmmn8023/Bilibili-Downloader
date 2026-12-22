@@ -24,7 +24,7 @@ async function loadSelfChip() {
       const av = document.getElementById("selfChipAvatar");
       const fb = document.getElementById("selfChipFallback");
       const nameEl = document.getElementById("selfChipName");
-      if (av) { av.onerror = selfChipAvatarError; av.src = data.face || ""; av.style.display = data.face ? "block" : "none"; }
+      if (av) { av.onerror = selfChipAvatarError; av.src = data.face ? (thumbUrl(data.face, 160) || data.face) : ""; av.style.display = data.face ? "block" : "none"; }
       if (fb) {
         fb.textContent = (data.name || "?").charAt(0);
         fb.style.display = data.face ? "none" : "flex";
@@ -76,7 +76,7 @@ function renderSelfHeader() {
   const nm = document.getElementById("selfName");
   const uid = document.getElementById("selfUid");
   if (selfInfo.face) {
-    if (av) { av.src = selfInfo.face; av.style.display = "block"; }
+    if (av) { av.src = thumbUrl(selfInfo.face, 160) || selfInfo.face; av.style.display = "block"; }
     if (fb) fb.style.display = "none";
   } else {
     if (av) av.style.display = "none";
@@ -316,6 +316,8 @@ async function boot() {
   try {
     const resp = await fetch("/api/me");
     const d = await resp.json();
+    window.__imgAuthEnabled = !!d.auth_enabled;
+    window.__imgProxyKey = d.image_key || "";
     // 以「本次请求是否已通过鉴权」为准，而不是「服务端有没有开鉴权」。
     // 旧字段 needs_login 曾被误当作后者使用，导致登录后刷新仍被弹窗。
     if (d.authenticated === true || d.needs_login === false) {
@@ -346,6 +348,8 @@ async function submitLogin() {
     const d = await resp.json().catch(() => ({}));
     if (resp.ok && d.ok && d.token) {
       try { localStorage.setItem("bili_token_input", d.token); } catch (e) {}
+      window.__imgAuthEnabled = true;
+      window.__imgProxyKey = d.image_key || "";
       document.getElementById("loginOverlay").classList.remove("show");
       await syncDownloadPrefs();
       initApp();
@@ -363,6 +367,7 @@ async function logout() {
     await fetch("/api/logout", { method: "POST" });
   } catch (e) { /* 网络失败也要清本地凭证 */ }
   try { localStorage.removeItem("bili_token_input"); } catch (e) {}
+  window.__imgProxyKey = "";
   try { localStorage.removeItem("bilibili_sessdata"); } catch (e) {}
   cookie = "";
   serverHasCookie = false;
