@@ -295,8 +295,6 @@ async function searchByQuery(query) {
     return;
   }
   // 允许昵称：不再要求必须是 UID / 主页链接，非这两种格式由后端按名称搜索候选。
-  const input = document.getElementById("searchInput");
-  if (input) input.value = query;  // 回显当前查询（点常用UP主时输入框显示其UID）
   const seq = ++searchSeq;
   const btn = document.getElementById("searchBtn");
   btn.disabled = true;
