@@ -477,6 +477,30 @@ async function loadSyncStatus(fillForm) {
       if (typeof syncRetentionToggle === "function") syncRetentionToggle();
       if (g("syncOnDup")) g("syncOnDup").value = cfg.on_dup || "overwrite";
       if (g("syncRemoteHint")) g("syncRemoteHint").textContent = cfg.remote_dir || "bilibili";
+      if (g("syncMetaEnabled")) g("syncMetaEnabled").checked = cfg.meta_backup_enabled !== false;
+      if (g("syncMetaInterval")) g("syncMetaInterval").value = cfg.meta_backup_interval_hours || 24;
+      if (g("syncMetaHistory")) g("syncMetaHistory").checked = cfg.meta_backup_include_history !== false;
+    }
+    {
+      const mb = s.meta_backup || {};
+      const ms = document.getElementById("syncMetaStatus");
+      if (ms) {
+        if (!mb.enabled) ms.textContent = "自动备份已关闭";
+        else if (mb.last_error) ms.textContent = "上次备份失败：" + mb.last_error;
+        else if (mb.last_ts) {
+          const dt = new Date(mb.last_ts * 1000);
+          const mm = String(dt.getMonth() + 1).padStart(2, "0");
+          const dd = String(dt.getDate()).padStart(2, "0");
+          const hh = String(dt.getHours()).padStart(2, "0");
+          const mi = String(dt.getMinutes()).padStart(2, "0");
+          ms.textContent = "上次备份 " + mm + "-" + dd + " " + hh + ":" + mi
+            + " · " + _fmtSize(mb.last_size || 0)
+            + (mb.include_history ? " · 含下载记录" : " · 不含下载记录");
+          ms.title = mb.last_file || "";
+        } else {
+          ms.textContent = "尚未备份（保存设置后按间隔自动备份，或点右侧立即备份）";
+        }
+      }
     }
 
     if (box) {
@@ -612,6 +636,9 @@ async function saveSyncConfig() {
     local_retention_hours: _hoursValue("syncRetention", 168),
     record_retention_hours: _hoursValue("syncRecordRetention", 168),
     on_dup: g("syncOnDup") ? g("syncOnDup").value : "overwrite",
+    meta_backup_enabled: !!(g("syncMetaEnabled") && g("syncMetaEnabled").checked),
+    meta_backup_interval_hours: g("syncMetaInterval") ? Math.max(1, Math.min(168, parseInt(g("syncMetaInterval").value, 10) || 24)) : 24,
+    meta_backup_include_history: !!(g("syncMetaHistory") && g("syncMetaHistory").checked),
   };
   try {
     const resp = await fetch("/api/sync/config", {
@@ -641,6 +668,24 @@ async function syncScanNow() {
     if (d.ok) setTimeout(loadSyncStatus, 4000);
   } catch (e) {
     showToast("扫描失败: " + e.message);
+  }
+}
+
+async function syncBackupNow(btn) {
+  if (btn) { btn.disabled = true; btn.textContent = "备份中…"; }
+  try {
+    const resp = await fetch("/api/sync/backup_now", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    });
+    const d = await resp.json();
+    if (!d.ok) { showToast("备份失败: " + (d.error || "未知错误")); }
+    else if (d.skipped) { showToast("备份内容未变化，已跳过上传"); }
+    else { showToast("设置与下载记录已备份（" + _fmtSize(d.size || 0) + "" + (d.history_count ? "，" + d.history_count + " 条记录" : "") + "）"); }
+    loadSyncStatus(false);
+  } catch (e) {
+    showToast("备份失败: " + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "立即备份到网盘"; }
   }
 }
 

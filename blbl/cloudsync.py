@@ -68,7 +68,36 @@ DEFAULT_CONFIG = {
     # 允许上传的时间窗：空 = 全天。格式 "HH:MM-HH:MM"，支持跨零点（如 "23:00-06:00"）。
     # 混合负载时（下载/录播同时跑）把上传安排到空闲时段，能显著降低 2 核机器的压力。
     "upload_window": "",
+    # 设置与下载记录备份到网盘（自动 + 手动）：备份文件是可直接用「备份导入」恢复的 JSON。
+    "meta_backup_enabled": True,
+    "meta_backup_interval_hours": 24,
+    "meta_backup_include_history": True,
+    # 以下为内部状态（不通过配置接口编辑，不进入备份文件）
+    "meta_backup_last_ts": 0,
+    "meta_backup_last_try_ts": 0,
+    "meta_backup_last_error": "",
+    "meta_backup_last_file": "",
+    "meta_backup_last_hash": "",
+    "meta_backup_last_size": 0,
 }
+
+_INTERNAL_CONFIG_KEYS = frozenset({
+    "meta_backup_last_ts", "meta_backup_last_try_ts", "meta_backup_last_error",
+    "meta_backup_last_file", "meta_backup_last_hash", "meta_backup_last_size",
+})
+_USER_CONFIG_KEYS = frozenset(DEFAULT_CONFIG.keys()) - _INTERNAL_CONFIG_KEYS
+_META_BACKUP_RETRY_SECONDS = 1800
+_META_BACKUP_FILE_NAME = "blbl-backup-latest.json"
+_BACKUP_APP_KEYS = (
+    "download_dir", "folder_template", "file_template", "qn",
+    "max_duration", "download_threads", "max_concurrent", "max_pages",
+    "speed_limit", "proxy", "download_types", "ffmpeg_timeout", "insecure_tls",
+    "auto_uids", "auto_cutoff_date", "auto_schedule_enabled", "auto_interval",
+    "auto_cooldown_minutes",
+    "live_record_enabled", "live_qn", "live_segment_minutes",
+    "live_reconnect_delay", "live_max_retry",
+    "fav_ups", "sessdata", "wecom_webhook",
+)
 
 _MAX_ATTEMPTS = 5                    # 失败次数上限（仅用于退避时长，不再永久封杀）
 _FAIL_RETRY_BASE = 300               # 失败后基础退避 5 分钟，按次数指数增长
@@ -172,7 +201,7 @@ def normalize_config(cfg):
     raw = _migrate_legacy_retention(cfg)
     out = dict(DEFAULT_CONFIG)
     out.update({k: v for k, v in raw.items() if k in DEFAULT_CONFIG and v is not None})
-    for k in ("enabled", "delete_local"):
+    for k in ("enabled", "delete_local", "meta_backup_enabled", "meta_backup_include_history"):
         out[k] = _as_bool(out.get(k))
     try:
         out["interval_seconds"] = max(_MIN_INTERVAL, int(out.get("interval_seconds") or 60))
@@ -198,6 +227,25 @@ def normalize_config(cfg):
         out["upload_speed_limit"] = max(0, min(_MAX_SPEED_LIMIT, int(out.get("upload_speed_limit") or 0)))
     except Exception:
         out["upload_speed_limit"] = DEFAULT_CONFIG["upload_speed_limit"]
+    try:
+        out["meta_backup_interval_hours"] = max(1, min(168, int(out.get("meta_backup_interval_hours") or 24)))
+    except Exception:
+        out["meta_backup_interval_hours"] = DEFAULT_CONFIG["meta_backup_interval_hours"]
+    try:
+        out["meta_backup_last_ts"] = max(0.0, float(out.get("meta_backup_last_ts") or 0))
+    except Exception:
+        out["meta_backup_last_ts"] = 0.0
+    try:
+        out["meta_backup_last_try_ts"] = max(0.0, float(out.get("meta_backup_last_try_ts") or 0))
+    except Exception:
+        out["meta_backup_last_try_ts"] = 0.0
+    try:
+        out["meta_backup_last_size"] = max(0, int(out.get("meta_backup_last_size") or 0))
+    except Exception:
+        out["meta_backup_last_size"] = 0
+    out["meta_backup_last_error"] = str(out.get("meta_backup_last_error") or "")[:300]
+    out["meta_backup_last_file"] = str(out.get("meta_backup_last_file") or "")[:300]
+    out["meta_backup_last_hash"] = str(out.get("meta_backup_last_hash") or "")[:64]
     # 上传时间窗：只接受 "HH:MM-HH:MM" 形式，非法值一律清空（= 全天可传）
     try:
         out["upload_window"] = _normalize_window(out.get("upload_window"))
@@ -269,6 +317,7 @@ class CloudSync:
         self._force_scan = False     # 「立即扫描」一次性强制标志：即使 enabled=false 也扫一轮
         self._window_logged = False   # 「不在时间窗」日志是否已打过（避免每轮刷屏）
         self._delete_retry = set()   # 上传成功但删本地失败的文件，下一轮优先重试删除
+        self._meta_lock = threading.Lock()  # 手动/自动备份设置与下载记录互斥，避免临时文件竞争
 
     # ---------------------------- 配置 ----------------------------
     def _load(self):
@@ -304,7 +353,7 @@ class CloudSync:
         patch = _migrate_legacy_retention(patch)
         cfg = self._load()
         for k, v in (patch or {}).items():
-            if k in DEFAULT_CONFIG and v is not None:
+            if k in _USER_CONFIG_KEYS and v is not None:
                 cfg[k] = v
         cfg = normalize_config(cfg)
         self._save(cfg)
@@ -314,6 +363,8 @@ class CloudSync:
 
     def _public_config(self, cfg):
         out = dict(cfg)
+        for k in _INTERNAL_CONFIG_KEYS:
+            out.pop(k, None)
         out["token_file"] = self.token_file(cfg)
         out["remote_display"] = ("/apps/" + self.app_dir_name(cfg) + "/"
                                  + (cfg.get("remote_dir") or REMOTE_DEFAULT))
@@ -416,6 +467,15 @@ class CloudSync:
             "ok": True,
             "enabled": bool(cfg.get("enabled")),
             "config": self._public_config(cfg),
+            "meta_backup": {
+                "enabled": bool(cfg.get("meta_backup_enabled")),
+                "interval_hours": int(cfg.get("meta_backup_interval_hours") or 24),
+                "include_history": bool(cfg.get("meta_backup_include_history")),
+                "last_ts": float(cfg.get("meta_backup_last_ts") or 0),
+                "last_error": str(cfg.get("meta_backup_last_error") or ""),
+                "last_file": str(cfg.get("meta_backup_last_file") or ""),
+                "last_size": int(cfg.get("meta_backup_last_size") or 0),
+            },
             "token_file": self.token_file(cfg),
             # 同步引擎就绪状态（blblbdy 随代码分发，模块在即视为就绪）
             "engine": "blblbdy",
@@ -550,6 +610,153 @@ class CloudSync:
         return {"ok": True, "started": True,
                 "hint": "已触发一次性扫描；自动同步开关未开启时只会跑这一轮"}
 
+    # ---------------------------- 设置/记录备份 ----------------------------
+    def _build_meta_backup(self, include_history=True):
+        """构建与「备份导出」同格式的 JSON（可直接用备份导入恢复）。不含百度网盘凭据。"""
+        cfg = self._load()
+        app_cfg = {}
+        try:
+            full = self._db.load_user_config("default")
+        except Exception:
+            full = {}
+        for k in _BACKUP_APP_KEYS:
+            if k in full:
+                app_cfg[k] = full.get(k)
+        sync_cfg = dict(cfg)
+        for k in _INTERNAL_CONFIG_KEYS:
+            sync_cfg.pop(k, None)
+        out = {
+            "kind": "bili-downloader-backup",
+            "version": 1,
+            "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "source": "cloud-auto-backup",
+            "app_config": app_cfg,
+            "sync_config": sync_cfg,
+        }
+        if include_history:
+            rows = []
+            try:
+                data = self._db.load_history(user="default", limit=None, offset=0, order="asc")
+            except Exception:
+                data = []
+            for r in (data or []):
+                rows.append({
+                    "data_dyid": str(r.get("data-dyid") or r.get("data_dyid") or ""),
+                    "bvid": str(r.get("bvid") or ""),
+                    "title": str(r.get("title") or ""),
+                    "up_uid": str(r.get("up_uid") or ""),
+                    "up_name": str(r.get("up_name") or ""),
+                    "time": str(r.get("time") or ""),
+                })
+            out["history"] = rows
+            out["history_count"] = len(rows)
+        return out
+
+    def _save_meta_state(self, **fields):
+        with self._lock:
+            cfg = self._load()
+            cfg.update(fields)
+            self._save(cfg)
+
+    def _backup_meta(self, cfg, include_history=True, force_upload=False):
+        with self._meta_lock:
+            return self._backup_meta_locked(cfg, include_history=include_history,
+                                            force_upload=force_upload)
+
+    def _backup_meta_locked(self, cfg, include_history=True, force_upload=False):
+        now = time.time()
+        remote_dir = str(cfg.get("remote_dir") or REMOTE_DEFAULT).strip("/")
+        remote_file = (remote_dir + "/backup/" if remote_dir else "backup/") + _META_BACKUP_FILE_NAME
+        remote_abs = "/apps/" + self.app_dir_name(cfg) + "/" + remote_file
+        try:
+            payload = self._build_meta_backup(include_history)
+            raw = (json.dumps(payload, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
+            digest = hashlib.sha256(raw).hexdigest()
+            if (not force_upload and digest == str(cfg.get("meta_backup_last_hash") or "")
+                    and cfg.get("meta_backup_last_ts")):
+                self._save_meta_state(meta_backup_last_ts=now, meta_backup_last_try_ts=now,
+                                      meta_backup_last_error="")
+                return {"ok": True, "skipped": True, "ts": now, "file": remote_abs,
+                        "size": len(raw),
+                        "history_count": len(payload.get("history") or [])}
+            tmp_dir = os.path.join(self.credential_dir(), ".cache", "meta_backup")
+            os.makedirs(tmp_dir, exist_ok=True)
+            tmp_path = os.path.join(tmp_dir, _META_BACKUP_FILE_NAME)
+            tmp = tmp_path + ".tmp"
+            with open(tmp, "wb") as f:
+                f.write(raw)
+            os.replace(tmp, tmp_path)
+            try:
+                _rdir = (remote_dir + "/backup") if remote_dir else "backup"
+                if not self._ensure_remote_dir(cfg, _rdir):
+                    raise RuntimeError("创建备份远端目录失败")
+                _heavy = None
+                try:
+                    if self._heavy_io_getter is not None:
+                        _heavy = self._heavy_io_getter()
+                except Exception:
+                    _heavy = None
+                if _heavy is not None:
+                    _heavy.acquire()
+                try:
+                    ok, err = self._upload_file(cfg, tmp_path, remote_file,
+                                                timeout=int(cfg.get("upload_timeout") or 600))
+                finally:
+                    if _heavy is not None:
+                        _heavy.release()
+                if not ok:
+                    raise RuntimeError(err or "上传失败")
+            finally:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            self._save_meta_state(meta_backup_last_ts=now, meta_backup_last_try_ts=now,
+                                  meta_backup_last_error="",
+                                  meta_backup_last_file=remote_abs,
+                                  meta_backup_last_hash=digest,
+                                  meta_backup_last_size=len(raw))
+            hist_note = ("含 %d 条下载记录" % len(payload.get("history") or [])) if include_history else "不含下载记录"
+            self._log("info", "设置与下载记录备份已上传：%s（%s，%.0f KB）" % (
+                remote_abs, hist_note, len(raw) / 1024.0))
+            return {"ok": True, "skipped": False, "ts": now, "file": remote_abs,
+                    "remote_file": remote_file, "size": len(raw),
+                    "history_count": int(payload.get("history_count") or len(payload.get("history") or []))}
+        except Exception as e:
+            msg = str(e)[:300] or "备份失败"
+            try:
+                self._save_meta_state(meta_backup_last_try_ts=now, meta_backup_last_error=msg)
+            except Exception:
+                pass
+            self._log("error", "设置与下载记录备份失败：%s" % msg)
+            return {"ok": False, "error": msg, "ts": now, "file": remote_abs}
+
+    def backup_meta_now(self):
+        """手动立即备份设置与下载记录（不受自动开关/间隔限制）。"""
+        if not self.installed():
+            return {"ok": False, "error": "同步引擎不可用：缺少 blblbdy 模块"}
+        cfg = self._load()
+        if not self.authorized(cfg):
+            return {"ok": False, "error": "尚未授权百度网盘，请先在弹窗里完成授权"}
+        return self._backup_meta(cfg,
+                                 include_history=bool(cfg.get("meta_backup_include_history", True)),
+                                 force_upload=True)
+
+    def _maybe_backup_meta(self, cfg, force=False):
+        if not cfg.get("meta_backup_enabled"):
+            return
+        now = time.time()
+        last_ts = float(cfg.get("meta_backup_last_ts") or 0)
+        last_try = float(cfg.get("meta_backup_last_try_ts") or 0)
+        last_err = str(cfg.get("meta_backup_last_error") or "")
+        interval = max(1, min(168, int(cfg.get("meta_backup_interval_hours") or 24))) * 3600
+        if not force:
+            if last_err and (now - last_try) < _META_BACKUP_RETRY_SECONDS:
+                return
+            if last_ts and (now - last_ts) < interval:
+                return
+        self._backup_meta(cfg, include_history=bool(cfg.get("meta_backup_include_history", True)))
+
     def _loop(self):
         while not self._stop.is_set():
             cfg = self._load()
@@ -622,6 +829,10 @@ class CloudSync:
             roots = self._roots()
             if not roots:
                 stat["error"] = "没有可扫描的下载目录"
+                try:
+                    self._maybe_backup_meta(cfg)
+                except Exception as e:
+                    self._log("warn", "设置备份检查失败：%s" % str(e)[:160])
                 return
 
             try:
@@ -712,6 +923,12 @@ class CloudSync:
                 self._prune_missing_records()
             except Exception as e:
                 self._log("warn", "清理孤儿同步记录失败：%s" % str(e)[:200])
+
+            # 设置与下载记录备份：按间隔/内容变化自动上传，不受下载文件数量影响
+            try:
+                self._maybe_backup_meta(cfg)
+            except Exception as e:
+                self._log("warn", "设置备份检查失败：%s" % str(e)[:160])
 
         except Exception as e:
             stat["error"] = str(e)[:300]

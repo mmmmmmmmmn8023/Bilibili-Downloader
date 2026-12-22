@@ -102,7 +102,7 @@ jobs:
       - name: 核心逻辑回归测试
         run: |
           python3 - <<'PY'
-          import os, sys, tempfile, shutil, hashlib, time
+          import os, sys, tempfile, shutil, hashlib, time, json
           TMP = tempfile.mkdtemp(prefix="blbl-ci-test-")
           os.environ["BILI_DL_DATA_DIR"] = os.path.join(TMP, "data")
           os.environ["BILI_DL_LOG_DIR"] = os.path.join(TMP, "logs")
@@ -143,6 +143,27 @@ jobs:
           migrated = cloudsync.normalize_config({"local_retention_days": 1, "record_retention_days": 2})
           assert migrated["local_retention_hours"] == 24 and migrated["record_retention_hours"] == 48
           assert "local_retention_days" not in migrated and "record_retention_days" not in migrated
+          # 设置与下载记录云备份：配置范围 + 载荷格式 + 去重跳过
+          _mb_cfg = cloudsync.normalize_config({"meta_backup_interval_hours": 999, "meta_backup_enabled": "false"})
+          assert _mb_cfg["meta_backup_interval_hours"] == 168 and _mb_cfg["meta_backup_enabled"] is False
+          _cs_b = cloudsync.CloudSync(TMP, lambda: [root], db)
+          _pub = _cs_b._public_config(_cs_b._load())
+          assert "meta_backup_enabled" in _pub and "meta_backup_last_ts" not in _pub
+          _payload = _cs_b._build_meta_backup(include_history=True)
+          assert _payload["kind"] == "bili-downloader-backup" and "history" in _payload
+          assert "meta_backup_last_ts" not in _payload["sync_config"]
+          assert "baidu_token" not in _payload and "baidu_app" not in _payload
+          _uploaded = {}
+          _cs_b._ensure_remote_dir = lambda cfg, d: True
+          def _fake_meta_upload(cfg, local, remote, timeout=600):
+              _uploaded["remote"] = remote; _uploaded["data"] = open(local, "rb").read()
+              return True, ""
+          _cs_b._upload_file = _fake_meta_upload
+          _r1 = _cs_b._backup_meta(_cs_b._load(), include_history=True, force_upload=True)
+          assert _r1["ok"] and _uploaded["remote"] == "bilibili/backup/blbl-backup-latest.json"
+          assert json.loads(_uploaded["data"])["kind"] == "bili-downloader-backup"
+          _r2 = _cs_b._backup_meta(_cs_b._load(), include_history=True, force_upload=False)
+          assert _r2["ok"] and _r2.get("skipped") is True
           items = [("r", "/b", None, {}), ("r", "/c", None, {"status": "pending", "ts": 200}),
                    ("r", "/a", None, {"status": "done", "ts": 1}), ("r", "/d", None, {"status": "pending", "ts": 100})]
           items.sort(key=cloudsync._upload_todo_priority)

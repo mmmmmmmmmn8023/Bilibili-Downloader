@@ -75,6 +75,19 @@ class SyncMixin:
         if not self._require_sync_admin():
             return
         self._json(STATE.SYNC.scan_now())
+    def _api_sync_backup_now(self, data=None):
+        """立即把设置与下载记录备份到百度网盘（同步执行，文件通常 1~2MB）。"""
+        if not self._require_sync_admin():
+            return
+        if STATE.SYNC is None:
+            self._json({"ok": False, "error": "云同步未初始化"}, 503)
+            return
+        try:
+            res = STATE.SYNC.backup_meta_now()
+            self._json(res)
+        except Exception as e:
+            _log_internal_error("POST", "/api/sync/backup_now", e)
+            self._json({"ok": False, "error": "备份失败，详情见服务端日志"}, 500)
     def _api_sync_auth_url(self, params=None):
         if not self._require_sync_admin():
             return
