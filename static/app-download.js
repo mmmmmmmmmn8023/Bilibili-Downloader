@@ -671,7 +671,7 @@ async function downloadAllByScope(scope) {
     }
   } catch (e) {
     await askNotice({ message: "获取动态列表失败: " + e.message });
-    btn.disabled = false; delete btn.dataset.busy; btn.textContent = "下载 UP 全部";
+    btn.disabled = false; delete btn.dataset.busy; btn.textContent = "下载全部";
     return;
   }
 
@@ -684,7 +684,7 @@ async function downloadAllByScope(scope) {
     } else {
       await askNotice({ message: `未找到未下载的${scopeText}（已搜 ${page} 页，${skipped} 条被跳过）` });
     }
-    btn.disabled = false; delete btn.dataset.busy; btn.textContent = "下载 UP 全部";
+    btn.disabled = false; delete btn.dataset.busy; btn.textContent = "下载全部";
     return;
   }
   const okStart = await askConfirm({
@@ -695,7 +695,7 @@ async function downloadAllByScope(scope) {
     okText: "开始下载",
   });
   if (!okStart) {
-    btn.disabled = false; delete btn.dataset.busy; btn.textContent = "下载 UP 全部";
+    btn.disabled = false; delete btn.dataset.busy; btn.textContent = "下载全部";
     return;
   }
 
@@ -716,7 +716,7 @@ async function downloadAllByScope(scope) {
       dlSubmitFailedKeys.delete(key);
     });
   }
-  btn.disabled = false; delete btn.dataset.busy; btn.textContent = "下载 UP 全部";
+  btn.disabled = false; delete btn.dataset.busy; btn.textContent = "下载全部";
   rerenderCurrentTab();
   // 站内提示弹窗，替代原生 alert（主题一致、不阻塞渲染）
   await askNotice({
