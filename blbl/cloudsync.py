@@ -31,7 +31,7 @@ import threading
 import time
 import uuid
 
-from . import db  # 同步配置读写全部走 db 存储层（原 sync.json 已移除，仅启动时一次性导入）
+from . import db  # 同步配置读写全部走 db 存储层
 from .core.util import _as_bool
 
 # blblbdy 是本项目自带的百度网盘客户端（见 blblbdy.py）。
@@ -142,20 +142,6 @@ def _upload_todo_priority(item):
     return (1, 0.0)
 
 
-def _migrate_legacy_retention(cfg):
-    """把旧版按天保留配置迁移为按小时；旧键不进入新配置。"""
-    out = dict(cfg or {})
-    for old_k, new_k in (("local_retention_days", "local_retention_hours"),
-                         ("record_retention_days", "record_retention_hours")):
-        old_v = out.pop(old_k, None)
-        if new_k not in out and old_v is not None:
-            try:
-                out[new_k] = max(0, int(old_v or 0) * 24)
-            except Exception:
-                pass
-    return out
-
-
 def in_upload_window(window, now=None):
     """当前时刻是否落在上传时间窗内。空窗口 = 始终允许。
 
@@ -187,11 +173,8 @@ def normalize_config(cfg):
     （比如把上限从 7200 改成 600 之前的 7200）会原样生效 —— 之前
     upload_timeout=7200 就是这么绕过 600 上限的。
     """
-    # 兼容旧版「按天」配置：local_retention_days/record_retention_days 换算为小时；
-    # 只有新键缺失时才换算，避免新键已有值时被旧键覆盖。
-    raw = _migrate_legacy_retention(cfg)
     out = dict(DEFAULT_CONFIG)
-    out.update({k: v for k, v in raw.items() if k in DEFAULT_CONFIG and v is not None})
+    out.update({k: v for k, v in (cfg or {}).items() if k in DEFAULT_CONFIG and v is not None})
     for k in ("enabled", "delete_local", "meta_backup_enabled", "meta_backup_include_history"):
         out[k] = _as_bool(out.get(k))
     try:
@@ -319,15 +302,13 @@ class CloudSync:
     # ---------------------------- 配置 ----------------------------
     def _load(self):
         with self._lock:
-            # 数据库（sync_config 表）是唯一存储。旧版 sync.json 的导入由
-            # db.init_db() 在启动时一次性完成并删除文件，这里不再回落读文件。
+            # 数据库（sync_config 表）是唯一存储。
             stored = None
             try:
                 stored = db.load_sync_config()
             except Exception as e:
                 self._log("warn", "读取同步配置失败（数据库）：%s" % e)
-        # 把整份 stored 交给 normalize_config：它同时负责旧「天」→「小时」迁移、
-        # 默认值补齐和范围收敛。
+        # 把整份 stored 交给 normalize_config：负责默认值补齐和范围收敛。
         return normalize_config(stored if isinstance(stored, dict) else {})
 
     def _save(self, cfg):
@@ -347,7 +328,6 @@ class CloudSync:
 
     def _update_config_locked(self, patch):
         """假设调用方已持有 self._lock。"""
-        patch = _migrate_legacy_retention(patch)
         cfg = self._load()
         for k, v in (patch or {}).items():
             if k in _USER_CONFIG_KEYS and v is not None:
@@ -385,22 +365,9 @@ class CloudSync:
         return os.path.join(self.base_dir, "data")
 
     def credential_path(self, name):
-        """按名字定位凭据文件，兼顾老部署。
-
-        查找顺序：
-          1. <数据目录>/<name>（新位置）
-          2. <程序目录>/<name>（历史位置，早期版本放在这里）
-        两处都不存在时返回新位置，供调用方创建。
-        这样老部署升级后无需搬文件仍能读到，新部署则统一落在 data/。
-        """
+        """按名字定位凭据文件：统一放在数据目录 <数据目录>/<name>。"""
         name = os.path.basename(name)
-        new_path = os.path.join(self.credential_dir(), name)
-        if os.path.isfile(new_path):
-            return new_path
-        legacy = os.path.join(self.base_dir, name)
-        if os.path.isfile(legacy):
-            return legacy
-        return new_path
+        return os.path.join(self.credential_dir(), name)
 
     def token_file(self, cfg=None):
         """授权 token 的落盘位置（blblbdy 管理，权限 600）。"""
@@ -1221,7 +1188,7 @@ class CloudSync:
     def _app_credentials(self):
         """读取百度应用凭据（使用用户自己的应用 key/secret）。
 
-        优先级：环境变量 > .baidu_app.json（先查 <数据目录>/，再查 <程序目录>/）。
+        优先级：环境变量 > 数据目录 <数据目录>/.baidu_app.json。
         """
         key = os.environ.get("BILI_DL_BAIDU_KEY") or ""
         sec = os.environ.get("BILI_DL_BAIDU_SECRET") or ""
@@ -1249,7 +1216,7 @@ class CloudSync:
         key, sec = self._app_credentials()
         if not key or not sec:
             return ("未配置百度网盘应用凭据：请在 data/ 目录下创建 .baidu_app.json "
-                    "（兼容旧版程序目录；JSON 内含 api_key 与 secret_key 两个字段，文件权限 600），"
+                    "（JSON 内含 api_key 与 secret_key 两个字段，文件权限 600），"
                     "或设置环境变量 BILI_DL_BAIDU_KEY 与 BILI_DL_BAIDU_SECRET")
         return ""
 

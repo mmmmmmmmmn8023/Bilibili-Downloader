@@ -156,10 +156,9 @@ jobs:
           cfg.update({"delete_local": True, "local_retention_hours": 0, "record_retention_hours": 24})
           assert cs._cleanup_expired_local(cfg, [root]) == 3, calls
           assert sorted(calls) == ["normal_new.jpg", "normal_old.jpg", "rec_old.flv"], calls
-          # 旧版按天配置迁移：days -> hours
-          migrated = cloudsync.normalize_config({"local_retention_days": 1, "record_retention_days": 2})
-          assert migrated["local_retention_hours"] == 24 and migrated["record_retention_hours"] == 48
-          assert "local_retention_days" not in migrated and "record_retention_days" not in migrated
+          # 保留小时默认值
+          _cs_default = cloudsync.normalize_config({})
+          assert _cs_default["local_retention_hours"] == 168 and _cs_default["record_retention_hours"] == 168
           # 自研 blblbdy 应用目录默认值与粘贴前缀归一化
           assert cloudsync.DEFAULT_CONFIG["app_dir_name"] == "blblbdy"
           assert cloudsync.normalize_config({})["app_dir_name"] == "blblbdy"

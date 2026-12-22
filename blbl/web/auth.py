@@ -11,7 +11,7 @@ from __future__ import annotations
 from ..core.bindutil import bind_namespace
 from ..core.auth import _derive_image_key
 
-_NAMES = ('STATE', '_COOKIE_TOKEN', '_LOGIN_BACKOFF', '_LOGIN_FAILS', '_LOGIN_FAILS_MAX', '_LOGIN_FAIL_LOCK', '_LOGIN_MAX_FAILS', '_bump_config_version', '_credentials_problem', '_current_access_token', '_derive_login_token', '_hash_password', '_is_password_hash', '_log_internal_error', '_logger', '_login_credentials', '_migrate_password_to_hash', '_verify_password', 'db', 'hmac', 'load_config', 'parse_qs', 'time', 'urlparse')
+_NAMES = ('STATE', '_LOGIN_BACKOFF', '_LOGIN_FAILS', '_LOGIN_FAILS_MAX', '_LOGIN_FAIL_LOCK', '_LOGIN_MAX_FAILS', '_bump_config_version', '_credentials_problem', '_current_access_token', '_derive_login_token', '_hash_password', '_is_password_hash', '_log_internal_error', '_logger', '_login_credentials', '_migrate_password_to_hash', '_verify_password', 'db', 'hmac', 'load_config', 'parse_qs', 'time', 'urlparse')
 
 
 def bind(ns):
@@ -35,13 +35,6 @@ class AuthMixin:
         # 2) 查询串 ?token=...
         if not tok:
             tok = (parse_qs(urlparse(self.path).query).get("token") or [""])[0]
-        # 3) cookie（兼容旧客户端；服务端不再下发令牌 cookie）
-        if not tok:
-            for part in (self.headers.get("Cookie") or "").split(";"):
-                k, _, v = part.strip().partition("=")
-                if k == _COOKIE_TOKEN and v:
-                    tok = v
-                    break
         # 每次按当前账号密码重算期望值：改密后旧令牌立即失效。
         expected = _current_access_token()
         if not expected:
@@ -119,7 +112,7 @@ class AuthMixin:
         u = str(data.get("username") or "")
         p = str(data.get("password") or "")
         eu, ep = _login_credentials()
-        # 用户名仍用恒时比较；口令走 _verify_password（兼容旧明文 + 新哈希）。
+        # 用户名用恒时比较；口令走 _verify_password（支持哈希与初始口令）。
         if hmac.compare_digest(u.encode("utf-8"), eu.encode("utf-8")) and \
                 _verify_password(p, ep):
             # 旧库还存着明文时，借这次成功登录顺手升级成哈希（幂等、不影响本次登录）。

@@ -139,8 +139,7 @@ class ConfigMixin:
         out["sync_config"] = sync_cfg
 
         # 3) 百度网盘凭据（应用凭据 + token）——可选，便于整机迁移
-        # 路径一律通过 SYNC.credential_path() 解析，避免这里和 cloudsync 各写一份
-        # 路径常量（早期凭据在程序目录，现在统一放 data/，硬编码会漏掉老部署）。
+        # 路径统一通过 SYNC.credential_path() 解析（数据目录 data/）。
         try:
             for fn, key in ((".baidu_app.json", "baidu_app"),
                             (".blblbdy_token.json", "baidu_token")):
@@ -312,7 +311,7 @@ class ConfigMixin:
                 if not isinstance(blob, dict):
                     continue
                 try:
-                    # 导入一律写到 data/（新位置），不覆盖程序目录里的老文件
+                    # 导入一律写到数据目录 data/
                     if STATE.SYNC is not None:
                         d = STATE.SYNC.credential_dir()
                         p = os.path.join(d, fn)

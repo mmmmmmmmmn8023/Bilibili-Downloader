@@ -465,13 +465,8 @@ async function loadSyncStatus(fillForm) {
         if (g("syncWindowEnd")) g("syncWindowEnd").value = (_parts[1] || "").trim();
       }
       if (g("syncDeleteLocal")) g("syncDeleteLocal").checked = !!cfg.delete_local;
-      // 旧接口兼容：优先 hours；若拿到旧版 days 则换算成小时（1 天 = 24 小时）
-      const _localHours = (cfg.local_retention_hours !== undefined && cfg.local_retention_hours !== null)
-        ? cfg.local_retention_hours
-        : ((cfg.local_retention_days === undefined || cfg.local_retention_days === null) ? 168 : Number(cfg.local_retention_days) * 24);
-      const _recHours = (cfg.record_retention_hours !== undefined && cfg.record_retention_hours !== null)
-        ? cfg.record_retention_hours
-        : ((cfg.record_retention_days === undefined || cfg.record_retention_days === null) ? 168 : Number(cfg.record_retention_days) * 24);
+      const _localHours = (cfg.local_retention_hours !== undefined && cfg.local_retention_hours !== null) ? cfg.local_retention_hours : 168;
+      const _recHours = (cfg.record_retention_hours !== undefined && cfg.record_retention_hours !== null) ? cfg.record_retention_hours : 168;
       if (g("syncRetention")) g("syncRetention").value = _localHours;
       if (g("syncRecordRetention")) g("syncRecordRetention").value = _recHours;
       if (typeof syncRetentionToggle === "function") syncRetentionToggle();

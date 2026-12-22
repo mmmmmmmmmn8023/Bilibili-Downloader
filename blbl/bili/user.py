@@ -124,8 +124,7 @@ class UserMixin:
         """按 UP 主昵称搜索用户，返回候选列表（用于「按名称搜索」）。
 
         B站 的 web-interface/search/type 搜索接口（search_type=bili_user）：
-          需要 search_key 参数，结果在 data.result 里（旧版字段名），
-          新版部分响应放在 data.result 或 data.items，两种都兼容。
+          需要 search_key 参数；结果在 data.result 或 data.items，两种形态都兼容。
         返回 [{uid, name, face, sign, fans, videos}]，失败返回空列表
         （让上层决定是提示"没搜到"还是"接口受限"，不在这里抛异常）。
         """
@@ -366,7 +365,7 @@ class UserMixin:
         去【动态】标签下载（视频动态同样可下载），保持"视频是视频、
         动态是动态"互不干扰。
 
-        错误分类（避免旧版 except: pass 把瞬时网络抖动永久当成受限）：
+        错误分类：
         - 风控码(-403/-352/-412 等) / 非0业务码 → 直接 limited（不可重试）；
         - 连接/超时类异常 → 有 SESSDATA 时轻量重试 1 次（等 1 秒），仍失败再 limited；
         - 游客(无 SESSDATA) → 不重试，直接 limited。

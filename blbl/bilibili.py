@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""bilibili.py - 兼容门面。
+"""bilibili.py - B站 API 门面。
 
 BilibiliAPI 的 46 个方法已按功能拆到 blbl/bili/ 下的 mixin：
 
@@ -13,7 +13,7 @@ BilibiliAPI 的 46 个方法已按功能拆到 blbl/bili/ 下的 mixin：
   downloader.py  视频/动态下载与 FFmpeg 合并
 
 本文件只做两件事：
-  1. re-export 所有旧名字，保持 server.py / liverecord.py / web/* 的
+  1. 统一导出 BilibiliAPI 与共享纯函数，保持 server.py / liverecord.py / web/* 的
      import 路径与行为不变；
   2. 用模块级代理兼容会被外部重新赋值的两个全局：
        bilibili.VERIFY_SSL = True

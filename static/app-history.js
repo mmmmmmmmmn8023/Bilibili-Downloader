@@ -22,19 +22,13 @@ async function loadHistoryPage() {
     const resp = await fetch("/api/history?" + qs.toString());
     if (!resp.ok) throw new Error("HTTP " + resp.status);
     const data = await resp.json();
-    if (Array.isArray(data)) {
-      // 兼容旧后端（返回裸数组）
-      historyData = data;
-      historyTotal = data.length;
-    } else {
-      historyData = Array.isArray(data.items) ? data.items : [];
-      historyTotal = Number(data.total || 0);
-      // 删记录后当前页可能越界，往回收一页
-      const pages = Math.max(1, Math.ceil(historyTotal / HISTORY_PER_PAGE));
-      if (historyPage > pages) {
-        historyPage = pages;
-        return loadHistoryPage();
-      }
+    historyData = Array.isArray(data.items) ? data.items : [];
+    historyTotal = Number(data.total || 0);
+    // 删记录后当前页可能越界，往回收一页
+    const pages = Math.max(1, Math.ceil(historyTotal / HISTORY_PER_PAGE));
+    if (historyPage > pages) {
+      historyPage = pages;
+      return loadHistoryPage();
     }
   } catch (e) {
     historyData = [];

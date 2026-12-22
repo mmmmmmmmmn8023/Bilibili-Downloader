@@ -7,7 +7,7 @@
   - 登录失败节流状态（_LOGIN_FAILS 等，web/auth.py 通过 bind 共享同一对象）
 
 依赖的名字（STATE、db、load_config）由 server.py 末尾 bind(globals()) 注入，
-避免循环导入；server.py 顶层 re-export 全部旧名字保持兼容。
+避免循环导入；server.py 顶层导出共享名字。
 """
 
 from __future__ import annotations
@@ -24,11 +24,8 @@ from .bindutil import bind_namespace
 # 是否要求账号密码登录。由 main() 在 host 非回环（或 BILI_DL_AUTH=on）时置 True；
 # 浏览器侧由前端在 /api/ 请求上注入 X-Access-Token 头，服务端不再下发令牌 cookie。
 #
-# 这里只存开关，不存令牌本身。令牌一律由 _current_access_token() 按【当前】库内
-# 账号密码现算——早期版本在启动时把令牌算一次存进 ACCESS_TOKEN，结果改密码后
-# 旧令牌照样能过（校验比的是内存里的旧值），改密这个动作形同没有下线旧会话。
-
-_COOKIE_TOKEN = "bili_token"
+# 这里只存开关，不存令牌本身。令牌一律由 _current_access_token() 按当前库内
+# 账号密码现算：改密后旧令牌立即失效。
 
 # 单用户登录：账号/口令存在配置里（app_config 表），口令以 PBKDF2 哈希存储。
 DEFAULT_LOGIN_USER = "admin"
@@ -98,7 +95,7 @@ def _is_password_hash(value):
 
 
 def _verify_password(plain, stored):
-    """校验口令。`stored` 是哈希就用 PBKDF2 比，是旧明文就走明文比对（兼容旧库）。"""
+    """校验口令。`stored` 是哈希就用 PBKDF2 比对，否则按明文比对（用于尚未写入哈希的初始口令）。"""
     if not plain or stored is None:
         return False
     stored = str(stored)
@@ -198,7 +195,7 @@ def bind(ns):
 
 
 __all__ = [
-    '_COOKIE_TOKEN', 'DEFAULT_LOGIN_USER', 'DEFAULT_LOGIN_PASSWORD',
+    'DEFAULT_LOGIN_USER', 'DEFAULT_LOGIN_PASSWORD',
     '_PASSWORD_HASH_PREFIX', '_PASSWORD_HASH_ITERATIONS',
     '_login_credentials', '_credentials_problem', '_hash_password',
     '_is_password_hash', '_verify_password', '_migrate_password_to_hash',

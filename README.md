@@ -157,8 +157,8 @@ file_template   = (:pubdate 未知日期)-avTitle
 下载完成后自动同步到百度网盘，用项目自带的 `blblbdy` 上传，失败不影响主服务。
 
 首次使用：设置 → 网盘同步 → 打开授权页 → 登录百度账号 → 复制授权码粘贴提交。
-授权 token 落在数据目录 `data/.blblbdy_token.json`（旧部署在程序目录的同名文件仍兼容读取），
-应用凭据 `.baidu_app.json` 同样优先读数据目录、再读程序目录；之后自动免授权。
+授权 token 落在数据目录 `data/.blblbdy_token.json`，应用凭据同样放在数据目录
+`data/.baidu_app.json`；之后自动免授权。
 
 同步设置（页面里可改）：`enabled`（默认关）、`remote_dir`（相对路径）、`app_dir_name`（百度应用目录名，默认 `blblbdy`）、
 `interval_seconds`（扫描间隔）、`delete_local` + `local_retention_hours` / `record_retention_hours`（上传后按小时保留并删本地）、
@@ -215,7 +215,7 @@ file_template   = (:pubdate 未知日期)-avTitle
 ```
 server.py              入口：HTTP 服务、配置、下载调度、鉴权
 blbl/
-├── bilibili.py        B站 API 兼容门面（BilibiliAPI 组装 + 旧名字 re-export）
+├── bilibili.py        B站 API 门面（BilibiliAPI 组装 + 共享名字导出）
 ├── db.py              SQLite 存储层（历史 / 配置 / 任务 / 同步状态）
 ├── cloudsync.py       下载目录 → 百度网盘同步调度
 ├── blblbdy.py         百度网盘客户端

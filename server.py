@@ -267,7 +267,7 @@ def _resolve_port(cfg=None):
 # 通过 bind(globals()) 的引用不变（server.py 末尾调用 _auth_core.bind(globals())）。
 from blbl.core import auth as _auth_core
 from blbl.core.auth import (
-    _COOKIE_TOKEN, DEFAULT_LOGIN_USER, DEFAULT_LOGIN_PASSWORD,
+    DEFAULT_LOGIN_USER, DEFAULT_LOGIN_PASSWORD,
     _PASSWORD_HASH_PREFIX, _PASSWORD_HASH_ITERATIONS,
     _login_credentials, _credentials_problem, _hash_password,
     _is_password_hash, _verify_password, _migrate_password_to_hash,
@@ -1110,7 +1110,7 @@ def main():
     bilibili.VERIFY_SSL = not cfg.get("insecure_tls", False)
     # 全局 HTTP 代理：BilibiliAPI 构造时默认读取（搜索/动态/直播/预检/扫码等统一生效）
     bilibili.set_proxy(cfg.get("proxy", ""))
-    # 端口：env BILI_DL_PORT > config["port"] > 8000（旧版硬编码 8000，自动下载自调用也跟着挂）
+    # 端口：env BILI_DL_PORT > config["port"] > 8000
     STATE.PORT, port_src = _resolve_port(cfg)
     # 监听地址：优先用环境变量 BIND_HOST（compose 中设为 0.0.0.0，供同网络 Caddy 反代）；
     # 未设置时回落配置 host，再回落 127.0.0.1（本地开发默认只监听本机，安全）

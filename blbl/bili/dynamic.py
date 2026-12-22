@@ -243,10 +243,9 @@ class DynamicMixin:
     def _is_pinned(modules):
         """判断动态是否为置顶。
 
-        B站 space 动态列表把置顶项放在首条，并在 modules.module_tag 里写
-        {"text": "置顶"}。早期版本还用过 module_tag.text / module_tag.type 两种
-        形态，因此这里做三种兼容；取不到一律按非置顶处理（不能因为字段缺失把
-        普通动态标成置顶）。
+        B站 space 动态列表把置顶项放在首条，并在 modules.module_tag 里写置顶标记；
+        module_tag 可能是字符串或对象，这里统一判断；取不到一律按非置顶处理
+        （不能因为字段缺失把普通动态标成置顶）。
         """
         tag = (modules or {}).get("module_tag")
         if not tag:
