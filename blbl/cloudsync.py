@@ -27,6 +27,7 @@ cloudsync.py - 下载目录 → 百度网盘 自动同步
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 import uuid
@@ -79,6 +80,8 @@ _INTERNAL_CONFIG_KEYS = frozenset({
 _USER_CONFIG_KEYS = frozenset(DEFAULT_CONFIG.keys()) - _INTERNAL_CONFIG_KEYS
 _META_BACKUP_RETRY_SECONDS = 1800
 _META_BACKUP_FILE_NAME = "blbl-backup-latest.json"
+_META_BACKUP_KEEP = 5
+_META_BACKUP_ARCHIVE_RE = re.compile(r"^blbl-backup-\d{8}-\d{6}(?:-\d+)?\.json$")
 _MAX_ATTEMPTS = 5                    # 失败次数上限（仅用于退避时长，不再永久封杀）
 _FAIL_RETRY_BASE = 300               # 失败后基础退避 5 分钟，按次数指数增长
 _FAIL_RETRY_MAX = 86400              # 退避上限 24 小时
@@ -641,6 +644,8 @@ class CloudSync:
                 _rdir = (remote_dir + "/backup") if remote_dir else "backup"
                 if not self._ensure_remote_dir(cfg, _rdir):
                     raise RuntimeError("创建备份远端目录失败")
+                backup_abs_dir = "/apps/" + self.app_dir_name(cfg) + "/" + _rdir
+                self._archive_meta_backup_before_overwrite(cfg, backup_abs_dir)
                 _heavy = None
                 try:
                     if self._heavy_io_getter is not None:
@@ -657,6 +662,10 @@ class CloudSync:
                         _heavy.release()
                 if not ok:
                     raise RuntimeError(err or "上传失败")
+                try:
+                    self._prune_meta_backup_archives(cfg, backup_abs_dir)
+                except Exception as e:
+                    self._log("warn", "清理旧网盘备份异常：%s" % str(e)[:160])
             finally:
                 try:
                     os.remove(tmp_path)
@@ -698,6 +707,59 @@ class CloudSync:
         remote_file = (remote_dir + "/backup/" if remote_dir else "backup/") + _META_BACKUP_FILE_NAME
         remote_abs = "/apps/" + self.app_dir_name(cfg) + "/" + remote_file
         return remote_dir, remote_file, remote_abs
+
+    def _archive_meta_backup_before_overwrite(self, cfg, backup_abs_dir):
+        """上传新 latest 前把旧 latest 复制为时间戳归档文件，避免直接覆盖丢失旧版本。"""
+        cli = self._client(cfg)
+        if cli is None:
+            return
+        try:
+            items = cli.list(backup_abs_dir, limit=1000)
+        except Exception:
+            return
+        latest = _META_BACKUP_FILE_NAME
+        ent = next((e for e in items if e.get("server_filename") == latest), None)
+        if not ent or ent.get("isdir"):
+            return
+        base = time.strftime("%Y%m%d-%H%M%S")
+        existing = {e.get("server_filename") for e in (items or []) if e.get("server_filename")}
+        name = "blbl-backup-%s.json" % base
+        i = 1
+        while name in existing:
+            name = "blbl-backup-%s-%d.json" % (base, i)
+            i += 1
+        try:
+            cli.copy(backup_abs_dir.rstrip("/") + "/" + latest, backup_abs_dir,
+                     newname=name, ondup="fail")
+            self._log("info", "旧网盘备份已归档：%s" % name)
+        except Exception as e:
+            self._log("warn", "旧网盘备份归档失败（继续上传新备份）：%s" % str(e)[:160])
+
+    def _prune_meta_backup_archives(self, cfg, backup_abs_dir, keep=None):
+        """保留最近 keep 份备份（latest 占 1 份 + 时间戳归档 keep-1 份）。"""
+        keep = int(keep or _META_BACKUP_KEEP)
+        cli = self._client(cfg)
+        if cli is None:
+            return
+        try:
+            items = cli.list(backup_abs_dir, limit=1000)
+        except Exception as e:
+            self._log("warn", "读取网盘备份列表失败：%s" % str(e)[:160])
+            return
+        archives = sorted(
+            [e.get("server_filename") for e in items
+             if _META_BACKUP_ARCHIVE_RE.match(str(e.get("server_filename") or ""))],
+            reverse=True)
+        keep_arch = max(0, keep - 1)
+        if len(archives) <= keep_arch:
+            return
+        old = archives[keep_arch:]
+        try:
+            cli.delete([backup_abs_dir.rstrip("/") + "/" + n for n in old])
+            self._log("info", "清理旧网盘备份 %d 份：%s（共保留最近 %d 份）" % (
+                len(old), ", ".join(old), keep))
+        except Exception as e:
+            self._log("warn", "清理旧网盘备份失败：%s" % str(e)[:160])
 
     def download_meta_backup(self):
         """从百度网盘下载最新设置/记录备份，校验 kind/版本后返回 payload（不直接应用）。"""

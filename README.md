@@ -171,8 +171,8 @@ file_template   = (:pubdate 未知日期)-avTitle
 `upload_speed_limit`（限速）、`upload_window`（仅指定时段上传，如 `23:00-06:00`）。
 
 远端默认路径为 `/apps/blblbdy/<remote_dir>`。同步弹窗还支持自动/手动把设置与下载记录备份为
-`<远端目录>/backup/blbl-backup-latest.json`，并支持「从网盘恢复最新备份」（恢复前自动做本地数据库快照）；
-也可下载该文件后在「账号设置 → 备份与恢复」导入（不含百度网盘凭据）。
+`<远端目录>/backup/blbl-backup-latest.json`，并自动把旧 latest 归档为时间戳文件，网盘保留最近 5 份备份；
+支持「从网盘恢复最新备份」（恢复前自动做本地数据库快照），也可下载文件后在「账号设置 → 备份与恢复」导入（不含百度网盘凭据）。
 
 ## 功能
 
