@@ -767,7 +767,9 @@ def _dl_run_video(task_id, params, owner, api, opts, acct_dir):
                                        target_page=page, use_stage=True, cache_root=opts["cache_root"],
                                        max_pages=opts["max_pages"])
     else:
-        base_dir = os.path.join(acct_dir, sanitize_filename(params.get("username", "未知UP主")))
+        # 不再自动追加 UP 主昵称目录；UP 主目录由 folder_template 的 UpName 控制
+        # （生产配置 UpName/dynType/pubdate-avTitle，与原自动目录结构对齐）
+        base_dir = acct_dir
         os.makedirs(base_dir, exist_ok=True)
         extra = {"dynType": params["dynType"]} if params.get("dynType") else None
         out_files = api.download_video(bvid, base_dir, task_id, qn=opts["qn"],
@@ -785,7 +787,8 @@ def _dl_run_video(task_id, params, owner, api, opts, acct_dir):
 def _dl_run_dynamic(task_id, params, owner, api, opts, acct_dir):
     """执行动态下载并写历史；返回本次落盘的文件列表。"""
     dynamic = params["dynamic"]
-    save_dir = os.path.join(acct_dir, sanitize_filename(params.get("username", "未知UP主")))
+    # 不再自动追加 UP 主昵称目录；UP 主目录由 folder_template 的 UpName 控制
+    save_dir = acct_dir
     os.makedirs(save_dir, exist_ok=True)
     dtype = dynamic.get("type", "")
     # 图文/文字动态常见「有 text 无 title」；title 字段存在但为空串时不能直接再用

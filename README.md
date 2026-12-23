@@ -138,6 +138,12 @@ python3 -c "from blbl import db;c=db.load_user_config();c['login_user']='admin';
 
 `folder_template`/`file_template` 支持裸变量（`avTitle`、`UpName`、`bvid`、`dynType`、`pubdate` 等）
 和条件替换 `(:变量名 默认值)`。`/`、`\` 作子文件夹分隔符。
+下载目录不再自动追加 UP 主昵称，UP 主目录由模板里的 `UpName` 控制；推荐：
+
+```
+folder_template = UpName/dynType/pubdate-avTitle
+file_template   = avTitle-UpName-bvid-pubdate
+```
 
 ```
 folder_template = UpName/:dynType 其他
