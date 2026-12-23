@@ -269,6 +269,7 @@ jobs:
           # 6) 图文动态历史标题回退（无 title 用 text 前 30 字）
           from blbl.bilibili import render_template as _render_tpl
           assert _render_tpl("UpName/dynType/pubdate-avTitle", {"UpName": "UP", "dynType": "普通视频", "pubdate": "2026-12-22", "avTitle": "标题"}) == "UP/普通视频/2026-12-22-标题"
+          assert server._dl_source_folder_template("UpName/dynType/pubdate-avTitle") == "dynType/pubdate-avTitle"
           class FakeApi:
               def download_dynamic(self, dynamic, save_dir, task_id, **kw):
                   seen_dyn_dir["save_dir"] = save_dir

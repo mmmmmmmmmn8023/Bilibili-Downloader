@@ -749,12 +749,24 @@ def _dl_acct_dir(params, owner, cookie, api):
     return os.path.join(dl_root, sanitize_filename(bili_name))
 
 
+def _dl_source_folder_template(tpl):
+    """收藏夹/稍后再看使用旧目录结构：去掉模板中的 UpName 路径段。"""
+    if not tpl:
+        return tpl
+    parts = str(tpl).replace("\\", "/").strip("/").split("/")
+    kept = [p for p in parts if p and p.strip() != "UpName"]
+    return "/".join(kept)
+
+
 def _dl_run_video(task_id, params, owner, api, opts, acct_dir):
     """执行视频下载并写历史；返回本次落盘的文件列表。"""
     bvid = params["bvid"]
     page = params.get("page")
     source = params.get("source") or ""
     if source:
+        # 收藏夹 / 稍后再看保持旧结构：不自动追加 UP 主目录，
+        # 即使文件夹模板包含 UpName，这里也去掉该层（如 UpName/dynType/... → dynType/...）。
+        source_folder_tpl = _dl_source_folder_template(opts["folder_tpl"])
         if source == "watchlater":
             base_dir = os.path.join(acct_dir, "稍后再看")
         else:
@@ -762,7 +774,7 @@ def _dl_run_video(task_id, params, owner, api, opts, acct_dir):
             base_dir = os.path.join(acct_dir, "收藏夹", sanitize_filename(fav_name))
         os.makedirs(base_dir, exist_ok=True)
         out_files = api.download_video(bvid, base_dir, task_id, qn=opts["qn"],
-                                       folder_template=opts["folder_tpl"], file_template=opts["file_tpl"],
+                                       folder_template=source_folder_tpl, file_template=opts["file_tpl"],
                                        max_duration=opts["max_dur"], num_threads=opts["num_threads"],
                                        target_page=page, use_stage=True, cache_root=opts["cache_root"],
                                        max_pages=opts["max_pages"])
