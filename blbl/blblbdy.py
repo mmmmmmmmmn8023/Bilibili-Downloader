@@ -36,6 +36,7 @@ import hashlib
 import json
 import os
 import time
+import urllib.parse
 
 __all__ = ["Blblbdy", "AuthError", "UploadError", "retry"]
 
@@ -350,6 +351,79 @@ class Blblbdy:
         if j.get("errno") not in (0, None):
             raise UploadError(f"列目录 {path} 失败：errno={j.get('errno')}")
         return j.get("list") or []
+
+    def download_bytes(self, remote_path, max_bytes=20 * 1024 * 1024):
+        """下载应用目录内的文件到内存（带大小上限），用于恢复云端备份。"""
+        remote_path = str(remote_path or "").strip()
+        if not remote_path:
+            raise UploadError("下载路径为空")
+        if not remote_path.startswith("/"):
+            remote_path = self.app_root + "/" + remote_path.lstrip("/")
+        parent = os.path.dirname(remote_path.rstrip("/")) or "/"
+        name = os.path.basename(remote_path.rstrip("/"))
+        items = self.list(parent, limit=1000)
+        ent = next((e for e in items if e.get("server_filename") == name), None)
+        if not ent:
+            raise UploadError("网盘文件不存在：" + remote_path)
+        if ent.get("isdir"):
+            raise UploadError("目标不是文件：" + remote_path)
+        try:
+            if int(ent.get("size") or 0) > max_bytes:
+                raise UploadError("网盘文件超过大小上限")
+        except (TypeError, ValueError):
+            pass
+        fs_id = ent.get("fs_id")
+        if fs_id is None:
+            raise UploadError("网盘文件缺少 fs_id")
+        self.ensure_token()
+
+        def _metas():
+            r = self._request("GET", XPAN_MULTI, params={
+                "method": "filemetas", "access_token": self._token,
+                "fsids": json.dumps([int(fs_id)]), "dlink": "1"})
+            j = self._json(r, "filemetas")
+            if j.get("errno") in ERRNO_NEED_AUTH:
+                self.refresh_token()
+                return None
+            if j.get("errno") not in (0, None):
+                raise UploadError("获取下载地址失败：errno=%s" % j.get("errno"))
+            return j
+
+        j = _metas()
+        if j is None:
+            j = _metas()
+            if j is None:
+                raise AuthError("刷新授权后仍无法获取下载地址")
+        info = (j.get("list") or [None])[0] or {}
+        dlink = info.get("dlink") or ""
+        if not dlink:
+            raise UploadError("百度未返回 dlink")
+        # 下载链接需要拼接 access_token，否则 d.pcs.baidu.com 返回 31045 user not exists
+        _sep = "&" if "?" in dlink else "?"
+        dlink = dlink + _sep + "access_token=" + urllib.parse.quote(str(self._token or ""))
+        resp = self.session.get(dlink, timeout=self.timeout, stream=True)
+        if resp.status_code != 200:
+            try:
+                resp.close()
+            except Exception:
+                pass
+            raise UploadError("下载失败：HTTP %s" % resp.status_code)
+        chunks = []
+        total = 0
+        try:
+            for chunk in resp.iter_content(65536):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > max_bytes:
+                    raise UploadError("网盘文件超过大小上限")
+                chunks.append(chunk)
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
+        return b"".join(chunks)
 
     def exists(self, path):
         """目标路径是否存在（目录或文件）。父目录不存在时返回 False。"""

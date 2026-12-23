@@ -67,6 +67,7 @@ POST_ROUTES = {
     "/api/sync/config": "_api_sync_config",
     "/api/sync/scan": "_api_sync_scan",
     "/api/sync/backup_now": "_api_sync_backup_now",
+    "/api/sync/restore_backup": "_api_sync_restore_backup",
     "/api/sync/auth_code": "_api_sync_auth_code",
     "/api/sync/reset_failed": "_api_sync_reset_failed",
     "/api/sync/reset_auth": "_api_sync_reset_auth",

@@ -173,6 +173,9 @@ jobs:
           assert "meta_backup_enabled" in _pub and "meta_backup_last_ts" not in _pub
           _payload = _cs_b._build_meta_backup(include_history=True)
           assert _payload["kind"] == "bili-downloader-backup" and "history" in _payload
+          from blbl.core.util import BACKUP_CONFIG_KEYS as _BCK
+          assert "folder_template" in _BCK and "wecom_webhook" in _BCK
+          assert set(_payload["app_config"]) <= set(_BCK)
           assert "meta_backup_last_ts" not in _payload["sync_config"]
           assert "baidu_token" not in _payload and "baidu_app" not in _payload
           _uploaded = {}
@@ -186,6 +189,17 @@ jobs:
           assert json.loads(_uploaded["data"])["kind"] == "bili-downloader-backup"
           _r2 = _cs_b._backup_meta(_cs_b._load(), include_history=True, force_upload=False)
           assert _r2["ok"] and _r2.get("skipped") is True
+          class _FakeDownloadCli:
+              def download_bytes(self, path, max_bytes=20 * 1024 * 1024):
+                  test_paths.append(path); return _uploaded["data"]
+          test_paths = []
+          _cs_dl = cloudsync.CloudSync(TMP, lambda: [root], db)
+          _cs_dl.installed = lambda: True
+          _cs_dl.authorized = lambda cfg=None: True
+          _cs_dl._client = lambda cfg=None: _FakeDownloadCli()
+          _dl_res = _cs_dl.download_meta_backup()
+          assert _dl_res["ok"] and _dl_res["payload"]["kind"] == "bili-downloader-backup"
+          assert test_paths and test_paths[0].endswith("/backup/blbl-backup-latest.json")
           items = [("r", "/b", None, {}), ("r", "/c", None, {"status": "pending", "ts": 200}),
                    ("r", "/a", None, {"status": "done", "ts": 1}), ("r", "/d", None, {"status": "pending", "ts": 100})]
           items.sort(key=cloudsync._upload_todo_priority)

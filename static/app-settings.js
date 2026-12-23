@@ -688,6 +688,39 @@ async function syncBackupNow(btn) {
   }
 }
 
+async function syncRestoreBackup(btn) {
+  const ok = await askConfirm({
+    title: "从百度网盘恢复最新备份",
+    message: "将从百度网盘下载最新的设置与下载记录备份并应用，恢复前会自动保存当前数据库快照。",
+    lines: [
+      "会恢复：设置、网盘同步配置、下载记录（按现有记录去重追加）",
+      "不会覆盖：百度网盘授权凭据",
+      "当前设置会被备份中的值覆盖",
+    ],
+    okText: "恢复",
+    danger: true,
+  });
+  if (!ok) return;
+  if (btn) { btn.disabled = true; btn.textContent = "恢复中…"; }
+  try {
+    const resp = await fetch("/api/sync/restore_backup", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    });
+    const d = await resp.json().catch(() => ({}));
+    if (!d.ok) { showToast("恢复失败: " + (d.error || "未知错误")); return; }
+    const parts = [];
+    if (d.applied && d.applied.length) parts.push("已应用：" + d.applied.join("、"));
+    if (d.skipped && d.skipped.length) parts.push("跳过：" + d.skipped.join("、"));
+    showToast("恢复完成" + (parts.length ? "：" + parts.join("；") : ""));
+    loadSyncStatus(false);
+    await askNotice({ message: "恢复完成，建议刷新页面；部分设置需重启服务后完全生效。" + (d.snapshot ? "\n本地快照：" + d.snapshot : "") });
+  } catch (e) {
+    showToast("恢复失败: " + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "从网盘恢复最新备份"; }
+  }
+}
+
 async function syncAuthStart() {
   try {
     const resp = await fetch("/api/sync/auth_url");

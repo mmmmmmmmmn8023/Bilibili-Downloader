@@ -88,6 +88,46 @@ class SyncMixin:
         except Exception as e:
             _log_internal_error("POST", "/api/sync/backup_now", e)
             self._json({"ok": False, "error": "备份失败，详情见服务端日志"}, 500)
+    def _api_sync_restore_backup(self, data=None):
+        """从百度网盘下载最新设置/记录备份并应用到当前实例（恢复前自动快照）。"""
+        if not self._require_sync_admin():
+            return
+        if STATE.SYNC is None:
+            self._json({"ok": False, "error": "云同步未初始化"}, 503)
+            return
+        data = dict(data or {})
+        try:
+            res = STATE.SYNC.download_meta_backup()
+            if not res.get("ok"):
+                self._json({"ok": False, "error": res.get("error") or "下载网盘备份失败"}, 400)
+                return
+            payload = res.get("payload") or {}
+            snap = self._create_restore_snapshot()
+            options = {
+                "apply_app": data.get("apply_app", True),
+                "apply_sync": data.get("apply_sync", True),
+                "apply_credentials": False,
+                "apply_history": data.get("apply_history", True),
+            }
+            out = self._apply_backup_payload(payload, options)
+            if out.get("ok"):
+                out.update({
+                    "source": "baidu",
+                    "remote_file": res.get("remote_file") or "",
+                    "size": res.get("size") or 0,
+                    "exported_at": payload.get("exported_at") or "",
+                    "snapshot": snap or "",
+                })
+                try:
+                    STATE.SYNC._log("info", "已从网盘恢复设置/记录备份（导出时间：%s）" % (payload.get("exported_at") or "未知"))
+                except Exception:
+                    pass
+                self._json(out)
+            else:
+                self._json(out, 400)
+        except Exception as e:
+            _log_internal_error("POST", "/api/sync/restore_backup", e)
+            self._json({"ok": False, "error": "恢复备份失败，详情见服务端日志"}, 500)
     def _api_sync_auth_url(self, params=None):
         if not self._require_sync_admin():
             return

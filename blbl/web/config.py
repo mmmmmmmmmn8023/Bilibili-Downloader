@@ -8,10 +8,12 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime
 from urllib.parse import urlparse
 
 from ..core.bindutil import bind_namespace
+from ..core.util import BACKUP_CONFIG_KEYS
 
 
 _QN_ALLOWED = frozenset({127, 120, 116, 112, 80, 64, 32, 16})
@@ -87,18 +89,6 @@ def bind(ns):
 class ConfigMixin:
     """配置读写与备份导入导出 的 HTTP 接口（混入 Handler）。"""
 
-    # 备份/导入设置的键分组：只备份「用户可迁移的配置」，不含服务行为键
-    _BACKUP_CONFIG_KEYS = (
-        "download_dir", "folder_template", "file_template", "qn",
-        "max_duration", "download_threads", "max_concurrent", "max_pages",
-        "speed_limit", "proxy", "download_types", "ffmpeg_timeout", "insecure_tls",
-        "auto_uids", "auto_cutoff_date", "auto_schedule_enabled", "auto_interval",
-        "auto_cooldown_minutes",
-        "live_record_enabled", "live_qn", "live_segment_minutes",
-        "live_reconnect_delay", "live_max_retry",
-        "fav_ups", "sessdata", "wecom_webhook",
-    )
-
     def _api_backup_export(self, params=None):
         """导出设置备份：下载设置 + 网盘同步设置 + B站登录态 + 下载记录。
 
@@ -124,7 +114,7 @@ class ConfigMixin:
 
         # 1) 下载/自动/直播/常用UP 等设置
         app_cfg = {}
-        for k in self._BACKUP_CONFIG_KEYS:
+        for k in BACKUP_CONFIG_KEYS:
             if k in cfg:
                 app_cfg[k] = cfg.get(k)
         out["app_config"] = app_cfg
@@ -176,11 +166,7 @@ class ConfigMixin:
 
         self._json(out)
     def _api_backup_import(self, data):
-        """导入设置备份。只接受 kind=bili-downloader-backup 的文件。
-
-        可选项（默认全开）：apply_app / apply_sync / apply_credentials / apply_history。
-        导入是「合并 + 覆盖」，不会删除现有记录；下载记录按 (bvid|dyid) 去重插入。
-        """
+        """导入设置备份。只接受 kind=bili-downloader-backup 的文件。"""
         if not self._require_sync_admin():
             return
         data = dict(data or {})
@@ -191,18 +177,28 @@ class ConfigMixin:
             except Exception:
                 self._json({"ok": False, "error": "备份内容不是合法 JSON"}, 400)
                 return
-        if not isinstance(payload, dict):
-            self._json({"ok": False, "error": "备份内容格式不对"}, 400)
-            return
-        if payload.get("kind") != "bili-downloader-backup":
-            self._json({"ok": False, "error": "不是本应用的备份文件（kind 不符）"}, 400)
-            return
+        result = self._apply_backup_payload(payload, data)
+        self._json(result, 200 if result.get("ok") else 400)
 
+    def _apply_backup_payload(self, payload, options=None):
+        """校验并应用备份内容（本地上传导入与百度网盘恢复共用实现）。
+
+        可选项（默认全开）：apply_app / apply_sync / apply_credentials / apply_history。
+        导入是「合并 + 覆盖」，不会删除现有记录；下载记录按 (bvid|dyid) 去重插入。
+        """
+        options = dict(options or {})
+        if not isinstance(payload, dict):
+            return {"ok": False, "error": "备份内容格式不对"}
+        if payload.get("kind") != "bili-downloader-backup":
+            return {"ok": False, "error": "不是本应用的备份文件（kind 不符）"}
+        version = payload.get("version", 1)
+        if not isinstance(version, int) or version < 1 or version > 1:
+            return {"ok": False, "error": "不支持的备份版本（version=%s）" % version}
         applied, skipped = [], []
-        want_app = data.get("apply_app", True)
-        want_sync = data.get("apply_sync", True)
-        want_cred = data.get("apply_credentials", True)
-        want_hist = data.get("apply_history", True)
+        want_app = options.get("apply_app", True)
+        want_sync = options.get("apply_sync", True)
+        want_cred = options.get("apply_credentials", True)
+        want_hist = options.get("apply_history", True)
 
         # 1) 应用设置：只写白名单键，避免备份文件塞入 host/insecure_tls 之外的怪键
         if want_app and isinstance(payload.get("app_config"), dict):
@@ -336,8 +332,34 @@ class ConfigMixin:
             except Exception as e:
                 skipped.append(f"下载记录导入失败:{str(e)[:80]}")
 
-        self._json({"ok": True, "applied": applied, "skipped": skipped,
-                    "history_total": db.count_history("default")})
+        return {"ok": True, "applied": applied, "skipped": skipped,
+                "history_total": db.count_history("default")}
+
+    def _create_restore_snapshot(self):
+        """恢复备份前通过 SQLite 在线备份当前数据库；返回快照路径或空串。"""
+        try:
+            snap_dir = os.path.join(os.path.dirname(db.DB_PATH), "restore_snapshots")
+            os.makedirs(snap_dir, exist_ok=True)
+            name = "bili_history-before-restore-%s.db" % time.strftime("%Y%m%d-%H%M%S")
+            dst_path = os.path.join(snap_dir, name)
+            with db._db_lock:
+                src = db._connect()
+                dst = sqlite3.connect(dst_path)
+                try:
+                    src.backup(dst)
+                finally:
+                    dst.close(); src.close()
+            os.chmod(dst_path, 0o600)
+            files = sorted(os.path.join(snap_dir, x) for x in os.listdir(snap_dir) if x.endswith(".db"))
+            for old in files[:-5]:
+                try:
+                    os.remove(old)
+                except OSError:
+                    pass
+            return dst_path
+        except Exception:
+            return ""
+
     def _api_get_config(self, params):
         """返回配置。**SESSDATA 与访问令牌永远不出现明文**，只给 has_sessdata / 掩码。
 

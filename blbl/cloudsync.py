@@ -32,7 +32,7 @@ import time
 import uuid
 
 from . import db  # 同步配置读写全部走 db 存储层
-from .core.util import _as_bool
+from .core.util import _as_bool, BACKUP_CONFIG_KEYS
 
 # blblbdy 是本项目自带的百度网盘客户端（见 blblbdy.py）。
 try:
@@ -79,17 +79,6 @@ _INTERNAL_CONFIG_KEYS = frozenset({
 _USER_CONFIG_KEYS = frozenset(DEFAULT_CONFIG.keys()) - _INTERNAL_CONFIG_KEYS
 _META_BACKUP_RETRY_SECONDS = 1800
 _META_BACKUP_FILE_NAME = "blbl-backup-latest.json"
-_BACKUP_APP_KEYS = (
-    "download_dir", "folder_template", "file_template", "qn",
-    "max_duration", "download_threads", "max_concurrent", "max_pages",
-    "speed_limit", "proxy", "download_types", "ffmpeg_timeout", "insecure_tls",
-    "auto_uids", "auto_cutoff_date", "auto_schedule_enabled", "auto_interval",
-    "auto_cooldown_minutes",
-    "live_record_enabled", "live_qn", "live_segment_minutes",
-    "live_reconnect_delay", "live_max_retry",
-    "fav_ups", "sessdata", "wecom_webhook",
-)
-
 _MAX_ATTEMPTS = 5                    # 失败次数上限（仅用于退避时长，不再永久封杀）
 _FAIL_RETRY_BASE = 300               # 失败后基础退避 5 分钟，按次数指数增长
 _FAIL_RETRY_MAX = 86400              # 退避上限 24 小时
@@ -583,7 +572,7 @@ class CloudSync:
             full = self._db.load_user_config("default")
         except Exception:
             full = {}
-        for k in _BACKUP_APP_KEYS:
+        for k in BACKUP_CONFIG_KEYS:
             if k in full:
                 app_cfg[k] = full.get(k)
         sync_cfg = dict(cfg)
@@ -629,9 +618,7 @@ class CloudSync:
 
     def _backup_meta_locked(self, cfg, include_history=True, force_upload=False):
         now = time.time()
-        remote_dir = str(cfg.get("remote_dir") or REMOTE_DEFAULT).strip("/")
-        remote_file = (remote_dir + "/backup/" if remote_dir else "backup/") + _META_BACKUP_FILE_NAME
-        remote_abs = "/apps/" + self.app_dir_name(cfg) + "/" + remote_file
+        remote_dir, remote_file, remote_abs = self._meta_backup_remote(cfg)
         try:
             payload = self._build_meta_backup(include_history)
             raw = (json.dumps(payload, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
@@ -705,6 +692,49 @@ class CloudSync:
         return self._backup_meta(cfg,
                                  include_history=bool(cfg.get("meta_backup_include_history", True)),
                                  force_upload=True)
+
+    def _meta_backup_remote(self, cfg):
+        remote_dir = str(cfg.get("remote_dir") or REMOTE_DEFAULT).strip("/")
+        remote_file = (remote_dir + "/backup/" if remote_dir else "backup/") + _META_BACKUP_FILE_NAME
+        remote_abs = "/apps/" + self.app_dir_name(cfg) + "/" + remote_file
+        return remote_dir, remote_file, remote_abs
+
+    def download_meta_backup(self):
+        """从百度网盘下载最新设置/记录备份，校验 kind/版本后返回 payload（不直接应用）。"""
+        if not self.installed():
+            return {"ok": False, "error": "同步引擎不可用：缺少 blblbdy 模块"}
+        cfg = self._load()
+        if not self.authorized(cfg):
+            return {"ok": False, "error": "尚未授权百度网盘，请先在弹窗里完成授权"}
+        _rd, remote_file, remote_abs = self._meta_backup_remote(cfg)
+        try:
+            cli = self._client(cfg)
+            if cli is None:
+                raise RuntimeError("同步引擎不可用")
+            raw = cli.download_bytes(remote_abs, max_bytes=20 * 1024 * 1024)
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except Exception:
+                raise RuntimeError("网盘备份不是合法 JSON")
+            if not isinstance(payload, dict) or payload.get("kind") != "bili-downloader-backup":
+                raise RuntimeError("网盘备份格式不匹配（kind 不符）")
+            ver = payload.get("version", 1)
+            if not isinstance(ver, int) or ver < 1 or ver > 1:
+                raise RuntimeError("不支持的备份版本：%s" % ver)
+            if "app_config" in payload and not isinstance(payload.get("app_config"), dict):
+                raise RuntimeError("备份 app_config 格式不对")
+            if "sync_config" in payload and not isinstance(payload.get("sync_config"), dict):
+                raise RuntimeError("备份 sync_config 格式不对")
+            if "history" in payload and not isinstance(payload.get("history"), list):
+                raise RuntimeError("备份 history 格式不对")
+            self._log("info", "已下载网盘备份：%s（%d 字节，导出时间 %s）" % (
+                remote_abs, len(raw), payload.get("exported_at") or "未知"))
+            return {"ok": True, "payload": payload, "size": len(raw),
+                    "remote_file": remote_file, "remote_abs": remote_abs}
+        except Exception as e:
+            msg = str(e)[:300] or "下载备份失败"
+            self._log("warn", "下载网盘备份失败：%s" % msg)
+            return {"ok": False, "error": msg}
 
     def _maybe_backup_meta(self, cfg, force=False):
         if not cfg.get("meta_backup_enabled"):
