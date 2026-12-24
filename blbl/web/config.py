@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 
 from ..core.bindutil import bind_namespace
 from ..core.util import BACKUP_CONFIG_KEYS
+from ..bili import author_dir as _author_dir
 
 
 _QN_ALLOWED = frozenset({127, 120, 116, 112, 80, 64, 32, 16})
@@ -140,7 +141,14 @@ class ConfigMixin:
         except Exception as e:
             out["credential_error"] = str(e)[:120]
 
-        # 4) 下载记录（可选）
+        # 4) 作者目录映射（UID -> 首次昵称/目录）
+        try:
+            out["authors"] = _author_dir.export_authors()
+        except Exception as e:
+            out["authors"] = []
+            out["authors_error"] = str(e)[:120]
+
+        # 5) 下载记录（可选）
         if include_history:
             rows = []
             try:
@@ -199,6 +207,7 @@ class ConfigMixin:
         want_sync = options.get("apply_sync", True)
         want_cred = options.get("apply_credentials", True)
         want_hist = options.get("apply_history", True)
+        want_authors = options.get("apply_authors", True)
 
         # 1) 应用设置：只写白名单键，避免备份文件塞入 host/insecure_tls 之外的怪键
         if want_app and isinstance(payload.get("app_config"), dict):
@@ -331,6 +340,18 @@ class ConfigMixin:
                 applied.append(f"下载记录 +{added}（跳过重复 {dup}）")
             except Exception as e:
                 skipped.append(f"下载记录导入失败:{str(e)[:80]}")
+
+        # 5) 作者目录映射：按 uid upsert；旧备份没有 authors 字段时直接跳过
+        if want_authors and "authors" in payload:
+            if isinstance(payload.get("authors"), list):
+                try:
+                    r = _author_dir.restore_authors(payload["authors"])
+                    applied.append("作者目录 %d 条（跳过 %d）" % (
+                        r.get("applied", 0), r.get("skipped", 0)))
+                except Exception as e:
+                    skipped.append(f"作者目录导入失败:{str(e)[:80]}")
+            else:
+                skipped.append("忽略非法 authors")
 
         return {"ok": True, "applied": applied, "skipped": skipped,
                 "history_total": db.count_history("default")}

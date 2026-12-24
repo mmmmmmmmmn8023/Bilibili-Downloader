@@ -33,6 +33,7 @@ import time
 import uuid
 
 from . import db  # 同步配置读写全部走 db 存储层
+from .bili import author_dir as _author_dir
 from .core.util import _as_bool, BACKUP_CONFIG_KEYS
 
 # blblbdy 是本项目自带的百度网盘客户端（见 blblbdy.py）。
@@ -589,6 +590,10 @@ class CloudSync:
             "app_config": app_cfg,
             "sync_config": sync_cfg,
         }
+        try:
+            out["authors"] = _author_dir.export_authors()
+        except Exception:
+            out["authors"] = []
         if include_history:
             rows = []
             try:
@@ -789,6 +794,8 @@ class CloudSync:
                 raise RuntimeError("备份 sync_config 格式不对")
             if "history" in payload and not isinstance(payload.get("history"), list):
                 raise RuntimeError("备份 history 格式不对")
+            if "authors" in payload and not isinstance(payload.get("authors"), list):
+                raise RuntimeError("备份 authors 格式不对")
             self._log("info", "已下载网盘备份：%s（%d 字节，导出时间 %s）" % (
                 remote_abs, len(raw), payload.get("exported_at") or "未知"))
             return {"ok": True, "payload": payload, "size": len(raw),

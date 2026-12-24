@@ -108,6 +108,7 @@ class SyncMixin:
                 "apply_sync": data.get("apply_sync", True),
                 "apply_credentials": False,
                 "apply_history": data.get("apply_history", True),
+                "apply_authors": data.get("apply_authors", True),
             }
             out = self._apply_backup_payload(payload, options)
             if out.get("ok"):
