@@ -310,7 +310,6 @@ function renderAutoList() {
     const enabled = u.enabled !== false;
     const st = autoStatus[uid] || {};
     if (st.has_new && enabled) newTotal += st.count;
-    const badge = st.has_new && enabled ? `<span class="fav-up-badge new">${st.count}</span>` : "";
     const init = escapeHtml((u.name || "?").slice(0, 1));
     const avatar = u.face
       ? `<img class="au-avatar" src="${escapeAttr(avatarImageUrl(u.face, 160) || u.face)}" alt="" onerror="var p=this.nextElementSibling;if(p){this.style.display='none';p.style.display='flex';}else{this.style.visibility='hidden';}"><span class="au-avatar" style="display:none;align-items:center;justify-content:center;background:#fb7299;color:#fff;font-size:11px;">${init}</span>`
@@ -330,12 +329,11 @@ function renderAutoList() {
                  title="开启后该 UP 开播会自动录制">
            <svg class="i"><use href="#ic-live"/></svg>录播
          </button>`;
-    // 只显示头像：昵称文字去掉，胶囊宽度省下来给头像/徽章/按钮。
-    // 身份信息仍在 title 里（悬停可见 昵称 + UID），不会认不出是谁。
+    // 方案 B：头像 + 昵称紧凑胶囊；不显示新内容数字角标。
     const titleText = (u.name ? (u.name + " ") : "") + "UID:" + uid;
     return `<div class="auto-up-item${enabled ? " checked" : ""}" onclick="toggleAutoUp('${escapeAttr(uid)}')" title="${escapeAttr(titleText)}">
       ${avatar}
-      ${badge}
+      <span class="au-name">${escapeHtml(u.name || ("UID:" + uid))}</span>
       ${liveBtn}
       <button class="au-remove" onclick="event.stopPropagation(); removeAutoUp('${escapeAttr(uid)}')" title="移出列表">&times;</button>
     </div>`;

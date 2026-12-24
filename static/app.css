@@ -1944,32 +1944,33 @@
     }
     /* 监控 UP 主胶囊用 grid 固定列数：与「常用UP主」区块保持同一套布局语言，
        每个胶囊宽度均分、大小一致（原来 flex:0 0 auto 会让名字长的更宽）。 */
-    .auto-up-list { max-height: 80px; overflow: hidden; margin-bottom: 4px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; align-content: flex-start; transition: max-height 0.25s ease; }
+    .auto-up-list { max-height: 80px; overflow: hidden; margin-bottom: 4px; display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 6px; align-content: flex-start; transition: max-height 0.25s ease; }
     .auto-up-list.expanded { max-height: none; overflow: visible; }
     .auto-up-more {
       display: none;
     }
     .auto-up-more.visible { display: inline-block; }
     .auto-up-item {
-      display: flex; align-items: center; gap: 6px; cursor: pointer;
-      padding: 6px 12px; background: #0d1117; border: 1px solid #30363d;
+      display: flex; align-items: center; gap: 7px; cursor: pointer;
+      padding: 6px 9px; background: #0d1117; border: 1px solid #30363d;
       /* 胶囊：与内部 .fav-up-badge / .au-live 的形状语言一致
          （原来 20px 圆角是"圆角矩形"，与内部两个胶囊并排时形状不统一） */
       border-radius: 999px; font-size: 13px; color: #e6edf3;
       transition: 0.15s; white-space: nowrap;
-      /* 填满 grid 列宽：所有胶囊等宽。
-         昵称已移除（只留头像），内容变成「勾选点 + 头像 + 徽章 + 录播 + ×」，
-         所以用 space-between 让这几个元素均匀铺开，不致挤在左侧。 */
       width: 100%; min-width: 0; box-sizing: border-box;
-      justify-content: space-between;
     }
     .auto-up-item.checked { border-color: #fb7299; background: #fb729915; }
+    .auto-up-item:not(.checked) { opacity: .72; }
     @media (hover: hover) and (pointer: fine) {
       .auto-up-item:hover { border-color: #fb7299; }
     }
     .auto-up-item .au-avatar {
-      width: 22px; height: 22px; border-radius: 50%;
+      width: 24px; height: 24px; border-radius: 50%;
       border: 1px solid #30363d; flex-shrink: 0; object-fit: cover;
+    }
+    .auto-up-item .au-name {
+      flex: 1 1 auto; min-width: 0; font-size: 13px; color: inherit;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
     .auto-up-item .au-remove {
       background: none; border: none; color: #f85149; cursor: pointer; font-size: 16px;
@@ -2730,11 +2731,11 @@
     @media (max-width: 680px) {
       .dyn-grid, .video-grid, .self-grid { grid-template-columns: repeat(2, 1fr); }
       .fav-up-list { grid-template-columns: repeat(2, 1fr); }
-      /* 监控胶囊仍是 3 个/行：手机上进一步压缩内边距与字号，
-         而不是减少列数（列数变化会让列表高度jump，视觉上更乱） */
-      .auto-up-list { gap: 4px; }
-      .auto-up-item { padding: 4px 6px; gap: 4px; font-size: 11.5px; }
-      .auto-up-item .au-avatar { width: 16px; height: 16px; }
+      /* 方案 B：手机端固定 2 列，头像+昵称+录播+删除 */
+      .auto-up-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
+      .auto-up-item { padding: 5px 7px; gap: 5px; font-size: 11.5px; }
+      .auto-up-item .au-avatar { width: 20px; height: 20px; }
+      .auto-up-item .au-name { font-size: 11.5px; }
       .auto-up-item .au-remove { font-size: 14px; width: 22px; height: 22px; }
       .au-live { font-size: 9.5px; padding: 1px 4px; gap: 2px; }
       .navbar { padding: 10px 14px; gap: 10px; }
