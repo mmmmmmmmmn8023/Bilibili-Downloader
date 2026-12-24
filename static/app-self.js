@@ -316,8 +316,9 @@ async function boot() {
   try {
     const resp = await fetch("/api/me");
     const d = await resp.json();
-    window.__imgAuthEnabled = !!d.auth_enabled;
-    window.__imgProxyKey = d.image_key || "";
+window.__imgAuthEnabled = !!d.auth_enabled;
+window.__imgProxyKey = d.image_key || "";
+window.__loginUser = d.user || "";
     // 以「本次请求是否已通过鉴权」为准，而不是「服务端有没有开鉴权」。
     // 旧字段 needs_login 曾被误当作后者使用，导致登录后刷新仍被弹窗。
     if (d.authenticated === true || d.needs_login === false) {
@@ -350,6 +351,7 @@ async function submitLogin() {
       try { localStorage.setItem("bili_token_input", d.token); } catch (e) {}
       window.__imgAuthEnabled = true;
       window.__imgProxyKey = d.image_key || "";
+      window.__loginUser = d.user || username;
       document.getElementById("loginOverlay").classList.remove("show");
       await syncDownloadPrefs();
       initApp();
@@ -368,6 +370,7 @@ async function logout() {
   } catch (e) { /* 网络失败也要清本地凭证 */ }
   try { localStorage.removeItem("bili_token_input"); } catch (e) {}
   window.__imgProxyKey = "";
+  window.__loginUser = "";
   try { localStorage.removeItem("bilibili_sessdata"); } catch (e) {}
   cookie = "";
   serverHasCookie = false;
@@ -384,7 +387,7 @@ function clearPwdForm() {
   const o = document.getElementById("pwdOld");
   const n = document.getElementById("pwdNew");
   const err = document.getElementById("pwdErr");
-  if (u) u.value = (document.getElementById("authUser") || {}).value || "admin";
+  if (u) u.value = window.__loginUser || (document.getElementById("authUser") || {}).value || "";
   for (const el of [o, n]) if (el) el.value = "";
   if (err) err.textContent = "";
 }
@@ -420,6 +423,7 @@ async function submitPwd() {
     const d = await resp.json().catch(() => ({}));
     if (resp.ok && d.ok && d.token) {
       try { localStorage.setItem("bili_token_input", d.token); } catch (e) {}
+      window.__loginUser = d.user || u.trim();
       showToast("账号密码已保存，本次登录继续有效");
       clearPwdForm();
       return;

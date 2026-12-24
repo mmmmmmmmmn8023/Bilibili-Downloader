@@ -63,6 +63,7 @@ class AuthMixin:
             "authenticated": authed,
             "needs_login": enabled and not authed,
             "image_key": image_key,
+            "user": (_login_credentials()[0] if authed else ""),
         })
     def _prune_login_fails(self, now):
         """清掉已经解禁的失败记录，防止失败表无界增长（调用方需持锁）。"""
@@ -125,7 +126,7 @@ class AuthMixin:
             self._login_result(True)
             _tok = _derive_login_token(eu, ep)
             self._json({"ok": True, "token": _tok,
-                        "image_key": _derive_image_key(_tok)})
+                        "image_key": _derive_image_key(_tok), "user": eu})
         else:
             self._login_result(False)
             self._json({"error": "账号或密码错误"}, 401)
