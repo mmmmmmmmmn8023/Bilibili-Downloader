@@ -158,6 +158,17 @@ def init_db():
                 )"""
             )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sync_status ON sync_files(status)")
+            # 作者 UID -> 首次昵称映射：保证 UpName-uid 目录按 UID 稳定匹配
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS authors (
+                    uid              TEXT PRIMARY KEY,
+                    current_nickname TEXT NOT NULL DEFAULT '',
+                    first_nickname   TEXT NOT NULL DEFAULT '',
+                    author_dir       TEXT NOT NULL DEFAULT '',
+                    created_at       REAL NOT NULL DEFAULT 0,
+                    updated_at       REAL NOT NULL DEFAULT 0
+                )"""
+            )
 
             # 应用配置与网盘同步配置入库。
             # key 是配置键名，value 是 JSON 序列化后的值，保留原始类型（bool/int/list 不丢）。

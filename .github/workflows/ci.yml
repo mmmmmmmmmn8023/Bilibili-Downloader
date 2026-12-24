@@ -284,6 +284,11 @@ jobs:
           from blbl.bilibili import render_template as _render_tpl
           assert _render_tpl("UpName-uid/dynType/pubdate-avTitle", {"UpName": "UP", "uid": "12345", "dynType": "普通视频", "pubdate": "2026-12-22", "avTitle": "标题"}) == "UP-12345/普通视频/2026-12-22-标题"
           assert server._dl_source_folder_template("UpName-uid/dynType/pubdate-avTitle") == "dynType/pubdate-avTitle"
+          from blbl.bili import author_dir as _author_dir
+          assert _author_dir.resolve_author_name("99887766", "旧昵称") == "旧昵称"
+          assert _author_dir.resolve_author_name("99887766", "新昵称") == "旧昵称"
+          assert _author_dir.resolve_author_name("99887767", "旧昵称") == "旧昵称"
+          assert _author_dir.resolve_author_name("", "无UID") == "无UID"
           class FakeApi:
               def download_dynamic(self, dynamic, save_dir, task_id, **kw):
                   seen_dyn_dir["save_dir"] = save_dir

@@ -17,6 +17,7 @@ import time
 import uuid
 
 from .constants import DEFAULT_HEADERS
+from .author_dir import resolve_author_name
 from .errors import _is_conn_error
 from .files import _ensure_disk_space, _valid_video_file
 from .ffmpeg import find_ffmpeg
@@ -134,13 +135,16 @@ class DownloaderMixin:
         """渲染输出目录与基础文件名。"""
         try:
             owner = info.get("owner", {}) or {}
+            owner_mid = str(owner.get("mid", "") or "").strip()
+            owner_name = str(owner.get("name", "") or "").strip()
+            locked_up_name = resolve_author_name(owner_mid, owner_name)
             pubdate_ts = info.get("pubdate", 0)
             template_vars = {
                 "avTitle": title_raw,
-                "UpName": owner.get("name", ""),
+                "UpName": locked_up_name or owner_name,
                 "bvid": bvid,
                 "qn": str(qn) if qn else "",
-                "uid": str(owner.get("mid", "")),
+                "uid": owner_mid,
                 "dynType": "普通视频",
             }
             if pubdate_ts:
@@ -883,7 +887,7 @@ class DownloaderMixin:
             ts = int(dynamic_data.get("timestamp", 0) or 0)
             dyn_vars = {
                 "avTitle": sanitize_filename((title or text or str(dynamic_data.get("id", "")))[:50]),
-                "UpName": up_name or "",
+                "UpName": resolve_author_name(uid, up_name) or up_name or "",
                 "bvid": dynamic_data.get("bvid", ""),
                 "qn": "",  # 图文/文字无画质，条件语法 (:qn 默认) 会走默认
                 "dynamicId": str(dynamic_data.get("id", "")),

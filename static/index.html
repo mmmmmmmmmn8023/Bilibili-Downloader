@@ -6,7 +6,7 @@
   <meta name="referrer" content="no-referrer">
   <title>B站下载器</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 22' fill='rgb(251,114,153)'%3E%3Cpath d='M17.813 4.653h-2.853V2.36c0-.586-.467-1.06-1.043-1.06-.577 0-1.044.474-1.044 1.06v2.293H7.034V2.36c0-.586-.467-1.06-1.044-1.06-.576 0-1.043.474-1.043 1.06v2.293H2.094C.936 4.653 0 5.608 0 6.785v11.725C0 19.687.936 20.64 2.094 20.64h15.719c1.158 0 2.094-.954 2.094-2.13V6.785c0-1.177-.936-2.132-2.094-2.132zM5.13 5.84c0 .586-.467 1.06-1.043 1.06-.576 0-1.043-.474-1.043-1.06V2.36c0-.586.467-1.06 1.043-1.06.576 0 1.043.474 1.043 1.06v3.48zm12.674 0c0 .586-.467 1.06-1.043 1.06-.577 0-1.044-.474-1.044-1.06V2.36c0-.586.467-1.06 1.044-1.06.576 0 1.043.474 1.043 1.06v3.48z'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/app.css?v=20261217-strict54">
+  <link rel="stylesheet" href="/static/app.css?v=20261217-strict55">
 </head>
 <body>
 
@@ -450,7 +450,7 @@
           <input type="text" id="folderTemplateInput" placeholder="默认：视频">
           <div id="folderHelp" class="help-detail" style="display:none">
             <strong>可用变量：</strong><br>
-            <code>uid</code> UP主UID &nbsp; <code>UpName</code> UP主昵称 &nbsp; <code>bvid</code> BV号(图文为空)<br>
+            <code>uid</code> UP主UID &nbsp; <code>UpName</code> UP主首次昵称（按UID锁定，改名不变）&nbsp; <code>bvid</code> BV号(图文为空)<br>
             <code>dynType</code> 类型(普通视频/动态视频/充电专属/转发/图文/文字)<br>
             <code>dynamicId</code> 动态ID<br>
             <code>pubdate</code> 发布日期(2026-12-04) &nbsp; <code>pubtime</code> 发布时间(10-30-00)<br>
@@ -458,14 +458,14 @@
             <strong>语法：</strong><br>
             <code>变量名</code> 直接替换 &nbsp; <code>(:变量 默认值)</code> 空值用默认，默认值可含 <code>/</code> 建子文件夹 &nbsp; <code>/</code> 或 <code>\</code> 子文件夹分隔符<br><br>
             <strong>示例：</strong><br>
-            <code>dynType</code> → 按类型分目录 &nbsp; <code>pubdate/UpName-bvid</code> → 日期/UP主-BV号 &nbsp; <code>(:qn 其他)</code> → 画质为空时兜底<br>
+            <code>UpName-uid/dynType/pubdate-avTitle</code> → UP主-UID/类型/日期-标题 &nbsp; <code>(:qn 其他)</code> → 画质为空时兜底<br>
             <strong>提示：</strong>标题里的 emoji 和 <code>:*?"&lt;&gt;|</code> 等非法字符会自动替换，无需手动清理
           </div>
           <label class="dl-form-label">文件命名 <span class="help-btn" onclick="toggleHelp('fileHelp')" title="查看变量说明">?</span></label>
           <input type="text" id="fileTemplateInput" placeholder="默认：avTitle">
           <div id="fileHelp" class="help-detail" style="display:none">
             <strong>可用变量：</strong><br>
-            <code>avTitle</code> 标题 &nbsp; <code>UpName</code> UP主昵称 &nbsp; <code>uid</code> UP主UID<br>
+            <code>avTitle</code> 标题 &nbsp; <code>UpName</code> UP主首次昵称（按UID锁定）&nbsp; <code>uid</code> UP主UID<br>
             <code>bvid</code> BV号(图文为空) &nbsp; <code>dynType</code> 类型 &nbsp; <code>dynamicId</code> 动态ID<br>
             <code>pubdate</code> 发布日期(2026-12-04) &nbsp; <code>pubtime</code> 发布时间(10-30-00)<br>
             <code>qn</code> 画质代码(如80=1080P，图文为空)<br><br>
@@ -916,16 +916,16 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261217-strict54"></script>
-  <script src="/static/app-search.js?v=20261217-strict54"></script>
-  <script src="/static/app-download.js?v=20261217-strict54"></script>
-  <script src="/static/app-history.js?v=20261217-strict54"></script>
-  <script src="/static/app-settings.js?v=20261217-strict54"></script>
-  <script src="/static/app-common.js?v=20261217-strict54"></script>
-  <script src="/static/app-live.js?v=20261217-strict54"></script>
-  <script src="/static/app-auto.js?v=20261217-strict54"></script>
-  <script src="/static/app-account.js?v=20261217-strict54"></script>
-  <script src="/static/app-self.js?v=20261217-strict54"></script>
-  <script src="/static/app-init.js?v=20261217-strict54"></script>
+  <script src="/static/app.js?v=20261217-strict55"></script>
+  <script src="/static/app-search.js?v=20261217-strict55"></script>
+  <script src="/static/app-download.js?v=20261217-strict55"></script>
+  <script src="/static/app-history.js?v=20261217-strict55"></script>
+  <script src="/static/app-settings.js?v=20261217-strict55"></script>
+  <script src="/static/app-common.js?v=20261217-strict55"></script>
+  <script src="/static/app-live.js?v=20261217-strict55"></script>
+  <script src="/static/app-auto.js?v=20261217-strict55"></script>
+  <script src="/static/app-account.js?v=20261217-strict55"></script>
+  <script src="/static/app-self.js?v=20261217-strict55"></script>
+  <script src="/static/app-init.js?v=20261217-strict55"></script>
 </body>
 </html>

@@ -28,6 +28,8 @@ liverecord.py - B站 直播录制
 import os
 import time
 import threading
+
+from .bili.author_dir import resolve_author_name
 import subprocess
 
 from . import bilibili
@@ -306,12 +308,14 @@ class LiveRecorder:
             # 查不到的极少数情况才退回 UID，避免整段流程因查询失败而中断。
             if not str(uname or "").strip():
                 uname = self._resolve_uname(mid) or mid
+            # 按 UID 锁定首次昵称，避免 UP 改名后录播目录变化
+            locked_uname = resolve_author_name(mid, uname) or uname or mid
 
             # 录播归档结构：<下载根>/<账号B站昵称>/录播/<UP主>-<mid>/...
             # 账号昵称取不到时退回 "default"（与下载路径的单用户兜底一致）。
             owner = self._owner_nickname(cfg) or "default"
             out_dir = os.path.join(self._download_root(cfg), self._safe(owner),
-                                   "录播", self._safe(uname or mid) + "-" + self._safe(str(mid)))
+                                   "录播", self._safe(locked_uname) + "-" + self._safe(str(mid)))
             try:
                 os.makedirs(out_dir, exist_ok=True)
             except OSError as e:
