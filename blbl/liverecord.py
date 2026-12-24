@@ -307,11 +307,11 @@ class LiveRecorder:
             if not str(uname or "").strip():
                 uname = self._resolve_uname(mid) or mid
 
-            # 录播归档结构与下载一致：<下载根>/<账号B站昵称>/录播/<被录制UP主>/...
+            # 录播归档结构：<下载根>/<账号B站昵称>/录播/<UP主>-<mid>/...
             # 账号昵称取不到时退回 "default"（与下载路径的单用户兜底一致）。
             owner = self._owner_nickname(cfg) or "default"
             out_dir = os.path.join(self._download_root(cfg), self._safe(owner),
-                                   "录播", self._safe(uname or mid))
+                                   "录播", self._safe(uname or mid) + "-" + self._safe(str(mid)))
             try:
                 os.makedirs(out_dir, exist_ok=True)
             except OSError as e:

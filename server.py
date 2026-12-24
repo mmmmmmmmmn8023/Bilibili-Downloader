@@ -750,11 +750,13 @@ def _dl_acct_dir(params, owner, cookie, api):
 
 
 def _dl_source_folder_template(tpl):
-    """收藏夹/稍后再看使用旧目录结构：去掉模板中的 UpName 路径段。"""
+    """收藏夹/稍后再看使用旧目录结构：去掉模板里含作者标识的路径段
+    （UpName / uid / AuthorDir；如 UpName-uid/dynType/... → dynType/...）。"""
     if not tpl:
         return tpl
     parts = str(tpl).replace("\\", "/").strip("/").split("/")
-    kept = [p for p in parts if p and p.strip() != "UpName"]
+    kept = [p for p in parts if p.strip() and not re.search(
+        r"(?<![A-Za-z0-9_])(?:UpName|uid|AuthorDir)(?![A-Za-z0-9_])", p)]
     return "/".join(kept)
 
 
