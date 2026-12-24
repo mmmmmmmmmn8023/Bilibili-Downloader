@@ -311,7 +311,6 @@ function renderAutoList() {
     const st = autoStatus[uid] || {};
     if (st.has_new && enabled) newTotal += st.count;
     const badge = st.has_new && enabled ? `<span class="fav-up-badge new">${st.count}</span>` : "";
-    const checkIcon = `<span class="au-check${enabled ? " on" : ""}"></span>`;
     const init = escapeHtml((u.name || "?").slice(0, 1));
     const avatar = u.face
       ? `<img class="au-avatar" src="${escapeAttr(avatarImageUrl(u.face, 160) || u.face)}" alt="" onerror="var p=this.nextElementSibling;if(p){this.style.display='none';p.style.display='flex';}else{this.style.visibility='hidden';}"><span class="au-avatar" style="display:none;align-items:center;justify-content:center;background:#fb7299;color:#fff;font-size:11px;">${init}</span>`
@@ -335,7 +334,6 @@ function renderAutoList() {
     // 身份信息仍在 title 里（悬停可见 昵称 + UID），不会认不出是谁。
     const titleText = (u.name ? (u.name + " ") : "") + "UID:" + uid;
     return `<div class="auto-up-item${enabled ? " checked" : ""}" onclick="toggleAutoUp('${escapeAttr(uid)}')" title="${escapeAttr(titleText)}">
-      ${checkIcon}
       ${avatar}
       ${badge}
       ${liveBtn}
