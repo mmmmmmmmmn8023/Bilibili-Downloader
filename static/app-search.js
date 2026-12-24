@@ -490,7 +490,7 @@ function renderFavUps() {
     const init = (u.name || "?").slice(0, 1);
     const placeholder = `<span class="fav-up-avatar" style="display:${u.face ? "none" : "flex"};align-items:center;justify-content:center;background:#fb7299;color:#fff;font-size:12px;">${escapeHtml(init)}</span>`;
     const face = u.face
-      ? `<img class="fav-up-avatar" src="${escapeAttr(thumbUrl(u.face, 160) || u.face)}" alt="" onerror="var p=this.nextElementSibling;if(p){this.style.display='none';p.style.display='flex';}else{this.style.visibility='hidden';}">` + placeholder
+      ? `<img class="fav-up-avatar" src="${escapeAttr(avatarImageUrl(u.face, 160) || u.face)}" alt="" onerror="var p=this.nextElementSibling;if(p){this.style.display='none';p.style.display='flex';}else{this.style.visibility='hidden';}">` + placeholder
       : placeholder;
     const name = escapeHtml(u.name || ("UID:" + uid));
     return `<div class="fav-up-item" onclick='searchByQuery(${jsAttr(uid)})' title="${escapeAttr(u.name || ("UID:" + uid))}">
@@ -662,6 +662,24 @@ function thumbUrl(url, width = 160) {
   }
 }
 
+// 头像专用：走本地 /api/image 的 avatar 小缓存（仅头像；搜索候选/封面不走这里）
+function avatarImageUrl(url, width = 160) {
+  const raw = normalizeImageUrl(url);
+  if (!raw) return "";
+  try {
+    const u = new URL(raw);
+    if (!isBiliImageHost(u.hostname)) return raw;
+    if (window.__imgAuthEnabled && !window.__imgProxyKey) return raw;
+    const allowed = [64, 160, 320];
+    const w = allowed.includes(Number(width)) ? Number(width) : 160;
+    let out = "/api/image?url=" + encodeURIComponent(raw) + "&w=" + w + "&avatar=1";
+    if (window.__imgProxyKey) out += "&k=" + encodeURIComponent(window.__imgProxyKey);
+    return out;
+  } catch (e) {
+    return raw;
+  }
+}
+
 // 秒级时间戳 → "2026年7月26日18时35分"（时/分零补齐，年/月/日不补）
 function formatBiliDateTime(ts) {
   const dt = new Date(ts * 1000);
@@ -679,7 +697,7 @@ function renderUser(user, live) {
   const avatar = document.getElementById("userAvatar");
   const avatarFallback = document.getElementById("userAvatarFallback");
   if (user.face) {
-    avatar.src = thumbUrl(user.face, 160) || user.face;
+    avatar.src = avatarImageUrl(user.face, 160) || user.face;
     avatar.style.display = "block";
     if (avatarFallback) avatarFallback.style.display = "none";
   } else {

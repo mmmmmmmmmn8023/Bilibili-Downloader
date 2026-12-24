@@ -24,7 +24,7 @@ async function loadSelfChip() {
       const av = document.getElementById("selfChipAvatar");
       const fb = document.getElementById("selfChipFallback");
       const nameEl = document.getElementById("selfChipName");
-      if (av) { av.onerror = selfChipAvatarError; av.src = data.face ? (thumbUrl(data.face, 160) || data.face) : ""; av.style.display = data.face ? "block" : "none"; }
+      if (av) { av.onerror = selfChipAvatarError; av.src = data.face ? (avatarImageUrl(data.face, 160) || data.face) : ""; av.style.display = data.face ? "block" : "none"; }
       if (fb) {
         fb.textContent = (data.name || "?").charAt(0);
         fb.style.display = data.face ? "none" : "flex";
@@ -76,7 +76,7 @@ function renderSelfHeader() {
   const nm = document.getElementById("selfName");
   const uid = document.getElementById("selfUid");
   if (selfInfo.face) {
-    if (av) { av.src = thumbUrl(selfInfo.face, 160) || selfInfo.face; av.style.display = "block"; }
+    if (av) { av.src = avatarImageUrl(selfInfo.face, 160) || selfInfo.face; av.style.display = "block"; }
     if (fb) fb.style.display = "none";
   } else {
     if (av) av.style.display = "none";

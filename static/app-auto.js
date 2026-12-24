@@ -316,7 +316,7 @@ function renderAutoList() {
       : `<span style="width:12px;height:12px;border-radius:50%;border:1.5px solid #30363d;flex-shrink:0;"></span>`;
     const init = escapeHtml((u.name || "?").slice(0, 1));
     const avatar = u.face
-      ? `<img class="au-avatar" src="${escapeAttr(thumbUrl(u.face, 160) || u.face)}" alt="" onerror="var p=this.nextElementSibling;if(p){this.style.display='none';p.style.display='flex';}else{this.style.visibility='hidden';}"><span class="au-avatar" style="display:none;align-items:center;justify-content:center;background:#fb7299;color:#fff;font-size:11px;">${init}</span>`
+      ? `<img class="au-avatar" src="${escapeAttr(avatarImageUrl(u.face, 160) || u.face)}" alt="" onerror="var p=this.nextElementSibling;if(p){this.style.display='none';p.style.display='flex';}else{this.style.visibility='hidden';}"><span class="au-avatar" style="display:none;align-items:center;justify-content:center;background:#fb7299;color:#fff;font-size:11px;">${init}</span>`
       : `<span class="au-avatar" style="display:flex;align-items:center;justify-content:center;background:#fb7299;color:#fff;font-size:11px;">${init}</span>`;
     // 「录直播」开关：仅当该 UP 在这轮直播状态里正在录制或用户勾选时点亮。
     // 用独立按钮而不是整行点击 —— 整行点击已用于开关「监控」，

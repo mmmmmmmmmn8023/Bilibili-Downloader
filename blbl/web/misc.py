@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import hmac
+import hashlib
 import io
 import threading
 from urllib.parse import urljoin as _urljoin
@@ -20,10 +21,14 @@ from ..core.auth import _derive_image_key
 _NAMES = ('DEFAULT_USER', 'LOGS_DIR', 'STATE', '_autoclean_tasks', '_current_access_token', 'db', 'get_download_base', 'json', 'os', 'snapshot_tasks', 'snapshot_tasks_incremental', 'time')
 
 # ========================================================
-# 受限图片代理：仅 B站图片域名、并发上限 1（不落磁盘缓存）
+# 受限图片代理：仅 B站图片域名、并发上限 1；仅头像类可选小磁盘缓存（非头像不缓存）
 # ========================================================
 _IMG_MAX_FETCH_BYTES = 15 * 1024 * 1024
 _IMG_SEM = threading.BoundedSemaphore(1)
+_AVATAR_CACHE_MAX_BYTES = 30 * 1024 * 1024
+_AVATAR_CACHE_TTL = 30 * 86400
+_AVATAR_CACHE_LOCK = threading.Lock()
+_AVATAR_CACHE_BYTES = None
 _IMG_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
            "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 
@@ -123,6 +128,81 @@ def _img_convert(data, ct, width):
         return data, ct or "application/octet-stream", False
 
 
+def _avatar_cache_dir():
+    return os.path.join(getattr(db, "_DATA_DIR", "") or "", ".cache", "avatars")
+
+
+def _avatar_cache_key(url, width):
+    return hashlib.sha256(("avatar|%d|%s" % (int(width), str(url))).encode("utf-8")).hexdigest()
+
+
+def _avatar_cache_path(key):
+    return os.path.join(_avatar_cache_dir(), key[:2], key + ".webp")
+
+
+def _avatar_cache_get(key):
+    p = _avatar_cache_path(key)
+    try:
+        if not os.path.isfile(p):
+            return None
+        st = os.stat(p)
+        if time.time() - st.st_mtime > _AVATAR_CACHE_TTL:
+            os.remove(p)
+            return None
+        os.utime(p, None)
+        with open(p, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def _avatar_cache_put(key, data):
+    global _AVATAR_CACHE_BYTES
+    p = _avatar_cache_path(key)
+    with _AVATAR_CACHE_LOCK:
+        try:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            tmp = p + ".%d.tmp" % threading.get_ident()
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, p)
+            if _AVATAR_CACHE_BYTES is None:
+                n = 0
+                for dp, _dn, fns in os.walk(_avatar_cache_dir()):
+                    for fn in fns:
+                        try:
+                            n += os.path.getsize(os.path.join(dp, fn))
+                        except OSError:
+                            pass
+                _AVATAR_CACHE_BYTES = n
+            else:
+                _AVATAR_CACHE_BYTES += len(data)
+            if _AVATAR_CACHE_BYTES > _AVATAR_CACHE_MAX_BYTES:
+                files = []
+                for dp, _dn, fns in os.walk(_avatar_cache_dir()):
+                    for fn in fns:
+                        if not fn.endswith(".webp"):
+                            continue
+                        fp = os.path.join(dp, fn)
+                        try:
+                            st = os.stat(fp)
+                            files.append((st.st_mtime, st.st_size, fp))
+                        except OSError:
+                            pass
+                files.sort(key=lambda x: x[0])
+                target = int(_AVATAR_CACHE_MAX_BYTES * 0.8)
+                for _mt, sz, fp in files:
+                    if _AVATAR_CACHE_BYTES <= target:
+                        break
+                    try:
+                        os.remove(fp)
+                        _AVATAR_CACHE_BYTES -= sz
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+
+
 def bind(ns):
     """把 server.py 的命名空间挂进本模块（只挂方法体真正用到的名字）。"""
     bind_namespace(globals(), _NAMES, ns)
@@ -176,13 +256,13 @@ class MiscMixin:
         """容器健康探针：匿名可访问、不碰任何用户数据，只报存活。"""
         self._json({"ok": True})
 
-    def _img_send(self, body, ct, cacheable=True):
+    def _img_send(self, body, ct, cacheable=True, max_age=86400):
         try:
             self.send_response(200)
             self.send_header("Content-Type", ct or "application/octet-stream")
             self.send_header("Content-Length", str(len(body)))
             if cacheable:
-                self.send_header("Cache-Control", "private, max-age=86400")
+                self.send_header("Cache-Control", "private, max-age=%d" % int(max_age))
             else:
                 self.send_header("Cache-Control", "private, max-age=300")
             self.end_headers()
@@ -231,15 +311,29 @@ class MiscMixin:
         except Exception:
             w = 320
         w = max(32, min(2048, w))
+        avatar = str((params.get("avatar") or [""])[0] or "").strip().lower() in ("1", "true", "yes")
+        avatar_key = _avatar_cache_key(raw, w) if avatar else ""
+        if avatar:
+            cached = _avatar_cache_get(avatar_key)
+            if cached is not None:
+                self._img_send(cached, "image/webp", True, max_age=604800)
+                return
         if not _IMG_SEM.acquire(timeout=6.0):
             self._img_redirect(raw)
             return
         try:
             try:
+                if avatar:
+                    cached = _avatar_cache_get(avatar_key)
+                    if cached is not None:
+                        self._img_send(cached, "image/webp", True, max_age=604800)
+                        return
                 from ..bili.runtime import RUNTIME
                 data, ct = _img_fetch(raw, RUNTIME.verify_ssl)
                 out, out_ct, cacheable = _img_convert(data, ct, w)
-                self._img_send(out, out_ct, cacheable)
+                if avatar and cacheable:
+                    _avatar_cache_put(avatar_key, out)
+                self._img_send(out, out_ct, cacheable, max_age=(604800 if avatar else 86400))
             except Exception:
                 self._img_redirect(raw)
         finally:

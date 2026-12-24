@@ -98,6 +98,9 @@ jobs:
           _out, _ct, _cacheable = web_misc._img_convert(_b.getvalue(), 'image/jpeg', 320)
           _im = _PILImage.open(_io.BytesIO(_out))
           assert _ct == 'image/webp' and _cacheable and (_im.width, _im.height) == (320, 160), (_ct, _im.size)
+          # 头像专用小缓存读写
+          web_misc._avatar_cache_put('ci-avatar-test', b'avatar-bytes')
+          assert web_misc._avatar_cache_get('ci-avatar-test') == b'avatar-bytes'
           # ── 动态分类口径（前后端一致）──
           from blbl.bili import dynbuf as _dynbuf
           _joint = {'id': '1', 'type': 'video', 'type_label': '视频',
