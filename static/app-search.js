@@ -672,7 +672,7 @@ function avatarImageUrl(url, width = 160) {
     if (window.__imgAuthEnabled && !window.__imgProxyKey) return raw;
     const allowed = [64, 160, 320];
     const w = allowed.includes(Number(width)) ? Number(width) : 160;
-    let out = "/api/image?url=" + encodeURIComponent(raw) + "&w=" + w + "&avatar=1";
+    let out = "/api/image?url=" + encodeURIComponent(raw) + "&w=" + w + "&avatar=1&v=2";
     if (window.__imgProxyKey) out += "&k=" + encodeURIComponent(window.__imgProxyKey);
     return out;
   } catch (e) {

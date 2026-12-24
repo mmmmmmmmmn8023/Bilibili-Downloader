@@ -26,7 +26,8 @@ _NAMES = ('DEFAULT_USER', 'LOGS_DIR', 'STATE', '_autoclean_tasks', '_current_acc
 _IMG_MAX_FETCH_BYTES = 15 * 1024 * 1024
 _IMG_SEM = threading.BoundedSemaphore(1)
 _AVATAR_CACHE_MAX_BYTES = 30 * 1024 * 1024
-_AVATAR_CACHE_TTL = 30 * 86400
+_AVATAR_CACHE_TTL = 7 * 86400
+_AVATAR_BROWSER_MAX_AGE = 86400
 _AVATAR_CACHE_LOCK = threading.Lock()
 _AVATAR_CACHE_BYTES = None
 _IMG_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -316,7 +317,7 @@ class MiscMixin:
         if avatar:
             cached = _avatar_cache_get(avatar_key)
             if cached is not None:
-                self._img_send(cached, "image/webp", True, max_age=604800)
+                self._img_send(cached, "image/webp", True, max_age=_AVATAR_BROWSER_MAX_AGE)
                 return
         if not _IMG_SEM.acquire(timeout=6.0):
             self._img_redirect(raw)
@@ -326,14 +327,14 @@ class MiscMixin:
                 if avatar:
                     cached = _avatar_cache_get(avatar_key)
                     if cached is not None:
-                        self._img_send(cached, "image/webp", True, max_age=604800)
+                        self._img_send(cached, "image/webp", True, max_age=_AVATAR_BROWSER_MAX_AGE)
                         return
                 from ..bili.runtime import RUNTIME
                 data, ct = _img_fetch(raw, RUNTIME.verify_ssl)
                 out, out_ct, cacheable = _img_convert(data, ct, w)
                 if avatar and cacheable:
                     _avatar_cache_put(avatar_key, out)
-                self._img_send(out, out_ct, cacheable, max_age=(604800 if avatar else 86400))
+                self._img_send(out, out_ct, cacheable, max_age=(_AVATAR_BROWSER_MAX_AGE if avatar else 86400))
             except Exception:
                 self._img_redirect(raw)
         finally:
