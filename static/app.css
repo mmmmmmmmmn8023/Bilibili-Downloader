@@ -1964,6 +1964,12 @@
       justify-content: space-between;
     }
     .auto-up-item.checked { border-color: #fb7299; background: #fb729915; }
+    .auto-up-item .au-check {
+      display: inline-block; width: 12px; height: 12px; min-width: 12px;
+      flex: 0 0 12px; border-radius: 50%; box-sizing: border-box;
+    }
+    .auto-up-item .au-check.on { background: #fb7299; }
+    .auto-up-item .au-check:not(.on) { border: 1.5px solid #30363d; }
     @media (hover: hover) and (pointer: fine) {
       .auto-up-item:hover { border-color: #fb7299; }
     }
