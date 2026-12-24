@@ -67,4 +67,20 @@ def find_ffmpeg():
     return sys_ff or None
 
 
-__all__ = ["find_ffmpeg", "_FFMPEG_DIR", "_FFMPEG_PATH"]
+def low_priority_cmd(cmd):
+    """给 ffmpeg 命令加低 CPU/IO 优先级（POSIX）；Windows 或命令不存在时原样返回。"""
+    cmd = list(cmd or [])
+    if not cmd or os.name != "posix":
+        return cmd
+    exe = str(cmd[0] or "")
+    if not exe or not (os.path.isfile(exe) or shutil.which(exe)):
+        return cmd
+    prefix = []
+    if shutil.which("ionice"):
+        prefix += ["ionice", "-c2", "-n7"]
+    if shutil.which("nice"):
+        prefix += ["nice", "-n", "10"]
+    return prefix + cmd if prefix else cmd
+
+
+__all__ = ["find_ffmpeg", "low_priority_cmd", "_FFMPEG_DIR", "_FFMPEG_PATH"]

@@ -40,6 +40,9 @@ _auto_schedule_lock = threading.Lock()
 
 DEFAULT_AUTO_INTERVAL = 1800    # 默认 30 分钟
 MIN_AUTO_INTERVAL = 300         # 最短 5 分钟，防止误设过短触发风控
+# 带起始日期时：日常只快速看最新几批，完整补扫每 24 小时一次（手动检查仍完整补扫）
+AUTO_FULL_SCAN_INTERVAL = 24 * 3600
+AUTO_ROUTINE_MAX_BATCHES = 2
 
 # 单 UP 主自动检查连续失败计数（用于风控冷却退避，见 _auto_download_up）
 _auto_fail_count = {}
@@ -114,7 +117,7 @@ def _auto_notify(cfg, label, total_new):
                      f"errmsg={_mask_secret(str(resp_data.get('errmsg') or ''))}", "error")
     except Exception as e:
         auto_log(f"通知发送失败(企业微信 {masked}): {_mask_secret(str(e)[:300])}", "error")
-def _do_auto_check(label="定时检查"):
+def _do_auto_check(label="定时检查", force_full=False):
     """执行一次完整的自动化检查（所有启用 UP 主）。
     供手动触发和定时调度共用，内部加锁保证串行。
     label: 日志前缀（"手动检查"/"定时检查"）。
@@ -156,7 +159,7 @@ def _do_auto_check(label="定时检查"):
                 uname = u.get("name", uid)
             if uid:
                 auto_log(f"{label} {uname}({uid})")
-                total_new += _auto_download_up(api, uid, uname, seen)
+                total_new += _auto_download_up(api, uid, uname, seen, force_full=force_full)
         # 直播录制：检查完动态后，顺带过一遍「勾了录直播」的监控 UP。
         # 放在同一轮里做，复用已有检查周期，不额外增加调度链；
         # 独立 try —— 直播接口/ffmpeg 出错不能影响动态检查的结果与通知。
@@ -375,6 +378,23 @@ def _auto_cutoff_ts(cfg):
         return None
 
 
+def _auto_need_full_scan(uid, cfg, force_full=False, now=None):
+    """判断本次检查是否需要完整补扫起始日期边界。无起始日期或手动强制检查 True；其余每24小时完整补扫一次。"""
+    cutoff_date = str(cfg.get("auto_cutoff_date") or "").strip()
+    if not cutoff_date or force_full:
+        return True, cutoff_date
+    try:
+        st = db.auto_scan_get(uid) or {}
+    except Exception:
+        st = {}
+    last_full = float(st.get("last_full_ts") or 0)
+    prev_cutoff = str(st.get("cutoff_date") or "")
+    if prev_cutoff != cutoff_date or not last_full:
+        return True, cutoff_date
+    cur = float(now if now is not None else time.time())
+    return (cur - last_full) >= AUTO_FULL_SCAN_INTERVAL, cutoff_date
+
+
 def _auto_item_old(d, dtype, user):
     """按已下载记录判断单条动态是否已处理。"""
     if dtype in ("video", "forward") and d.get("bvid"):
@@ -541,7 +561,7 @@ def _auto_process_batch(dyns, cfg, cutoff_end, types, uid, uname, cookie, max_pa
     return sub_new, passed_filter, all_older_than_cutoff, stats["failed"], stats
 
 
-def _auto_download_up(api, uid, uname, seen=None):
+def _auto_download_up(api, uid, uname, seen=None, force_full=False):
     """自动下载UP主的最新内容（遵循下载类型设置）。
     逐批检查，遇到全部已下载的批就停止，不继续向后翻。
     seen: 本次检查的去重集合（跨UP主共享）。
@@ -558,6 +578,8 @@ def _auto_download_up(api, uid, uname, seen=None):
         cooldown_min = int(cfg.get("auto_cooldown_minutes", 30) or 0)
         max_pages = int(cfg.get("max_pages", 0) or 0)
         cutoff_end = _auto_cutoff_ts(cfg)
+        full_scan, cutoff_date = _auto_need_full_scan(uid, cfg, force_full=force_full)
+        scan_limit = 50 if full_scan else AUTO_ROUTINE_MAX_BATCHES
         if _auto_should_cooldown(uid, cooldown_min):
             auto_log(f"{uname}({uid}): 近期连续失败 {_auto_fail_count.get(uid, 0)} 次，冷却中（{cooldown_min} 分钟），本次跳过")
             return 0
@@ -570,7 +592,7 @@ def _auto_download_up(api, uid, uname, seen=None):
         total_downloaded = 0
         total_blocked = 0
 
-        for batch_no in range(1, 51):  # 安全上限 50 批
+        for batch_no in range(1, scan_limit + 1):  # 完整补扫上限 50 批；日常快速检查 2 批
             dyns, next_offset, has_more = api.fetch_dynamics_batch(uid, offset)
             if not dyns:
                 empty_batch_count += 1
@@ -597,8 +619,20 @@ def _auto_download_up(api, uid, uname, seen=None):
             # 只要它确属该类型+日期范围，就说明已扫到历史边界；反之若整批都被类型/日期过滤掉
             # （passed_filter=False），则不提前停，继续翻页找真正的目标内容。
             if all_older_than_cutoff:
-                auto_log(f"{uname}({uid}): 第 {batch_no} 批均早于起始日期，停止继续扫描")
+                if full_scan:
+                    auto_log(f"{uname}({uid}): 第 {batch_no} 批均早于起始日期，停止继续扫描")
                 break
+            if not full_scan:
+                # 日常快速检查：最新批无新内容即停；更老的历史补扫交给每日完整检查
+                if sub_new == 0:
+                    if submit_failed > 0:
+                        auto_log(f"{uname}({uid}): 快速检查第 {batch_no} 批提交失败 {submit_failed} 条，停止继续扫描（下次检查重试）", "warn")
+                    break
+                if not has_more or not next_offset:
+                    break
+                offset = next_offset
+                time.sleep(0.2)
+                continue
             # 有起始日期时必须按日期边界扫完：中途某批已下载不代表更老批次没有漏下内容；
             # 无起始日期时才允许「本批无新提交就提前停」避免无界翻页。
             if cutoff_end is None and passed_filter and sub_new == 0 and dyns:
@@ -627,6 +661,11 @@ def _auto_download_up(api, uid, uname, seen=None):
         # 成功扫完（无论是否有新内容都算本次成功），清除该 UP 失败计数
         _auto_fail_count[uid] = 0
         _auto_fail_time.pop(uid, None)
+        if full_scan and cutoff_date:
+            try:
+                db.auto_scan_set(uid, cutoff_date, time.time())
+            except Exception:
+                pass
         if total_new == 0:
             _parts = []
             if total_downloaded:
@@ -637,7 +676,8 @@ def _auto_download_up(api, uid, uname, seen=None):
                 _parts.append(f"{total_disabled} 条类型未启用")
             if total_old:
                 _parts.append(f"{total_old} 条早于起始日期")
-            auto_log(f"{uname}({uid}): 无新内容" + (f"（{'，'.join(_parts)}）" if _parts else ""))
+            _mode = "" if full_scan else "快速检查，"
+            auto_log(f"{uname}({uid}): {_mode}无新内容" + (f"（{'，'.join(_parts)}）" if _parts else ""))
         return total_new
     except Exception as e:
         auto_log(f"获取动态失败 uid={uid}: {e}", "error")

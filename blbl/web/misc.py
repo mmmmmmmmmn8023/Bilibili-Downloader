@@ -20,10 +20,10 @@ from ..core.auth import _derive_image_key
 _NAMES = ('DEFAULT_USER', 'LOGS_DIR', 'STATE', '_autoclean_tasks', '_current_access_token', 'db', 'get_download_base', 'json', 'os', 'snapshot_tasks', 'snapshot_tasks_incremental', 'time')
 
 # ========================================================
-# 受限图片代理：仅 B站图片域名、并发上限 2（不落磁盘缓存）
+# 受限图片代理：仅 B站图片域名、并发上限 1（不落磁盘缓存）
 # ========================================================
 _IMG_MAX_FETCH_BYTES = 15 * 1024 * 1024
-_IMG_SEM = threading.BoundedSemaphore(2)
+_IMG_SEM = threading.BoundedSemaphore(1)
 _IMG_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
            "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 
@@ -201,7 +201,7 @@ class MiscMixin:
             pass
 
     def _api_image(self, params):
-        """B站图片缩略/预览代理：域名白名单 + 并发 2 + 无权限时 302 回原图地址。"""
+        """B站图片缩略/预览代理：域名白名单 + 并发 1 + 无权限时 302 回原图地址。"""
         raw = str((params.get("url") or [""])[0] or "").strip()
         if not _img_url_allowed(raw):
             try:

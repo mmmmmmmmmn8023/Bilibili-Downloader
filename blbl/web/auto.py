@@ -39,7 +39,7 @@ class AutoMixin:
                                          "retry_after": wait}, ensure_ascii=False).encode("utf-8"))
             return
         STATE.last_auto_check_ts = now
-        threading.Thread(target=lambda: _do_auto_check(label="手动检查"), daemon=True).start()
+        threading.Thread(target=lambda: _do_auto_check(label="手动检查", force_full=True), daemon=True).start()
         self._json({"ok": True})
     def _api_auto_status(self, data):
         """查询监控UP主的最新内容状态。

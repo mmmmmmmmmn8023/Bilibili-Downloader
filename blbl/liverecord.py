@@ -30,6 +30,7 @@ import time
 import threading
 
 from .bili.author_dir import resolve_author_name
+from .bili.ffmpeg import low_priority_cmd
 import subprocess
 
 from . import bilibili
@@ -442,7 +443,7 @@ class LiveRecorder:
     def _record_spawn(self, sess, cmd, seg_min):
         """启动 ffmpeg 进程；失败返回 None。"""
         try:
-            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+            proc = subprocess.Popen(low_priority_cmd(cmd), stdin=subprocess.PIPE,
                                     stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL)
         except Exception as e:

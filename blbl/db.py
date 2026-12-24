@@ -158,6 +158,14 @@ def init_db():
                 )"""
             )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sync_status ON sync_files(status)")
+            # 自动检查状态：记录每个 UP 上次完整补扫时间与截止日期配置，日常走快速检查
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS auto_scan_state (
+                    uid           TEXT PRIMARY KEY,
+                    cutoff_date   TEXT NOT NULL DEFAULT '',
+                    last_full_ts  REAL NOT NULL DEFAULT 0
+                )"""
+            )
             # 作者 UID -> 首次昵称映射：保证 UpName-uid 目录按 UID 稳定匹配
             conn.execute(
                 """CREATE TABLE IF NOT EXISTS authors (
@@ -957,3 +965,45 @@ def load_sync_config():
 def save_sync_config(cfg):
     """整份覆盖写网盘同步配置。返回是否成功。"""
     return _write_config_db(cfg or {}, _SYNC_TABLE)
+
+
+# ----------------------- 自动检查状态 -----------------------
+def auto_scan_get(uid):
+    uid = str(uid or "").strip()
+    if not uid:
+        return {}
+    with _db_lock:
+        conn = _connect()
+        try:
+            row = conn.execute(
+                "SELECT cutoff_date, last_full_ts FROM auto_scan_state WHERE uid=?",
+                (uid,),
+            ).fetchone()
+            if row is None:
+                return {}
+            return {"cutoff_date": str(row[0] or ""), "last_full_ts": float(row[1] or 0)}
+        except sqlite3.Error:
+            return {}
+        finally:
+            conn.close()
+
+
+def auto_scan_set(uid, cutoff_date, last_full_ts=None):
+    uid = str(uid or "").strip()
+    if not uid:
+        return False
+    now = float(last_full_ts if last_full_ts is not None else time.time())
+    with _db_lock:
+        conn = _connect()
+        try:
+            conn.execute(
+                "INSERT INTO auto_scan_state(uid,cutoff_date,last_full_ts) VALUES(?,?,?) "
+                "ON CONFLICT(uid) DO UPDATE SET cutoff_date=excluded.cutoff_date, last_full_ts=excluded.last_full_ts",
+                (uid, str(cutoff_date or ""), now),
+            )
+            conn.commit()
+            return True
+        except sqlite3.Error:
+            return False
+        finally:
+            conn.close()

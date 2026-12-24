@@ -364,7 +364,7 @@ function renderTextWithEmoji(text, emojiMap) {
     if (!safeUrl) continue;
     // 文字已被 escapeHtml，占位符里的特殊字符（如 &）也要转义后再匹配
     const escapedName = escapeHtml(name);
-    const _emojiSrc = (typeof localImageUrl === "function" ? localImageUrl(safeUrl, 64) : "") || safeUrl;
+    const _emojiSrc = (typeof thumbUrl === "function" ? thumbUrl(safeUrl, 64) : "") || safeUrl;
     const imgTag = `<img class="dy-emoji" src="${escapeAttr(_emojiSrc)}" alt="${escapeAttr(name)}" title="${escapeAttr(name)}" loading="lazy">`;
     html = html.split(escapedName).join(imgTag);
   }

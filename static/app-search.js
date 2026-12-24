@@ -617,7 +617,8 @@ function isBiliImageHost(host) {
     h === "biliimg.com" || h.endsWith(".biliimg.com");
 }
 
-// 本地图片代理 URL（仅 B站图片域名；未登录/无密钥时返回空串由调用方回退远程地址）
+// 本地图片代理 URL（仅 B站图片域名；未登录/无密钥时返回空串由调用方回退远程地址）。
+// 常规简单图片优先直连 B站 CDN 缩放，只有带 query / 已带 @ / 特殊格式才走本地代理，降低服务器负担。
 function localImageUrl(url, width) {
   const raw = normalizeImageUrl(url);
   if (!raw) return "";
@@ -637,19 +638,25 @@ function localImageUrl(url, width) {
 
 function thumbUrl(url, width = 160) {
   if (!url) return url;
-  const local = localImageUrl(url, width);
-  if (local) return local;
   // 安全 + 协议规范化：非 http(s) 一律回退空串（占位图），
   // 协议相对 URL 补成 https 绝对地址。
   url = normalizeImageUrl(url);
   if (!url) return "";
   try {
     const u = new URL(url);
-    if (!/hdslb\.com$/i.test(u.hostname)) return url;
-    if (u.pathname.includes("@") || u.search) return url;
-    const ext = (u.pathname.split(".").pop() || "").toLowerCase();
-    if (!["jpg", "jpeg", "png", "webp"].includes(ext)) return url;
-    return url + "@" + width + "w.webp";
+    if (!isBiliImageHost(u.hostname)) return url;
+    // 常规 B站主图 CDN（hdslb.com）直接按宽度转 WebP；服务器不再参与日常缩略图请求
+    const _host = String(u.hostname || "").toLowerCase();
+    const _cdnResize = (_host === "hdslb.com" || _host.endsWith(".hdslb.com"));
+    if (_cdnResize && !u.pathname.includes("@") && !u.search) {
+      const ext = (u.pathname.split(".").pop() || "").toLowerCase();
+      const allowed = [64, 160, 320, 640, 1280, 1920];
+      const w = allowed.includes(Number(width)) ? Number(width) : 160;
+      if (["jpg", "jpeg", "png", "webp"].includes(ext)) return url + "@" + w + "w.webp";
+    }
+    // 带 query / 已带 @ / GIF 等特殊 URL 才走本地缩放代理；无 key 时回退直连
+    const local = localImageUrl(url, width);
+    return local || url;
   } catch (e) {
     return "";
   }

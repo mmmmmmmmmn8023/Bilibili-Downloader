@@ -300,6 +300,17 @@ jobs:
           assert _author_dir.resolve_author_name("99887766", "新昵称") == "旧昵称"
           assert _author_dir.resolve_author_name("99887767", "旧昵称") == "旧昵称"
           assert _author_dir.resolve_author_name("", "无UID") == "无UID"
+          # 自动检查：完整补扫状态表 + 每日/手动完整补扫判定
+          assert db.auto_scan_get("99887766") == {}
+          db.auto_scan_set("99887766", "2026-12-24", 1000.0)
+          assert db.auto_scan_get("99887766")["cutoff_date"] == "2026-12-24"
+          from blbl.auto import autodl as _autodl
+          _need1, _ = _autodl._auto_need_full_scan("99887766", {"auto_cutoff_date": "2026-12-24"}, now=2000.0)
+          _need2, _ = _autodl._auto_need_full_scan("99887766", {"auto_cutoff_date": "2026-12-24"}, now=1000.0 + _autodl.AUTO_FULL_SCAN_INTERVAL + 1)
+          _need3, _ = _autodl._auto_need_full_scan("99887767", {"auto_cutoff_date": "2026-12-24"}, now=2000.0)
+          assert _need1 is False and _need2 is True and _need3 is True
+          from blbl.bili.ffmpeg import low_priority_cmd as _lpc
+          assert _lpc(["/nonexistent/ffmpeg"]) == ["/nonexistent/ffmpeg"]
           class FakeApi:
               def download_dynamic(self, dynamic, save_dir, task_id, **kw):
                   seen_dyn_dir["save_dir"] = save_dir

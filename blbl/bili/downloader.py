@@ -20,7 +20,7 @@ from .constants import DEFAULT_HEADERS
 from .author_dir import resolve_author_name
 from .errors import _is_conn_error
 from .files import _ensure_disk_space, _valid_video_file
-from .ffmpeg import find_ffmpeg
+from .ffmpeg import find_ffmpeg, low_priority_cmd
 from .labels import _qn_label_from_play, dyn_folder_type_from_dynamic
 from .naming import render_template, sanitize_filename
 from .runtime import RUNTIME
@@ -357,6 +357,7 @@ class DownloaderMixin:
         """
         fh = None
         proc = None
+        cmd = low_priority_cmd(cmd)
         try:
             if log_path:
                 fh = open(log_path, "w")
