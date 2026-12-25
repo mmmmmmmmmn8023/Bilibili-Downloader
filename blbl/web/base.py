@@ -2,13 +2,13 @@
 """base.py - HTTP 基础设施层（原 server.py 的 Handler 框架方法）。
 
 从 server.py 搬出：
-  * 14 个框架方法：do_GET / do_POST / _dispatch / _json / _guard / _read_body /
-    _serve_static / _client_ip / _check_same_origin / _preflight_check /
-    log_message / _page_arg / _download_owner / _task_bvid
+  * 15 个框架方法：end_headers / do_GET / do_POST / _dispatch / _json / _guard /
+    _read_body / _serve_static / _client_ip / _check_same_origin /
+    _preflight_check / log_message / _page_arg / _download_owner / _task_bvid
   * 它们依赖的模块级辅助：静态文件缓存、_BILI_ROUTES、_TOKEN_EXEMPT、
     _log_internal_error、_is_loopback_host、STATIC_DIR
 
-业务方法（_api_* 等）留在 server.py 的 Handler 里，后续按 mixin 逐步搬出。
+业务方法（_api_* 等）已按模块拆到 blbl/web/*.py 的 mixin，由 Handler 多继承获得。
 Handler 改为继承 BaseHandler，所有框架方法经由继承获得，方法名一字未改
 ——路由表用字符串反射调用，名字不能动。
 """
@@ -34,7 +34,7 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fil
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
 # 静态资源压缩缓存：{文件路径: (etag, 原始字节, gzip字节)}
-# 文件不变时复用上次的 gzip 结果，避免每次请求都重新压缩（230KB 压缩约 10ms）。
+# 文件不变时复用上次的 gzip 结果，避免每次请求都重新压缩（全部静态文件压缩一次约几十 ms）。
 # 只缓存压缩产物，不缓存响应头；ETag 变化即视为换了文件，自动重算。
 _STATIC_GZ_CACHE = {}
 _STATIC_GZ_CACHE_LOCK = threading.Lock()
@@ -246,12 +246,12 @@ class BaseHandler(BaseHTTPRequestHandler):
         # 不再放行「同主机不同端口」：服务器部署下任意本地进程都能借这条绕过同源校验。
         return False
     def _serve_static(self, filename, content_type=None, cache_key=""):
-        """读取并返回 static 目录下的文件（支持 gzip + ETag 协商缓存）。
+        """读取并返回 static 目录下的文件（支持 gzip + 版本化长缓存 / ETag 协商）。
 
         性能要点：
-        - gzip：app.js 约 230KB，压缩后约 60KB（降 74%），文本类资源必压。
-        - ETag：按文件 mtime+size 生成，未改动时浏览器直接 304，不重传。
-          取代原先的 no-store（那样每次刷新都要重下 230KB）。
+        - gzip：static/ 下 11 个 JS 合计约 250KB，压缩后约 114KB；文本类资源必压。
+        - 带 ?v= 版本参数的资源返回 immutable 长缓存（版本号一改 URL 就变）；
+          index.html 与无版本参数的请求走 ETag 协商（按 mtime+size 生成，未改动时 304）。
         - 304 分支只有几十字节响应头，比重传整个文件快两个数量级。
         """
         # 防止路径穿越攻击

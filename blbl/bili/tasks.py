@@ -133,7 +133,7 @@ def snapshot_tasks_incremental(since_versions):
       removed       客户端有、服务端已没有的 task_id 列表
       next_versions 全量 {task_id: _v}，客户端直接整体替换本地版本表
 
-    目的：150 个任务、1.5 秒一轮时，全量下发是 61KB/轮 ≈ 143MB/小时。
+    目的：150 个任务、3 秒一轮时，全量下发是 61KB/轮 ≈ 73MB/小时。
     实际通常只有 1~2 个任务在变，增量后每轮只有几百字节。
     """
     try:

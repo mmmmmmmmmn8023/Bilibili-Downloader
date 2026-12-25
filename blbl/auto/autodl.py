@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """autodl.py - 自动化下载后台线程。
 
-从 server.py 搬出 11 个函数（469 行）+ 8 个模块状态/常量：
+从 server.py 搬出自动化下载相关函数与模块状态/常量：
 
   _auto_log / _auto_log_lock / _auto_check_lock / _auto_schedule_lock
   DEFAULT_AUTO_INTERVAL / MIN_AUTO_INTERVAL
@@ -10,7 +10,7 @@
 状态只在 autodl 函数内使用（已核实无外部引用），随函数一起搬入本模块。
 外部依赖（server.py 的 STATE、load_config、_logger、_server_base_url 等，
 以及 dynbuf 的 _auto_content_label）由 server.py 末尾调用 bind(globals())
-注入本模块全局，方法体一字未改。
+注入本模块全局。
 """
 
 from __future__ import annotations

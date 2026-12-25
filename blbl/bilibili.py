@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """bilibili.py - B站 API 门面。
 
-BilibiliAPI 的 46 个方法已按功能拆到 blbl/bili/ 下的 mixin：
+BilibiliAPI 的方法已按功能拆到 blbl/bili/ 下的 mixin：
 
   client.py      http 内核：会话/指纹 cookies/WBI 签名/_api_get
   user.py        UP主/用户信息/搜索/投稿列表

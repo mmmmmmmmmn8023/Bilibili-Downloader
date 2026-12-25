@@ -1,9 +1,8 @@
 # -*- coding: utf-8 -*-
 """misc.py - 系统状态 / 健康检查 / 日志下载 / 清理历史 的 HTTP 接口 mixin。
 
-从 server.py 的 Handler 搬出：4 个方法。
 方法体内直接引用 server.py 的模块级名字，由 server.py 末尾调用 bind(globals())
-注入本模块全局（名字与对象完全一致，方法体一字未改）。
+注入本模块全局（与 server.py 共享同一批对象）。
 """
 
 from __future__ import annotations
@@ -222,7 +221,7 @@ class MiscMixin:
           1) 无 since 参数 → 全量下发 {"tasks": {...}}（兼容老调用方 & 首次拉取）
           2) 带 since=<JSON> → 增量下发 {"changed", "removed", "versions"}
 
-        增量是性能关键：150 个任务全量约 61KB/轮，1.5 秒一轮就是 143MB/小时；
+        增量是性能关键：150 个任务全量约 61KB/轮，按活跃 3 秒 / 空闲 10 秒轮询就是上百 MB/小时；
         而实际通常只有 1~2 个任务在变。客户端传上次的 {"task_id": _v}，
         服务端只回版本号变大的任务，每轮降到几百字节。
 
@@ -285,7 +284,7 @@ class MiscMixin:
             pass
 
     def _api_image(self, params):
-        """B站图片缩略/预览代理：域名白名单 + 并发 1 + 无权限时 302 回原图地址。"""
+        """B站图片缩略/预览代理：域名白名单 + 头像/其他各 2 并发 + 无权限时 302 回原图地址。"""
         raw = str((params.get("url") or [""])[0] or "").strip()
         if not _img_url_allowed(raw):
             try:

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """api.py - BilibiliAPI 类组装。
 
-46 个方法按功能拆到各 mixin：
+方法按功能拆到各 mixin：
   client / user / dynamic / video / login / favorite / stream / downloader
 
 本模块只负责多继承组装，方法实现都在对应 mixin 文件里。

@@ -111,24 +111,24 @@ python3 -c "from blbl import db;c=db.load_user_config();c['login_user']='admin';
 | `sessdata` | B站登录态，**切勿提交到公开仓库** |
 | `download_dir` | 下载根目录，留空用内置 `downloads/`（受边界校验）|
 | `folder_template` / `file_template` | 文件夹/文件名命名模板 |
-| `qn` | 画质档位（`127` 最高 / `120` 4K / `80` 1080P / `64` 720P）|
+| `qn` | 画质档位（`127` 最高 / `120` 4K / `116` 1080P60 / `112` 1080P+ / `80` 1080P / `64` 720P / `32` 480P / `16` 360P）|
 | `download_types` | 允许下载的动态类型，空数组=全部禁止 |
 | `max_concurrent` | 同时下载任务数（默认 1）|
 | `download_threads` | 单文件分段线程数（默认 2）|
 | `speed_limit` | 单文件限速（KB/s，0=不限）|
-| `proxy` | 下载代理 |
+| `proxy` | B站接口与下载的 HTTP 代理 |
 | `max_duration` | 单视频最大时长（秒，0=不限）|
 | `max_pages` | 分P 最多下载数量（0=不限）|
 | `ffmpeg_timeout` | 单次 ffmpeg 合并超时（秒，默认 600，范围 60~7200）|
 | `insecure_tls` | 1 时跳过 B站接口的 TLS 校验（默认 0）|
 | `auto_uids` | 自动监控的 UP主 列表 |
 | `auto_schedule_enabled` | 是否启用定时检查（默认关闭；关闭时仍可手动检查）|
-| `auto_interval` | 定时检查间隔（秒，默认 1800）|
+| `auto_interval` | 定时检查间隔（秒，默认 1800，最短 300）|
 | `auto_cutoff_date` | 只下载此日期及之后发布的内容（YYYY-MM-DD，含当天）|
 | `auto_cooldown_minutes` | 某 UP 连续失败后的冷却时长（分钟，默认 30，0=不冷却）|
 | `wecom_webhook` | 企业微信群机器人 webhook，自动检查完成通知（留空关闭）|
 | `live_record_enabled` | 录播总开关（关闭时禁止任何录制入口）|
-| `live_qn` | 直播录制画质档位（默认 250）|
+| `live_qn` | 直播录制画质档位（默认 `10000` 原画；可选 `30000` 杜比 / `20000` 4K / `400` 蓝光 / `250` 超清 / `150` 高清 / `80` 流畅）|
 | `live_segment_minutes` | 录播分段时长（分钟，0=整场一个文件，默认 30）|
 | `live_reconnect_delay` | 断流重连间隔（秒，默认 30）|
 | `live_max_retry` | 断流最大重试次数（默认 10）|
@@ -146,7 +146,7 @@ file_template   = avTitle-UpName-bvid-pubdate
 ```
 
 ```
-folder_template = UpName/:dynType 其他
+folder_template = UpName/(:dynType 其他)
 file_template   = (:pubdate 未知日期)-avTitle
 → downloads/B站昵称/老番茄/其他/2026-12-11-【标题】.mp4
 ```
@@ -215,7 +215,8 @@ file_template   = (:pubdate 未知日期)-avTitle
 - **切勿提交 `data/`**（含 SESSDATA、口令哈希、下载记录），`.gitignore` 白名单已屏蔽
 - 服务器不向前端返回明文 SESSDATA
 - 公网部署必须 `BILI_DL_AUTH=on`
-- 下载目录有边界校验；通知 Webhook 拒绝内网地址
+- 下载目录有边界校验；配置写入有白名单；写接口校验同源（Origin/Referer），防跨站请求
+- 通知 Webhook 在日志中脱敏，不输出 key 明文
 
 ## 项目结构
 
@@ -239,6 +240,7 @@ blbl/
 │   ├── downloader.py  下载 / FFmpeg 合并 / 动态下载
 │   ├── tasks.py       任务状态与取消机制
 │   ├── dynbuf.py      动态分页缓冲
+│   ├── author_dir.py  作者目录（按 UID 锁定首次昵称）
 │   ├── naming.py errors.py labels.py ffmpeg.py constants.py files.py runtime.py
 ├── web/               HTTP 接口层
 │   ├── base.py        BaseHandler（JSON / 鉴权 / 静态资源）

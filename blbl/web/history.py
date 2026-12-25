@@ -1,9 +1,8 @@
 # -*- coding: utf-8 -*-
 """history.py - 下载历史 的 HTTP 接口 mixin。
 
-从 server.py 的 Handler 搬出：3 个方法。
 方法体内直接引用 server.py 的模块级名字，由 server.py 末尾调用 bind(globals())
-注入本模块全局（同一对象，方法体一字未改）。
+注入本模块全局（与 server.py 共享同一批对象）。
 """
 
 from __future__ import annotations

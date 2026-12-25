@@ -89,7 +89,7 @@ DEFAULT_PORT = 8000
 # 以前这里是硬编码 8000，而自动下载又通过 http://127.0.0.1:8000 自调用复用队列，
 # 改端口就静默全挂；现在两处都走 _server_base_url()，只有这一个来源。
 
-# 免访问令牌的接口：健康探针与 /api/me（前端据此决定是否弹口令框）。
+# 免访问令牌的接口：健康探针、/api/me、/api/login 与 /api/image（后者另用图片代理 key 校验）。
 # 浏览器在其余 /api/ 请求上注入 X-Access-Token 头通过令牌门；不再下发令牌 cookie。
 
 # /api/config 的写入白名单：前端「设置」页真正会改的键。
@@ -164,10 +164,6 @@ def _kick_sync(paths=None):
         except Exception:
             pass
 
-
-# 静态资源压缩缓存：{文件路径: (etag, 原始字节, gzip字节)}
-# 文件不变时复用上次的 gzip 结果，避免每次请求都重新压缩（230KB 压缩约 10ms）。
-# 只缓存压缩产物，不缓存响应头；ETag 变化即视为换了文件，自动重算。
 
 # UP 主名片缓存（/api/up_card）：{mid: (ts, info|None)}
 # 该接口每次都要打 B站 card API（200~500ms），而头像/昵称几乎不会变。
@@ -290,7 +286,7 @@ _console.setLevel(logging.INFO)
 _console.setFormatter(logging.Formatter("[%(levelname)s] %(message)s"))
 _logger.addHandler(_console)
 
-# 文件 handler（每天滚动，保留 7 天）
+# 文件 handler（按大小滚动：5MB × 3 份）
 #
 # 这里必须容错：进程常以低权限用户运行，而程序目录可能属 root，建目录/开
 # 文件会抛 PermissionError。原先是裸 makedirs + TimedRotatingFileHandler，
