@@ -946,12 +946,6 @@ def sync_recent(limit=20):
     return out
 
 
-def all_user_configs():
-    """读取单份配置并按 {"default": cfg} 返回，供同步扫描收集下载目录。"""
-    with _config_lock:
-        return {"default": load_user_config(DEFAULT_USER)}
-
-
 # ----------------------- 网盘同步配置 -----------------------
 def load_sync_config():
     """读网盘同步配置。库内为空时返回 None（区别于「空配置」的 {}），

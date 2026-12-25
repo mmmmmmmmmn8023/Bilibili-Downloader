@@ -356,17 +356,6 @@
       .fav-up-del:hover { color: #f85149; background: #f8514920; }
     }
     .fav-up-del .i { width: 11px; height: 11px; }
-    .fav-up-badge.new {
-      display: inline-flex; align-items: center; justify-content: center;
-      font-size: 11px; font-weight: 600; line-height: 1.4;
-      padding: 2px 8px;
-      box-sizing: border-box;
-      border-radius: 999px;
-      background: #fb7299;
-      color: #fff;
-      margin-left: 4px;
-    }
-
     /* ===== 用户信息卡 ===== */
     .user-card {
       max-width: 900px;
@@ -952,8 +941,6 @@
       font-size: 12.5px; color: #c9d1d9; cursor: pointer; user-select: none;
     }
     .history-filter-label input { width: 18px; height: 18px; accent-color: #fb7299; cursor: pointer; }
-    .history-up { font-size: 11px; color: #6e7681; margin-top: 2px; }
-    .history-up b { color: #8b949e; font-weight: 500; }
     .btn-batch {
       padding: 6px 16px;
       background: #1f6feb;
@@ -2194,7 +2181,6 @@
     .modal .auto-adv-input { -moz-appearance: textfield; appearance: textfield; }
     .auto-adv-notify { display: flex; flex: 1 1 280px; align-items: center; gap: 5px; white-space: nowrap; font-size: 11px; color: #c9d1d9; }
     .auto-adv-notify input { flex: 1; min-width: 180px; min-height: 32px; box-sizing: border-box; padding: 5px 8px; background: #0d1117; border: 1px solid #30363d; border-radius: 4px; color: #e6edf3; font-size: 12px; outline: none; margin-bottom: 0; }
-    .auto-adv-save { margin-left: auto; }
     .auto-adv-foot { font-size: 11px; color: #6e7681; margin-top: 4px; }
     .auto-check-label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
       font-size: 13px; line-height: 20px; color: #c9d1d9; }
@@ -2511,19 +2497,6 @@
     .page-input:focus { outline: none; border-color: #fb7299; }
 
     /* ===== 顶部『我的』按钮 + 登录头像 ===== */
-    .navbar .navbar-btn {
-      background: #21262d;
-      border: 1px solid #30363d;
-      color: #e6edf3;
-      padding: 6px 14px;
-      border-radius: 6px;
-      cursor: pointer;
-      font-size: 14px;
-      transition: 0.2s;
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .navbar .navbar-btn:hover { border-color: #fb7299; }
-    }
     .self-chip {
       display: flex;
       align-items: center;
@@ -2725,7 +2698,7 @@
       .auto-up-item { padding: 5px 8px; gap: 5px; font-size: 12px; }
       .auto-up-item .au-avatar { width: 18px; height: 18px; }
       .au-live { font-size: 10px; padding: 1px 5px; }
-      .content, .tabs, .user-card, .uc-list, .live-list { padding-left: 14px; padding-right: 14px; }
+      .content, .tabs, .user-card, .uc-list { padding-left: 14px; padding-right: 14px; }
     }
     /* 移动端顶部导航：锁高，避免自动下载指示器出现时 logo 换行撑高 */
     @media (max-width: 680px) {
@@ -2760,7 +2733,7 @@
       .fav-up-list { grid-template-columns: repeat(2, 1fr); }
       .navbar { padding: 8px 10px; gap: 8px; }
       .navbar .logo { font-size: 15px; }
-      .content, .tabs, .user-card, .uc-list, .live-list { padding-left: 10px; padding-right: 10px; }
+      .content, .tabs, .user-card, .uc-list { padding-left: 10px; padding-right: 10px; }
       /* 超窄屏：「自动下载中」只留状态圆点，避免把导航挤到换行 */
       #autoFloatText { display: none; }
       #autoFloat { padding: 0 7px; }
@@ -2961,7 +2934,7 @@
          不锁的话长按会选中半个词、还弹出系统选择菜单，与「点一下就切换」的
          交互预期冲突。这里一次性列全，避免以后新增徽章又漏掉。 */
       .dy-type, .dy-pinned,
-      .fav-up-badge, .level-badge, .charge-badge,
+      .level-badge, .charge-badge,
       .dl-qn, .live-uid, .live-badge, .dy-duration, .sc-duration,
       .uid-badge
     ) {
@@ -2988,13 +2961,13 @@
       .page-btn, .page-input, .page-jump-input,
       /* 弹窗关闭 / 导航 / 返回 */
       .history-close, .back-btn, .nav-settings-btn, .nav-settings-item,
-      .help-btn, .monitor-btn, .collapse-btn, .modal-close,
+      .help-btn, .monitor-btn, .collapse-btn,
       /* 下载任务面板 */
       .dl-btn, .dl-title, .dl-stats, .panel-header,
       /* 搜索与筛选 */
       .dyn-filter-btn, .fav-sub-tab, .self-tab, .tab, .auto-up-quick,
       /* 自动下载 / 直播列表内的操作 */
-      .au-live, .au-remove, .auto-adv-save, .auto-check-label,
+      .au-live, .au-remove, .auto-check-label,
       /* 监控列表项本身及其内部元素（整项可点切换启用/停用） */
       .auto-up-item, .auto-up-list, .au-avatar, .auto-add-row,
       /* 搜索候选条目（点击选中该 UP 主）、动态卡片（整卡可点/含复选框） */
@@ -3133,7 +3106,6 @@
       width: 16px; height: 16px; margin: 0; padding: 0; flex: 0 0 auto;
       accent-color: #fb7299; cursor: pointer;
     }
-    .dyn-scope-item .dyn-scope-count { margin-left: auto; color: #7d8590; font-size: 12px; }
     .dyn-scope-item.active { border-color: #fb7299; background: #fb729915; color: #e6edf3; }
   
 

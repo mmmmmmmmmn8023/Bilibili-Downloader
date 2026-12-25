@@ -128,7 +128,8 @@ class BaseHandler(BaseHTTPRequestHandler):
             if path in ("/", "/index.html"):
                 self._serve_static("index.html", "text/html")
             elif path.startswith("/static/"):
-                self._serve_static(path[8:])
+                # 带 ?v=<版本> 的静态资源按内容寻址：版本号一改 URL 就变，可放心长缓存
+                self._serve_static(path[8:], cache_key=(params.get("v") or [""])[0])
             else:
                 self._dispatch(GET_ROUTES, parse_qs(parsed.query))
         except Exception as e:
@@ -244,7 +245,7 @@ class BaseHandler(BaseHTTPRequestHandler):
             return True
         # 不再放行「同主机不同端口」：服务器部署下任意本地进程都能借这条绕过同源校验。
         return False
-    def _serve_static(self, filename, content_type=None):
+    def _serve_static(self, filename, content_type=None, cache_key=""):
         """读取并返回 static 目录下的文件（支持 gzip + ETag 协商缓存）。
 
         性能要点：
@@ -259,6 +260,10 @@ class BaseHandler(BaseHTTPRequestHandler):
         if not os.path.isfile(filepath):
             self.send_error(404)
             return
+        # 带版本号参数的静态资源可长缓存（?v= 变了 URL 就变，浏览器自然拉新文件）；
+        # index.html 与无版本参数的请求仍走 no-cache 协商，避免改动后用到旧文件。
+        cache_control = ("public, max-age=31536000, immutable"
+                         if cache_key else "no-cache")
 
         ext = os.path.splitext(filename)[1].lower()
         types = {
@@ -289,7 +294,7 @@ class BaseHandler(BaseHTTPRequestHandler):
         if inm and etag in inm:
             self.send_response(304)
             self.send_header("ETag", etag)
-            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Cache-Control", cache_control)
             self.send_header("Vary", "Accept-Encoding")
             self.end_headers()
             return
@@ -339,7 +344,7 @@ class BaseHandler(BaseHTTPRequestHandler):
         self.send_header("ETag", etag)
         # no-cache = 每次用前先协商（发 If-None-Match），命中就 304，未命中才重传。
         # 比 no-store 快得多，又不会像 max-age 那样改动后还用旧文件。
-        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Cache-Control", cache_control)
         if _compressible:
             self.send_header("Vary", "Accept-Encoding")
         if encoding:

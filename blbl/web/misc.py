@@ -24,7 +24,10 @@ _NAMES = ('DEFAULT_USER', 'LOGS_DIR', 'STATE', '_autoclean_tasks', '_current_acc
 # 受限图片代理：仅 B站图片域名、并发上限 1；仅头像类可选小磁盘缓存（非头像不缓存）
 # ========================================================
 _IMG_MAX_FETCH_BYTES = 15 * 1024 * 1024
-_IMG_SEM = threading.BoundedSemaphore(1)
+# 头像回源（首屏会同时拉多个 UP 头像）与非头像图片分开限流：各 2 并发。
+# 仍保留总量上限，避免把 B站图床打爆；超时拿不到锁依然 302 回原图。
+_AVATAR_SEM = threading.BoundedSemaphore(2)
+_IMG_SEM = threading.BoundedSemaphore(2)
 _AVATAR_CACHE_MAX_BYTES = 30 * 1024 * 1024
 _AVATAR_CACHE_TTL = 7 * 86400
 _AVATAR_BROWSER_MAX_AGE = 86400
@@ -319,7 +322,8 @@ class MiscMixin:
             if cached is not None:
                 self._img_send(cached, "image/webp", True, max_age=_AVATAR_BROWSER_MAX_AGE)
                 return
-        if not _IMG_SEM.acquire(timeout=6.0):
+        sem = _AVATAR_SEM if avatar else _IMG_SEM
+        if not sem.acquire(timeout=6.0):
             self._img_redirect(raw)
             return
         try:
@@ -338,7 +342,7 @@ class MiscMixin:
             except Exception:
                 self._img_redirect(raw)
         finally:
-            _IMG_SEM.release()
+            sem.release()
 
     def _api_overview(self, params=None):
         """运行状态摘要（需登录）：任务队列、同步进度、录制会话、磁盘余量、B站风控冷却。"""

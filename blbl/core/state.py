@@ -81,8 +81,3 @@ class ServerState:
 # 进程级单例
 STATE = ServerState()
 
-
-def reset_for_tests():
-    """测试用：把状态重置为初始值。生产代码不调用。"""
-    global STATE
-    STATE = ServerState()

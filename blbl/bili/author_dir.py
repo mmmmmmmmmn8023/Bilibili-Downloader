@@ -84,68 +84,6 @@ def resolve_author_name(uid, nickname=""):
             conn.close()
 
 
-def seed_author(uid, first_nickname, current_nickname=None):
-    """迁移时预置作者目录映射（已有记录不覆盖）。"""
-    uid = str(uid or "").strip()
-    first = str(first_nickname or "").strip()
-    if not _valid_uid(uid) or not first:
-        return ""
-    now = time.time()
-    current = str(current_nickname or first).strip()
-    with db._db_lock:
-        conn = db._connect()
-        try:
-            _ensure_table(conn)
-            conn.execute(
-                "INSERT OR IGNORE INTO authors(uid,current_nickname,first_nickname,author_dir,created_at,updated_at) "
-                "VALUES(?,?,?,?,?,?)",
-                (uid, current, first, first + "-" + uid, now, now),
-            )
-            conn.commit()
-            return first
-        finally:
-            conn.close()
-
-
-def backfill_from_history():
-    """从下载历史补齐尚未写入 authors 的作者（取该 UID 最新历史昵称）。"""
-    rows = []
-    with db._db_lock:
-        conn = db._connect()
-        try:
-            _ensure_table(conn)
-            rows = conn.execute(
-                "SELECT up_uid, up_name FROM downloads "
-                "WHERE up_uid <> '' AND up_name <> '' ORDER BY created_at ASC, id ASC"
-            ).fetchall()
-        finally:
-            conn.close()
-    latest = {}
-    for uid, name in rows:
-        uid = str(uid or "").strip()
-        name = str(name or "").strip()
-        if uid and name:
-            latest[uid] = name
-    count = 0
-    for uid, name in latest.items():
-        if not _valid_uid(uid):
-            continue
-        with db._db_lock:
-            conn = db._connect()
-            try:
-                _ensure_table(conn)
-                cur = conn.execute(
-                    "INSERT OR IGNORE INTO authors(uid,current_nickname,first_nickname,author_dir,created_at,updated_at) "
-                    "VALUES(?,?,?,?,?,?)",
-                    (uid, name, name, name + "-" + uid, time.time(), time.time()),
-                )
-                conn.commit()
-                count += cur.rowcount or 0
-            finally:
-                conn.close()
-    return count
-
-
 def export_authors():
     """导出全部作者目录映射，供设置备份（手动导出与网盘自动备份）使用。"""
     with db._db_lock:
