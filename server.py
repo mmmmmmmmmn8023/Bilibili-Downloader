@@ -300,7 +300,7 @@ try:
     os.makedirs(LOGS_DIR, exist_ok=True)
     _file_handler = RotatingFileHandler(
         os.path.join(LOGS_DIR, "server.log"),
-        maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8",
+        maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8",
     )
     _file_handler.setLevel(logging.DEBUG)
     _file_handler.setFormatter(logging.Formatter(

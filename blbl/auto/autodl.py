@@ -148,6 +148,11 @@ def _do_auto_check(label="定时检查", force_full=False):
         api = BilibiliAPI(cookie, proxy=proxy)
         seen = set()
         total_new = 0
+        # 定时快速检查是常态（每 5 分钟一轮）：逐 UP 的「无新内容」日志一天上万行、
+        # 没有信息增量。只在有新增/异常时逐条记录，其余合并成一行汇总。
+        quiet = (label == "定时检查") and not force_full
+        up_count = 0
+        up_summary = []
         for u in uids:
             if not isinstance(u, dict):
                 uid = str(u) if u else ""
@@ -158,8 +163,12 @@ def _do_auto_check(label="定时检查", force_full=False):
                 uid = u.get("uid", "")
                 uname = u.get("name", uid)
             if uid:
-                auto_log(f"{label} {uname}({uid})")
-                total_new += _auto_download_up(api, uid, uname, seen, force_full=force_full)
+                up_count += 1
+                if not quiet:
+                    auto_log(f"{label} {uname}({uid})")
+                total_new += _auto_download_up(
+                    api, uid, uname, seen, force_full=force_full,
+                    quiet=quiet, summary=up_summary)
         # 直播录制：检查完动态后，顺带过一遍「勾了录直播」的监控 UP。
         # 放在同一轮里做，复用已有检查周期，不额外增加调度链；
         # 独立 try —— 直播接口/ffmpeg 出错不能影响动态检查的结果与通知。
@@ -170,7 +179,12 @@ def _do_auto_check(label="定时检查", force_full=False):
                     auto_log(f"{label}：检测到 {started} 个 UP 主开播，已自动开始录制")
         except Exception as e:
             auto_log(f"{label}直播检测失败: {e}", "error")
-        auto_log(f"{label}完成，本次新增 {total_new} 条")
+        if quiet:
+            _parts = _merge_up_summary(up_summary)
+            auto_log(f"{label}完成：{up_count} 个 UP，本次新增 {total_new} 条"
+                     + (f"（{'，'.join(_parts)}）" if _parts else ""))
+        else:
+            auto_log(f"{label}完成，本次新增 {total_new} 条")
     except Exception as e:
         auto_log(f"{label}异常: {e}", "error")
     finally:
@@ -286,8 +300,10 @@ def auto_log(msg, level="info"):
             pass
     if level == "error":
         _logger.error(msg)
-    else:
-        _logger.info(msg)
+    elif level == "warn":
+        _logger.warning(msg)
+    # info 级别只落 auto.log：它已完整记录自动化日志，再写一份到 server.log 会让
+    # 每 5 分钟一轮的定时检查把通用日志刷满（实测占 70%+ 行数），排查其它问题时被淹没。
 def _auto_submit(kind, params, retry_on_full=True):
     """通过内部 HTTP 复用统一下载队列（与前端点击下载走完全相同的代码路径）。
 
@@ -561,10 +577,29 @@ def _auto_process_batch(dyns, cfg, cutoff_end, types, uid, uname, cookie, max_pa
     return sub_new, passed_filter, all_older_than_cutoff, stats["failed"], stats
 
 
-def _auto_download_up(api, uid, uname, seen=None, force_full=False):
+def _merge_up_summary(summary):
+    """把各 UP 的快速检查计数合并成一行汇总（quiet 模式用）。"""
+    total = {"downloaded": 0, "blocked": 0, "disabled": 0, "old": 0}
+    for item in summary or []:
+        for k in total:
+            total[k] += int(item.get(k) or 0)
+    parts = []
+    if total["downloaded"]:
+        parts.append(f"已下载 {total['downloaded']} 条")
+    if total["blocked"]:
+        parts.append(f"{total['blocked']} 条此前下载失败已跳过")
+    if total["disabled"]:
+        parts.append(f"{total['disabled']} 条类型未启用")
+    if total["old"]:
+        parts.append(f"{total['old']} 条早于起始日期")
+    return parts
+
+
+def _auto_download_up(api, uid, uname, seen=None, force_full=False, quiet=False, summary=None):
     """自动下载UP主的最新内容（遵循下载类型设置）。
     逐批检查，遇到全部已下载的批就停止，不继续向后翻。
     seen: 本次检查的去重集合（跨UP主共享）。
+    quiet/summary: 定时快速检查时不再逐 UP 记录「无新内容」，改为把计数交给调用方合并输出。
     """
     if seen is None:
         seen = set()
@@ -667,17 +702,27 @@ def _auto_download_up(api, uid, uname, seen=None, force_full=False):
             except Exception:
                 pass
         if total_new == 0:
-            _parts = []
-            if total_downloaded:
-                _parts.append(f"已下载 {total_downloaded} 条")
-            if total_blocked:
-                _parts.append(f"{total_blocked} 条此前下载失败已跳过")
-            if total_disabled:
-                _parts.append(f"{total_disabled} 条类型未启用")
-            if total_old:
-                _parts.append(f"{total_old} 条早于起始日期")
-            _mode = "" if full_scan else "快速检查，"
-            auto_log(f"{uname}({uid}): {_mode}无新内容" + (f"（{'，'.join(_parts)}）" if _parts else ""))
+            if quiet and not full_scan:
+                # 定时快速检查的常态：不逐 UP 刷屏，交给 _do_auto_check 合并汇总
+                if summary is not None:
+                    summary.append({
+                        "downloaded": total_downloaded,
+                        "blocked": total_blocked,
+                        "disabled": total_disabled,
+                        "old": total_old,
+                    })
+            else:
+                _parts = []
+                if total_downloaded:
+                    _parts.append(f"已下载 {total_downloaded} 条")
+                if total_blocked:
+                    _parts.append(f"{total_blocked} 条此前下载失败已跳过")
+                if total_disabled:
+                    _parts.append(f"{total_disabled} 条类型未启用")
+                if total_old:
+                    _parts.append(f"{total_old} 条早于起始日期")
+                _mode = "" if full_scan else "快速检查，"
+                auto_log(f"{uname}({uid}): {_mode}无新内容" + (f"（{'，'.join(_parts)}）" if _parts else ""))
         return total_new
     except Exception as e:
         auto_log(f"获取动态失败 uid={uid}: {e}", "error")
