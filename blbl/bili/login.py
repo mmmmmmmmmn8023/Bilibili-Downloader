@@ -27,7 +27,7 @@ class LoginMixin:
           - "error"   : 请求异常（超时/TLS/解析失败等），无法判定
         """
         if not self.sessdata:
-            return {"login": False, "uname": "", "code": -101, "msg": "未设置 SESSDATA", "reason": "empty"}
+            return {"login": False, "uname": "", "code": -101, "msg": "未扫码登录 B站", "reason": "empty"}
         try:
             data = self._api_get(
                 "https://api.bilibili.com/x/web-interface/nav",

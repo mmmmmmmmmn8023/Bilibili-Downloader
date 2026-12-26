@@ -12,7 +12,7 @@ from datetime import datetime
 from urllib.parse import urlparse
 
 from ..core.bindutil import bind_namespace
-from ..core.util import BACKUP_CONFIG_KEYS, parse_bili_cookie
+from ..core.util import BACKUP_CONFIG_KEYS
 from ..bili import author_dir as _author_dir
 
 
@@ -78,7 +78,7 @@ def _clean_download_settings(mapping):
             out[k] = v
     return out, errors
 
-_NAMES = ('DEFAULT_DOWNLOAD_TYPES', 'STATE', '_CONFIG_CACHE', '_CONFIG_CACHE_LOCK', '_CONFIG_VER', '_CONFIG_WRITABLE_KEYS', '_bump_config_version', '_mask_secret', '_sanitize_auto_uids', 'bilibili', 'db', 'json', 'load_config', 'os', 'start_auto_scheduler', 'stop_auto_scheduler', 'time', 'validate_download_dir')
+_NAMES = ('DEFAULT_DOWNLOAD_TYPES', 'STATE', '_CONFIG_CACHE', '_CONFIG_CACHE_LOCK', '_CONFIG_VER', '_CONFIG_WRITABLE_KEYS', '_bump_config_version', '_sanitize_auto_uids', 'bilibili', 'db', 'json', 'load_config', 'os', 'start_auto_scheduler', 'stop_auto_scheduler', 'time', 'validate_download_dir')
 
 
 def bind(ns):
@@ -93,7 +93,7 @@ class ConfigMixin:
         """导出设置备份：下载设置 + 网盘同步设置 + B站登录态 + 下载记录。
 
         返回 JSON，前端下载成文件。下载记录可按 include_history 控制（可能很大）。
-        SESSDATA 明文导出 —— 这是「用户自己的备份」，不是下发给前端页面的常规配置，
+        B站登录态（SESSDATA / bili_jct）明文导出 —— 这是「用户自己的备份」，不是下发给前端页面的常规配置，
         请求已过登录鉴权；普通 /api/config 仍然永远不下发明文。
         """
         if not self._require_sync_admin():
@@ -211,7 +211,7 @@ class ConfigMixin:
         # 1) 应用设置：只写白名单键，避免备份文件塞入 host/insecure_tls 之外的怪键
         if want_app and isinstance(payload.get("app_config"), dict):
             incoming = {k: v for k, v in payload["app_config"].items()
-                        if k in _CONFIG_WRITABLE_KEYS}
+                        if k in _CONFIG_WRITABLE_KEYS or k in ("sessdata", "bili_jct")}
             incoming, _dl_errs = _clean_download_settings(incoming)
             if "bili_jct" in incoming:
                 incoming["bili_jct"] = str(incoming.get("bili_jct") or "").strip()
@@ -383,10 +383,10 @@ class ConfigMixin:
             return ""
 
     def _api_get_config(self, params):
-        """返回配置。**SESSDATA 与访问令牌永远不出现明文**，只给 has_sessdata / 掩码。
+        """返回配置。**B站登录态（SESSDATA / bili_jct）与访问令牌永远不出现明文**，
+        只给 has_sessdata / has_bili_jct。
 
-        前端已改为「cookie 留空 → 后端从 config 兜底」，所以不再需要明文同步；
-        这同时堵住了 README 里承诺过、代码却一直没做到的泄漏点。
+        前端不持有登录态，所有 B站请求由后端从配置读取。
 
         结果做内存缓存：读一次配置要开 SQLite 连接 + 读 30 行 + 逐行 json.loads
         （实测 0.62ms）。前端每次打开设置类弹窗都会调这个接口，而配置绝大多数
@@ -409,9 +409,7 @@ class ConfigMixin:
         # 能读 /api/config 的人；前端也不需要这两个键。
         cfg_out.pop("login_password", None)
         cfg_out.pop("login_user", None)
-        cfg_out["sessdata"] = ""
         cfg_out["has_sessdata"] = bool(raw)
-        cfg_out["sessdata_masked"] = _mask_secret(raw)
         cfg_out["has_bili_jct"] = bool(raw_jct)
         # `host` 曾经是「库内 0.0.0.0、实际却监听 127.0.0.1」的误导源：真正生效的是
         # 环境变量 BIND_HOST（见 main()），而 host 又不在可写键里，界面上怎么改都不生效。
@@ -431,23 +429,11 @@ class ConfigMixin:
         self._json(cfg_out)
     def _api_save_config(self, data):
         data = dict(data or {})
-        # 防止前端把脱敏值原样回传覆盖真实 SESSDATA；令牌只允许服务端生成
-        if "*" in str(data.get("sessdata") or ""):
-            data.pop("sessdata", None)
-        # Cookie 输入支持完整 Cookie 字符串或纯 SESSDATA 值：统一解析出
-        # SESSDATA 与 bili_jct（移除稍后再看/取消收藏的 csrf 用），bili_jct 不下发前端。
-        if "sessdata" in data:
-            raw_cookie = str(data.get("sessdata") or "").strip()
-            sess_val, jct_val = parse_bili_cookie(raw_cookie)
-            if raw_cookie and not sess_val:
-                self._json({"error": "Cookie 中未找到 SESSDATA", "field": "sessdata"}, 400)
-                return
-            data["sessdata"] = sess_val
-            data["bili_jct"] = jct_val
         # 键白名单：以前是 config.update(data) 全盘合并，任何键都能写进去，
         # 于是 host / download_dir / proxy 这类「能改服务行为」的键也变成了可写
         # （CSRF 演示过：跨站一个 text/plain 请求就能把 download_dir 改成任意路径）。
         # 这里只放行前端「设置」页真正会改的键；未知键直接丢弃。
+        # 登录态（sessdata / bili_jct）只由扫码登录与备份恢复写入，不在白名单内。
         _allowed = _CONFIG_WRITABLE_KEYS
         dropped = [k for k in data if k not in _allowed]
         if dropped:

@@ -22,7 +22,7 @@ class AuthMixin:
     """登录 / 改密 / 令牌 的 HTTP 接口（混入 Handler）。"""
 
     def _bili_login_ready(self):
-        """当前用户是否已配置 SESSDATA（仅判空，不发起网络请求）。"""
+        """当前用户是否已扫码登录（已保存登录态；仅判空，不发起网络请求）。"""
         try:
             cfg = load_config()
         except Exception:

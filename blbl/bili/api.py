@@ -22,7 +22,7 @@ from .downloader import DownloaderMixin
 
 class BilibiliAPI(ClientMixin, UserMixin, DynamicMixin, VideoMixin,
                   LoginMixin, FavoriteMixin, StreamMixin, DownloaderMixin):
-    """B站 API 封装类。每个实例可以带不同的 cookie（SESSDATA）。"""
+    """B站 API 封装类。每个实例可携带不同的登录态（SESSDATA / bili_jct）。"""
 
 
 __all__ = ["BilibiliAPI"]

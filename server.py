@@ -99,8 +99,9 @@ DEFAULT_PORT = 8000
 # 跨站一个 text/plain 请求就能把 download_dir 指到任意路径、把 host 改成 0.0.0.0。
 # 现在只放行这张表里的键，其余一律丢弃并在响应里回报 dropped_keys（便于排查）。
 #
-# 注意：sessdata 单独处理（脱敏值回传要拦），access_token / host / port /
-# allow_register 只允许服务端或环境决定，因此都不在表里。
+# 注意：登录态（sessdata / bili_jct）只允许扫码登录与备份恢复写入，
+# access_token / host / port / allow_register 只允许服务端或环境决定，
+# 因此都不在表里。
 _CONFIG_WRITABLE_KEYS = frozenset({
     # 下载设置
     "download_dir", "folder_template", "file_template", "qn",
@@ -119,9 +120,6 @@ _CONFIG_WRITABLE_KEYS = frozenset({
     "live_reconnect_delay", "live_max_retry",
     # 常用 UP 主
     "fav_ups",
-    # 登录态（sessdata 支持纯值或完整 Cookie；bili_jct 由服务端从 Cookie 解析，也用于备份恢复）
-    "sessdata",
-    "bili_jct",
     # 企业微信机器人 webhook 属于自动监控通知，仍由 /api/config 写入；
     # 网盘同步的 enabled/remote_dir/delete_local/... 只走 /api/sync/config，
     # 以免两个入口互相覆盖（这里曾混入 5 个网盘键）。
@@ -556,7 +554,7 @@ def restore_pending_tasks():
         return 0
     restored = 0
     # 队列里刻意不存凭据（见 db._redact_queue_params），恢复时从库内配置补回，
-    # 否则恢复出来的任务会因缺 cookie 而用游客身份下载（画质被限到 480P 且易被风控）。
+    # 否则恢复出来的任务会因缺登录态而用游客身份下载（画质被限到 480P 且易被风控）。
     try:
         _restore_cookie = (load_config().get("sessdata") or "")
     except Exception:

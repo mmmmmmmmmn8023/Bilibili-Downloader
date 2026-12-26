@@ -47,14 +47,14 @@ function selfChipAvatarError() {
 }
 
 function openSelfView() {
-  // 服务端有 SESSDATA（cookie 留空）也应允许进入，请求由后端兜底
-  if (!cookie && !serverHasCookie) {
-    askNotice({ message: "请先在右上角「设置 → 账号设置」中填入 SESSDATA 或扫码登录后再查看「我的」" });
+  // 登录态只存在服务端（扫码登录写入），前端不持有明文
+  if (!serverHasCookie) {
+    askNotice({ message: "请先在右上角「设置 → 账号设置」中扫码登录后再查看「我的」" });
     openAccountModal();
     return;
   }
   if (!selfInfo.login) {
-    // cookie 可能刚设置，重新取一次
+    // 登录态可能刚更新，重新取一次
     loadSelfChip();
   }
   selfActive = true;
@@ -361,7 +361,7 @@ async function removeSelfItem(btn) {
       if (d.code === "need_csrf") {
         askNotice({
           title: "需要重新授权",
-          message: "移除操作需要 B站完整 Cookie（含 bili_jct）。请到「设置 → 账号设置」重新扫码登录，或粘贴完整 Cookie 后再试。",
+          message: "移除操作需要有效的 B站登录态。请到「设置 → 账号设置」重新扫码登录后再试。",
         });
         if (typeof openAccountModal === "function") openAccountModal();
       }
@@ -451,8 +451,6 @@ async function logout() {
   try { localStorage.removeItem("bili_token_input"); } catch (e) {}
   window.__imgProxyKey = "";
   window.__loginUser = "";
-  try { localStorage.removeItem("bilibili_sessdata"); } catch (e) {}
-  cookie = "";
   serverHasCookie = false;
   const loginOverlay = document.getElementById("loginOverlay");
   if (loginOverlay) loginOverlay.classList.add("show");

@@ -7,7 +7,7 @@ let qrKey = "";            // 当前票据 key
 const QR_POLL_INTERVAL = 2000;
 
 function openQrModal() {
-  // 先关闭 Cookie 弹窗，避免两个弹窗叠加 / 关 Cookie 弹窗时连带隐藏扫码弹窗
+  // 先关闭账号设置弹窗，避免两个弹窗叠加
   closeAccountModal();
   document.getElementById("qrModal").classList.add("show");
   refreshQr();
@@ -124,12 +124,9 @@ async function pollQr() {
       if (img) img.style.display = "none";
       if (expiredTip) expiredTip.style.display = "block";
     } else if (status === "success") {
-      // 登录成功：后端已把 SESSDATA 写入数据库，**不再回传明文**。
-      // 前端不保存 cookie，后续请求由后端兜底；这里只刷新状态与用户信息。
+      // 登录成功：后端已把登录态（SESSDATA + bili_jct）写入数据库，前端不持有明文。
       stopQrPolling();
-      cookie = "";
       serverHasCookie = d.has_sessdata !== false;
-      _lsDel("bilibili_sessdata");
       // 先提示用户“登录成功”，延迟再关弹窗，避免成功提示一闪而过
       statusEl.textContent = "登录成功，正在刷新…";
       setTimeout(async () => {

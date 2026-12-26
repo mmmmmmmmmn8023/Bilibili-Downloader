@@ -9,8 +9,7 @@ let currentData = null;   // 当前搜索结果
 let currentTab = "dynamics"; // 当前选中的标签（视频标签已移除，默认「全部」）
 window.__imgAuthEnabled = false;
 window.__imgProxyKey = "";
-let cookie = "";           // 本页面持有的 SESSDATA（安全改造后通常为空，由后端兜底）
-let serverHasCookie = false; // 服务端库里是否已保存 SESSDATA（前端不再拿明文）
+let serverHasCookie = false; // 服务端是否已保存 B站登录态（仅扫码登录写入，前端不持有明文）
 let downloadTasks = {};    // 下载任务进度
 let dlRenderedIds = [];    // 上一轮渲染的任务 id 顺序（增量渲染用，避免整表重绘）
 let dlTaskVersions = {};   // {task_id: _v} 本地已知版本表，供 /api/status 增量拉取
@@ -64,10 +63,10 @@ let selectedDynamics = new Set(); // 勾选的动态id
 let taskItemMap = {};  // { task_id: { type: "video"|"dynamic", id: "bvid"|dynamic_id } }
 
 // ==================== B站登录门禁（前端侧）====================
-// 后端只判「是否填了 SESSDATA」，空值直接 412；前端这里补上「填了但确认失效」的拦截。
+// 后端只判「是否已扫码登录」，未登录直接 412；前端这里补上「已登录但确认失效」的拦截。
 // 关键约束（用户确认）：只有 verifyCookie() 明确得到 reason=expired 才设 __biliExpired=true；
 // 风控 blocked / 网络 error 一律放行+警告，绝不误判成登录失效。
-// /api/up_card 是免 SESSDATA 的头像兜底接口，故意不放进拦截名单。
+// /api/up_card 是免登录的头像兜底接口，故意不放进拦截名单。
 const _BILI_GATE_PATHS = [
   "/api/search", "/api/videos", "/api/dynamics", "/api/video_pages", "/api/video_page_counts",
   "/api/self", "/api/watchlater", "/api/favorites",
@@ -80,15 +79,14 @@ function _isBiliGateUrl(url) {
   } catch (e) { return false; }
 }
 function _biliGatePrompt(msg) {
-  try { showToast(msg || "请先设置 B站 SESSDATA 或扫码登录"); } catch (e) {}
+  try { showToast(msg || "请先扫码登录 B站"); } catch (e) {}
   try { openAccountModal(); } catch (e) {}
 }
 const _nativeFetch = window.fetch.bind(window);
 
 // localStorage 安全封装：Safari 隐私模式 / 禁用 Cookie / 配额满时，访问
 // localStorage 会直接抛异常（SecurityError / QuotaExceededError）。
-// 此前有 7 处裸调用，其中 initApp() 里的 getItem("bilibili_sessdata") 一旦抛出，
-// 整个初始化流程会静默中断 —— 表现为页面卡在登录门或白屏，且没有任何提示。
+// 此前有 7 处裸调用，任意一处抛出都会让初始化/交互静默中断（表现为页面卡在登录门或白屏）。
 // 统一走这三个封装：读失败返回默认值，写失败静默忽略（缓存丢了不影响主流程）。
 function _lsGet(key, dflt = "") {
   try { const v = localStorage.getItem(key); return v === null ? dflt : v; }
@@ -119,9 +117,9 @@ window.fetch = async function (url, options) {
   }
   const gated = _isBiliGateUrl(url);
   if (gated && window.__biliExpired === true) {
-    _biliGatePrompt("SESSDATA 已失效，请重新设置或扫码登录");
+    _biliGatePrompt("B站登录已失效，请重新扫码登录");
     return new Response(JSON.stringify({
-      error: "SESSDATA 已失效，请重新设置或扫码登录",
+      error: "B站登录已失效，请重新扫码登录",
       code: -101,
       need_bili_login: true,
     }), { status: 412, headers: { "Content-Type": "application/json" } });
@@ -198,44 +196,34 @@ window.fetch = async function (url, options) {
   return resp;
 };
 
-// ==================== 初始化（页面加载时自动读取保存的SESSDATA）====================
+// ==================== 初始化（页面加载时读取服务端登录态）====================
 
 async function initApp() {
   // 先同步服务端下载偏好（唯一权威），确保 _dlTypes 读到的是服务端值
   await syncDownloadPrefs();
   // 同步自动下载监控列表：用户卡片的「监控」按钮需要与服务端一致，不能等打开弹窗才加载
   if (typeof refreshAutoUids === "function") await refreshAutoUids();
-  // 1. 先从localStorage读取
-  const saved = _lsGet("bilibili_sessdata");
-  if (saved) {
-    cookie = saved;
-    updateCookieStatus();
-  }
-  // 2. 查服务端是否已保存 SESSDATA（如果localStorage没有）
-  //    安全改造：/api/config 不再返回明文，只返回 has_sessdata / sessdata_masked。
-  //    前端保持 cookie=""，所有请求由后端从数据库兜底读取登录态。
-  if (!cookie) {
-    try {
-      const resp = await fetch("/api/config");
-      if (!resp.ok) throw new Error("HTTP " + resp.status);
-      const data = await resp.json();
-      if (data.has_sessdata) {
-        serverHasCookie = true;
-        updateCookieStatus();
-      }
-    } catch (e) {
-      // 忽略
+  // 1. 查服务端是否已保存 B站登录态（仅扫码登录写入；前端不持有明文）
+  try {
+    const resp = await fetch("/api/config");
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    const data = await resp.json();
+    if (data.has_sessdata) {
+      serverHasCookie = true;
+      updateCookieStatus();
     }
+  } catch (e) {
+    // 忽略
   }
   // 3. 加载「已下载」索引（只取 id 两列，不再整份拉历史）
   await refreshDownloadedIndex();
-  // 4. 验证 SESSDATA 是否有效（让用户一打开就知道状态，后端会从配置兜底读取）
+  // 4. 验证 B站登录态是否有效（让用户一打开就知道状态）
   verifyCookie();
   // 5. 填充 navbar 上的登录用户头像（『我的』入口）
   loadSelfChip();
   // 6. 加载常用UP主列表（localStorage 持久化）
   loadFavUps();
-  // 7. 每 5 分钟自动复检一次，SESSDATA 过期时能实时反映到状态灯
+  // 7. 每 5 分钟自动复检一次，登录过期时能实时反映到状态灯
   renderDownloadPanel(); // 初始化下载面板（空闲态统计）
   renderDownloadTypeCheckboxes(); // 预渲染下载类型复选框（与 TAB 栏同步，默认全选；打开设置时再用服务端配置覆盖）
   if (!window.__cookieWatchTimer) {
@@ -252,8 +240,8 @@ async function initApp() {
   //    此时「立即检查」自动下发的任务虽已写入服务端 download_tasks，
   //    但前端镜像为空 → 面板显示「暂无下载任务」。
   startPolling();
-  // 10. 首次打开且前后端都没有 cookie → 弹出设置弹窗
-  if (!cookie && !serverHasCookie) openAccountModal();
+  // 10. 首次打开且尚未扫码登录 → 直接弹出扫码登录弹窗
+  if (!serverHasCookie) openQrModal();
 }
 
 // 其余模块按职责拆分，由 index.html 依次加载：

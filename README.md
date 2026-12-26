@@ -108,7 +108,6 @@ python3 -c "from blbl import db;c=db.load_user_config();c['login_user']='admin';
 
 | 配置项 | 说明 |
 | --- | --- |
-| `sessdata` | B站登录态，**切勿提交到公开仓库** |
 | `download_dir` | 下载根目录，留空用内置 `downloads/`（受边界校验）|
 | `folder_template` / `file_template` | 文件夹/文件名命名模板 |
 | `qn` | 画质档位（`127` 最高 / `120` 4K / `116` 1080P60 / `112` 1080P+ / `80` 1080P / `64` 720P / `32` 480P / `16` 360P）|
@@ -155,9 +154,8 @@ file_template   = (:pubdate 未知日期)-avTitle
 
 ### 登录
 
-扫码登录（推荐）：设置 → 账号设置 → 扫码，用 B站 App 确认即可（会自动保存 SESSDATA 与 bili_jct）。
-或手动粘贴完整 Cookie：浏览器 F12 → Application → Cookies → 复制完整 Cookie（含 `SESSDATA`、`bili_jct`）；
-只粘贴 `SESSDATA` 值也可浏览/下载，但「移除稍后再看 / 取消收藏」需要完整 Cookie 里的 `bili_jct`（CSRF 令牌）。
+B站登录仅支持扫码：设置 → 账号设置 → 扫码登录，用 B站 App 确认即可。
+登录成功后服务端自动保存登录态（SESSDATA 与 bili_jct），前端不持有明文；不需要、也不支持手动填写 Cookie。
 
 ## 网盘同步
 
@@ -179,7 +177,7 @@ file_template   = (:pubdate 未知日期)-avTitle
 
 - 按 UP主 批量下载投稿视频（多P、充电专属）
 - 下载图文/文字/转发动态，自动解析
-- 稍后再看 / 收藏夹下载，支持移除条目（需要完整 Cookie / 扫码登录）
+- 稍后再看 / 收藏夹下载，支持移除条目（需扫码登录）
 - 自定义命名模板
 - 自动化定时监控 + webhook 通知（带起始日期时日常只快速看最新批次，每 24 小时完整补扫一次；手动检查立即完整补扫）
 - 下载历史（分页、搜索、按 UP 过滤）
@@ -194,10 +192,10 @@ file_template   = (:pubdate 未知日期)-avTitle
 完整实现见 `blbl/web/routes.py` 的 `GET_ROUTES`/`POST_ROUTES`，此处仅列要点：
 
 - **鉴权**：除 `/api/health`、`/api/login`、`/api/me`、`/api/image` 外都需令牌（`X-Access-Token` 头）；`/api/image` 使用 `/api/me` 下发的图片代理 key（`k` 参数）
-- **B站接口**（搜索/视频/动态/下载等）另需已配置 `sessdata`
+- **B站接口**（搜索/视频/动态/下载等）另需已扫码登录
 - **GET**：`/api/videos` `/api/dynamics` `/api/status` `/api/history` `/api/config` 等
 - **POST**：`/api/download/video` `/api/download/dynamic` `/api/download/cancel` 等
-- **移除**：`POST /api/watchlater/remove`（`{aid}`）、`POST /api/favorites/remove`（`{folder_id, aid}`），需要完整 Cookie（`bili_jct`）
+- **移除**：`POST /api/watchlater/remove`（`{aid}`）、`POST /api/favorites/remove`（`{folder_id, aid}`），需已扫码登录
 - **下载历史**：`/api/history` 带 `page`/`page_size` 返回分页对象；不传分页参数时保持旧行为返回数组（最多 5000 条，超出请分页获取）。
 
 ## 常见问题

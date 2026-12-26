@@ -278,11 +278,11 @@ class ClientMixin:
         code = data.get("code", -1)
         msg = data.get("message", "未知错误")
         hints = {
-            -352: "（B站风控拦截，请设置Cookie或在浏览器中操作）",
-            -403: "（权限不足，请设置Cookie后重试）",
-            -412: "（请求被拦截，请稍后再试或设置Cookie）",
+            -352: "（B站风控拦截，请稍后重试或在浏览器中操作）",
+            -403: "（权限不足，请确认已扫码登录后重试）",
+            -412: "（请求被拦截，请稍后再试）",
             -799: "（请求过于频繁，请稍后再试）",
-            -101: "（账号未登录，请在右上角设置Cookie）",
+            -101: "（账号未登录，请在右上角「设置 → 账号设置」扫码登录）",
         }
         hint = hints.get(code, "")
         return f"{action}失败: {msg} {hint}"
@@ -345,7 +345,7 @@ class ClientMixin:
     def _require_csrf(self):
         """写操作所需的 csrf 令牌（B站要求与 bili_jct Cookie 一致）。"""
         if not self.bili_jct:
-            raise Exception("缺少 CSRF 令牌（bili_jct），请重新扫码登录或粘贴完整 Cookie 后再试")
+            raise Exception("缺少 CSRF 令牌（bili_jct），请重新扫码登录后再试")
         return self.bili_jct
 
 __all__ = ['ClientMixin', 'bili_cooldown_remaining', 'bili_batch_workers']

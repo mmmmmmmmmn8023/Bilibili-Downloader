@@ -137,7 +137,7 @@ def _resolve_short_link(url, proxy=""):
         raise RuntimeError("短链返回 HTTP %s" % status)
     raise RuntimeError("短链跳转次数过多")
 
-_NAMES = ('BilibiliAPI', 'DEFAULT_USER', '_UP_CARD_CACHE', '_UP_CARD_LOCK', '_UP_CARD_MAX', '_UP_CARD_TTL', '_classify_error', '_drop_expired_dyn_state', '_dyn_buffer_snapshot', '_dyn_type_counts', '_dyn_type_label', '_ensure_dyn_buffer', '_fallback_videos_from_dynamics', '_is_joint_submission', '_log_internal_error', '_logger', '_mask_secret', '_reset_dyn_state', 'db', 'load_config', 'time')
+_NAMES = ('BilibiliAPI', 'DEFAULT_USER', '_UP_CARD_CACHE', '_UP_CARD_LOCK', '_UP_CARD_MAX', '_UP_CARD_TTL', '_classify_error', '_drop_expired_dyn_state', '_dyn_buffer_snapshot', '_dyn_type_counts', '_dyn_type_label', '_ensure_dyn_buffer', '_fallback_videos_from_dynamics', '_is_joint_submission', '_log_internal_error', '_logger', '_reset_dyn_state', 'db', 'load_config', 'time')
 
 
 def bind(ns):
@@ -256,10 +256,8 @@ class BiliQueryMixin:
         每个API调用独立容错，部分失败不影响其他结果返回。
         """
         query = params.get("query", [""])[0]
-        cookie = params.get("cookie", [""])[0]
-        # 前端未传 cookie 时，从服务端配置兜底取 SESSDATA（与下载逻辑一致）
-        if not cookie:
-            cookie = load_config().get("sessdata", "")
+        # 统一使用服务端保存的扫码登录态（前端不持有/不传递 Cookie）
+        cookie = load_config().get("sessdata", "")
 
         api = BilibiliAPI(cookie) if cookie else BilibiliAPI()
         uid = api.parse_uid(query)
@@ -306,8 +304,8 @@ class BiliQueryMixin:
             }
             errors.append("用户信息获取失败（详情见服务端日志）")
 
-        # 头像兜底：SESSDATA 失效时 get_user_info() 会降级到方案3/4，只有昵称没有 face，
-        # 搜索卡片就只能显示首字母占位（表现为"有名字没头像"）。用免 SESSDATA 的
+        # 头像兜底：登录态失效时 get_user_info() 会降级到方案3/4，只有昵称没有 face，
+        # 搜索卡片就只能显示首字母占位（表现为"有名字没头像"）。用免登录的
         # card 接口补回来（与常用UP主 /api/up_card 同源）；失败不影响主流程。
         # 补到 user.face 后，前端 renderUser 直接可用，点「收藏当前」也会带上头像。
         if user and not user.get("face"):
@@ -360,9 +358,7 @@ class BiliQueryMixin:
             result["warnings"] = errors
             if not videos and not dynamics and user.get("name", "").startswith("UID:"):
                 result["error"] = (
-                    "所有请求均失败。请在右上角设置Cookie后重试。"
-                    "获取方法：浏览器登录B站 → F12 → Application → Cookies → "
-                    "复制 SESSDATA 的值。"
+                    "所有请求均失败。请在右上角「设置 → 账号设置」扫码登录后重试。"
                 )
 
         self._json(result)
@@ -463,7 +459,7 @@ class BiliQueryMixin:
         """获取UP主指定页码的视频列表（分页）"""
         uid = params.get("uid", [""])[0]
         page = self._page_arg(params)
-        cookie = params.get("cookie", [""])[0]
+        cookie = load_config().get("sessdata", "")
         # 前端最近一次已知的有效总数（深页受限时沿用，避免前端误判"到底"而回退）
         try:
             last_total = int(params.get("last_total", ["0"])[0])
@@ -473,10 +469,6 @@ class BiliQueryMixin:
         if not uid:
             self._json({"error": "缺少UID"})
             return
-
-        # 前端未传 cookie 时，从服务端配置兜底取 SESSDATA（与搜索/下载逻辑一致）
-        if not cookie:
-            cookie = load_config().get("sessdata", "")
 
         api = BilibiliAPI(cookie) if cookie else BilibiliAPI()
         try:
@@ -534,7 +526,6 @@ class BiliQueryMixin:
         """
         uid = params.get("uid", [""])[0]
         page = self._page_arg(params)
-        cookie = params.get("cookie", [""])[0]
 
         if not uid:
             self._json({"error": "缺少UID"})
@@ -542,9 +533,7 @@ class BiliQueryMixin:
         if page < 1:
             page = 1
 
-        # 前端未传 cookie 时，从服务端配置兜底取 SESSDATA
-        if not cookie:
-            cookie = load_config().get("sessdata", "")
+        cookie = load_config().get("sessdata", "")
 
         api = BilibiliAPI(cookie) if cookie else BilibiliAPI()
         per_page = 12
@@ -694,32 +683,25 @@ class BiliQueryMixin:
             code, reason = _classify_error(e)
             self._json({"error": f"{reason}（{code}）", "bvids": {}})
     def _api_check_cookie(self, src):
-        """验证 SESSDATA 是否有效，返回登录状态（供前端显示 + 下载前预检）"""
-        # 兼容 GET(parse_qs, 值为列表) 和 POST(dict)
-        if isinstance(src, dict):
-            cookie = src.get("cookie", "") or src.get("sessdata", "")
-        else:
-            cookie = src.get("cookie", [""])[0] if src.get("cookie") else ""
-        # 若未显式传入，尝试从当前登录用户的配置读取
+        """验证当前扫码登录的 B站登录态是否有效（供前端显示 + 下载前预检）。"""
+        cookie = load_config().get("sessdata", "")
         if not cookie:
-            cookie = load_config().get("sessdata", "")
-        if not cookie:
-            self._json({"login": False, "code": -101, "msg": "未设置 SESSDATA"})
+            self._json({"login": False, "code": -101, "msg": "未扫码登录 B站",
+                        "reason": "empty", "has_sessdata": False})
             return
         try:
             api = BilibiliAPI(cookie)
             result = api.check_login()
         except Exception as e:
             _log_internal_error("GET", "/api/check_cookie", e)
-            result = {"login": False, "code": -1, "msg": "检查失败，详情见服务端日志"}
-        # 只回传状态与掩码，不回传明文（前端已改为依赖服务端配置，不再需要同步 cookie）
-        result["has_sessdata"] = bool(cookie)
-        result["sessdata_masked"] = _mask_secret(cookie)
+            result = {"login": False, "code": -1, "msg": "检查失败，详情见服务端日志",
+                      "reason": "error"}
+        result["has_sessdata"] = True
         self._json(result)
     def _api_up_card(self, params):
-        """按 UID 获取 UP 主头像/昵称（B站 card 接口，免 SESSDATA）。
+        """按 UID 获取 UP 主头像/昵称（B站 card 接口，免登录）。
 
-        用于收藏列表头像兜底：SESSDATA 失效时 get_user_info() 的方案3/4 拿不到 face，
+        用于收藏列表头像兜底：登录态失效时 get_user_info() 的方案3/4 拿不到 face，
         前端可以拿这个接口补回来。失败一律返回 ok=False，不抛异常给客户端。
 
         带 24 小时内存缓存：该接口每次都要打 B站外部 API（200~500ms），
@@ -768,7 +750,7 @@ class BiliQueryMixin:
             self._json({"ok": False, "error": "暂时无法获取该UP主信息"})
     def _api_self(self, params):
         """返回当前登录用户的信息（头像/昵称/UID/等级），供前端『我的』栏展示。"""
-        cookie = params.get("cookie", [""])[0] or load_config().get("sessdata", "")
+        cookie = load_config().get("sessdata", "")
         if not cookie:
             self._json({"login": False})
             return
@@ -781,9 +763,9 @@ class BiliQueryMixin:
         self._json(info)
     def _api_watchlater(self, params):
         """返回登录用户的『稍后再看』列表。"""
-        cookie = params.get("cookie", [""])[0] or load_config().get("sessdata", "")
+        cookie = load_config().get("sessdata", "")
         if not cookie:
-            self._json({"error": "未设置 SESSDATA，无法获取稍后再看", "code": -101})
+            self._json({"error": "未扫码登录 B站，无法获取稍后再看", "code": -101})
             return
         try:
             items = BilibiliAPI(cookie).get_watch_later()
@@ -798,9 +780,9 @@ class BiliQueryMixin:
         - 不带 folder_id：只返回收藏夹列表（不再把所有收藏夹的全部分页一次拉完）；
         - 带 folder_id：按 page/page_size 分页返回该收藏夹的条目。
         """
-        cookie = params.get("cookie", [""])[0] or load_config().get("sessdata", "")
+        cookie = load_config().get("sessdata", "")
         if not cookie:
-            self._json({"error": "未设置 SESSDATA，无法获取收藏夹", "code": -101})
+            self._json({"error": "未扫码登录 B站，无法获取收藏夹", "code": -101})
             return
         folder_id = (params.get("folder_id") or params.get("media_id") or [""])[0]
         try:
@@ -833,11 +815,11 @@ class BiliQueryMixin:
         cfg = load_config()
         cookie = cfg.get("sessdata", "")
         if not cookie:
-            self._json({"error": "未设置 SESSDATA，无法移除稍后再看", "code": -101})
+            self._json({"error": "未扫码登录 B站，无法移除稍后再看", "code": -101})
             return
         jct = str(cfg.get("bili_jct") or "").strip()
         if not jct:
-            self._json({"error": "缺少 CSRF 令牌（bili_jct），请重新扫码登录或粘贴完整 Cookie 后再移除",
+            self._json({"error": "登录态缺少 CSRF 令牌（bili_jct），请重新扫码登录后再移除",
                         "code": "need_csrf"}, 400)
             return
         try:
@@ -860,11 +842,11 @@ class BiliQueryMixin:
         cfg = load_config()
         cookie = cfg.get("sessdata", "")
         if not cookie:
-            self._json({"error": "未设置 SESSDATA，无法取消收藏", "code": -101})
+            self._json({"error": "未扫码登录 B站，无法取消收藏", "code": -101})
             return
         jct = str(cfg.get("bili_jct") or "").strip()
         if not jct:
-            self._json({"error": "缺少 CSRF 令牌（bili_jct），请重新扫码登录或粘贴完整 Cookie 后再移除",
+            self._json({"error": "登录态缺少 CSRF 令牌（bili_jct），请重新扫码登录后再移除",
                         "code": "need_csrf"}, 400)
             return
         try:

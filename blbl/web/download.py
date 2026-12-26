@@ -79,12 +79,10 @@ class DownloadMixin:
         bvid = data.get("bvid", "")
         title = str(data.get("title") or "").strip() or bvid
         username = str(data.get("username") or "").strip() or "未知UP主"
-        cookie = data.get("cookie", "")
         page = data.get("page")  # 可选：只下载指定分P（1-based 整数）
-        # 前端未传 cookie 时，从服务端配置兜底取 SESSDATA，保证下载用登录态
+        # 统一使用服务端保存的扫码登录态
         _user = self._download_owner(data)
-        if not cookie:
-            cookie = load_config().get("sessdata", "")
+        cookie = load_config().get("sessdata", "")
 
         if not bvid:
             self._json({"error": "缺少BV号"})
@@ -113,7 +111,7 @@ class DownloadMixin:
             self._json({"task_id": _dup, "already_active": True})
             return
 
-        # 下载前预检 SESSDATA 有效性（过期直接提示，避免白等）
+        # 下载前预检 B站登录态有效性（过期直接提示，避免白等）
         err = self._preflight_check(cookie)
         if err:
             self._json({"error": err})
@@ -125,7 +123,7 @@ class DownloadMixin:
             "qn": data.get("qn") or _DEFAULT_QN, "task_type": "video", "page": page or None,
             "dynType": data.get("dynType") or "",
             "source": data.get("source") or "",          # watchlater / favorites（我的来源归档）
-            "self_name": data.get("self_name") or "",     # B站昵称（下载目录顶层，服务端会用 SESSDATA 权威复核）
+            "self_name": data.get("self_name") or "",     # B站昵称（下载目录顶层，服务端会用登录态权威复核）
             "fav_name": data.get("fav_name") or "",       # 收藏夹名字（仅 favorites 来源，用于二级子目录）
             "user": DEFAULT_USER,                                # 下载归属用户（历史写入与去重都按它）
         }
@@ -140,11 +138,9 @@ class DownloadMixin:
         """发起动态下载（进入并发队列）"""
         dynamic = data.get("dynamic", {})
         username = str(data.get("username") or "").strip() or "未知UP主"
-        cookie = data.get("cookie", "")
-        # 前端未传 cookie 时，从服务端配置兜底取 SESSDATA
+        # 统一使用服务端保存的扫码登录态
         _user = self._download_owner(data)
-        if not cookie:
-            cookie = load_config().get("sessdata", "")
+        cookie = load_config().get("sessdata", "")
         dynamic_id = dynamic.get("id", "unknown")
         page = data.get("page")  # 可选：只下载指定分P
 
@@ -182,7 +178,7 @@ class DownloadMixin:
             self._json({"task_id": _dup, "already_active": True})
             return
 
-        # 下载前预检 SESSDATA 有效性（过期直接提示，避免白等）
+        # 下载前预检 B站登录态有效性（过期直接提示，避免白等）
         err = self._preflight_check(cookie)
         if err:
             self._json({"error": err})
@@ -269,14 +265,14 @@ class DownloadMixin:
             self._json({"ok": False, "reason": "active_exists",
                         "message": f"该内容正在下载中（任务 {_dup[:6]}），已跳过重复提交"})
             return
-        # 重试前刷新凭据：沿用任务创建时保存的旧 cookie 可能在修改设置后已失效
+        # 重试前刷新凭据：沿用任务创建时保存的旧登录态可能在重新扫码后已失效
         try:
             _fresh = (load_config().get("sessdata") or "")
             if _fresh:
                 params["cookie"] = _fresh
         except Exception:
             pass
-        # 与提交接口一致：预检 SESSDATA，失效直接拒绝，避免排队后白等失败
+        # 与提交接口一致：预检 B站登录态，失效直接拒绝，避免排队后白等失败
         err = self._preflight_check(params.get("cookie", ""))
         if err:
             self._json({"ok": False, "error": err})

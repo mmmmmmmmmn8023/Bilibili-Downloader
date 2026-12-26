@@ -425,5 +425,3 @@ async function saveLiveConfig() {
     kickLivePoll();
   } catch (e) { showToast(`保存失败\n${e.message}`, "err"); }
 }
-
-// ==================== Cookie 管理 ====================

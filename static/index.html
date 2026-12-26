@@ -6,7 +6,7 @@
   <meta name="referrer" content="no-referrer">
   <title>B站下载器</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 22' fill='rgb(251,114,153)'%3E%3Cpath d='M17.813 4.653h-2.853V2.36c0-.586-.467-1.06-1.043-1.06-.577 0-1.044.474-1.044 1.06v2.293H7.034V2.36c0-.586-.467-1.06-1.044-1.06-.576 0-1.043.474-1.043 1.06v2.293H2.094C.936 4.653 0 5.608 0 6.785v11.725C0 19.687.936 20.64 2.094 20.64h15.719c1.158 0 2.094-.954 2.094-2.13V6.785c0-1.177-.936-2.132-2.094-2.132zM5.13 5.84c0 .586-.467 1.06-1.043 1.06-.576 0-1.043-.474-1.043-1.06V2.36c0-.586.467-1.06 1.043-1.06.576 0 1.043.474 1.043 1.06v3.48zm12.674 0c0 .586-.467 1.06-1.043 1.06-.577 0-1.044-.474-1.044-1.06V2.36c0-.586.467-1.06 1.044-1.06.576 0 1.043.474 1.043 1.06v3.48z'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/app.css?v=20261217-strict68">
+  <link rel="stylesheet" href="/static/app.css?v=20261217-strict69">
 </head>
 <body>
 
@@ -55,9 +55,9 @@
     <div class="nav-settings" id="navSettings">
       <button class="nav-settings-btn" onclick="toggleNavSettings(event)" title="设置" aria-label="设置"><svg class="i"><use href="#ic-gear"/></svg></button>
       <div class="nav-settings-menu hidden" id="navSettingsMenu">
-      <div class="cookie-status" id="cookieStatus" data-state="empty" title="SESSDATA 登录状态">
+      <div class="cookie-status" id="cookieStatus" data-state="empty" title="B站登录状态">
         <span class="status-dot"></span>
-        <span class="status-text" id="cookieStatusText">未设置Cookie</span>
+        <span class="status-text" id="cookieStatusText">未登录</span>
       </div>
       <div class="nav-settings-item" onclick="openAccountModal(); toggleNavSettings()">账号设置</div>
       <div class="nav-settings-item" onclick="openHistoryView(); toggleNavSettings()">下载记录</div>
@@ -248,7 +248,7 @@
     </div>
   </div>
 
-  <!-- 账号设置弹窗：B站 Cookie/扫码登录 + 面板登录账号密码 -->
+  <!-- 账号设置弹窗：B站扫码登录 + 面板登录账号密码 -->
   <!-- 通用确认弹窗：替代浏览器原生 confirm()
        原生 confirm 是浏览器级阻塞对话框，样式与主题完全无关、无法定制、
        在部分移动端浏览器还会被拦截或显示得很难看。
@@ -281,21 +281,11 @@
       </div>
       <div class="settings-modal-body">
         <div class="auto-adv-block">
-          <div class="sync-block-head"><span class="auto-section-title">B站 Cookie（完整 Cookie / SESSDATA）</span></div>
+          <div class="sync-block-head"><span class="auto-section-title">B站登录（扫码）</span></div>
           <p class="cookie-hint">
-            推荐直接「扫码登录」；手动填写：浏览器登录 B站 → F12 → Application → Cookies → 复制完整 Cookie（含 SESSDATA、bili_jct），
-            或只粘贴 SESSDATA 值（仅移除稍后再看/取消收藏需要 bili_jct）
+            B站登录仅支持扫码：点击「扫码登录」，用 B站 App 确认即可，登录态会自动保存。
           </p>
-          <div class="cookie-input-row">
-            <input type="text" id="cookieInput" placeholder="粘贴完整 Cookie（含 SESSDATA、bili_jct）或 SESSDATA 值...">
-            <button id="cookieVerifyBtn" class="btn-secondary" onclick="verifyCookieModal()">验证</button>
-          </div>
-          <label class="cookie-remember">
-            <input type="checkbox" id="rememberCookie" checked>
-            记住 SESSDATA（下次打开自动填充）
-          </label>
           <div class="account-row-actions">
-            <button class="btn-primary" onclick="saveCookie()">保存 Cookie</button>
             <button class="btn-secondary" onclick="openQrModal()">扫码登录</button>
           </div>
         </div>
@@ -640,7 +630,7 @@
             <button class="btn-secondary" type="button" onclick="syncBackupNow(this)">立即备份到网盘</button>
             <button class="btn-secondary" type="button" onclick="syncRestoreBackup(this)">从网盘恢复最新备份</button>
           </div>
-          <div class="auto-adv-foot">每次备份上传到 <code>网盘目录/backup/</code>：<code>blbl-backup-latest.json</code> + 时间戳归档，网盘保留最近 5 份。可用「从网盘恢复最新备份」直接恢复（恢复前会自动做本地快照），也可下载后在本项目「账号设置 → 备份与恢复」导入。包含 B站 Cookie、通知设置、下载设置与下载记录（明文保存在你自己的百度网盘），不包含百度网盘应用/授权凭据。</div>
+          <div class="auto-adv-foot">每次备份上传到 <code>网盘目录/backup/</code>：<code>blbl-backup-latest.json</code> + 时间戳归档，网盘保留最近 5 份。可用「从网盘恢复最新备份」直接恢复（恢复前会自动做本地快照），也可下载后在本项目「账号设置 → 备份与恢复」导入。包含 B站登录态、通知设置、下载设置与下载记录（明文保存在你自己的百度网盘），不包含百度网盘应用/授权凭据。</div>
         </div>
 
         <div class="sync-block">
@@ -917,16 +907,16 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261217-strict68"></script>
-  <script src="/static/app-search.js?v=20261217-strict68"></script>
-  <script src="/static/app-download.js?v=20261217-strict68"></script>
-  <script src="/static/app-history.js?v=20261217-strict68"></script>
-  <script src="/static/app-settings.js?v=20261217-strict68"></script>
-  <script src="/static/app-common.js?v=20261217-strict68"></script>
-  <script src="/static/app-live.js?v=20261217-strict68"></script>
-  <script src="/static/app-auto.js?v=20261217-strict68"></script>
-  <script src="/static/app-account.js?v=20261217-strict68"></script>
-  <script src="/static/app-self.js?v=20261217-strict68"></script>
-  <script src="/static/app-init.js?v=20261217-strict68"></script>
+  <script src="/static/app.js?v=20261217-strict69"></script>
+  <script src="/static/app-search.js?v=20261217-strict69"></script>
+  <script src="/static/app-download.js?v=20261217-strict69"></script>
+  <script src="/static/app-history.js?v=20261217-strict69"></script>
+  <script src="/static/app-settings.js?v=20261217-strict69"></script>
+  <script src="/static/app-common.js?v=20261217-strict69"></script>
+  <script src="/static/app-live.js?v=20261217-strict69"></script>
+  <script src="/static/app-auto.js?v=20261217-strict69"></script>
+  <script src="/static/app-account.js?v=20261217-strict69"></script>
+  <script src="/static/app-self.js?v=20261217-strict69"></script>
+  <script src="/static/app-init.js?v=20261217-strict69"></script>
 </body>
 </html>

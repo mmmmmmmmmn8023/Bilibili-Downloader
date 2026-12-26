@@ -75,7 +75,7 @@ async function downloadVideo(bvid, title, username, silent, page, dynType, sourc
       const taskTitle = page ? `${_baseTitle} [P${page}]` : title;
       // 收藏夹/稍后再看/我的：当前页面可能还停留在某个 UP 主页，ownerCtx.uid 是那个 UP 的；
       // 归属必须用视频真实作者 owner_mid，否则下载历史会把视频记到当前浏览的 UP 名下。
-      const payload = { bvid, title: taskTitle, username, cookie, uid: videoOwnerUid || ownerCtx.uid, qn: getVideoQn(), self_name: (typeof selfInfo !== "undefined" && selfInfo.name) ? selfInfo.name : "" };
+      const payload = { bvid, title: taskTitle, username, uid: videoOwnerUid || ownerCtx.uid, qn: getVideoQn(), self_name: (typeof selfInfo !== "undefined" && selfInfo.name) ? selfInfo.name : "" };
       if (dynType) payload.dynType = dynType;
       if (source) { payload.source = source; payload.self_name = selfInfo.name || "我"; }
       if (source === "favorites") { payload.fav_name = favName || ""; }
@@ -164,7 +164,7 @@ async function downloadDynamic(dynamic, silent, page, owner = null) {
           || String(dynamic.id || "");
         dynForPayload = Object.assign({}, dynamic, { title: `${_base} [P${page}]` });
       }
-      const payload = { dynamic: dynForPayload, username, cookie, uid: ownerCtx.uid, qn: getVideoQn(), self_name: (typeof selfInfo !== "undefined" && selfInfo.name) ? selfInfo.name : "" };
+      const payload = { dynamic: dynForPayload, username, uid: ownerCtx.uid, qn: getVideoQn(), self_name: (typeof selfInfo !== "undefined" && selfInfo.name) ? selfInfo.name : "" };
       if (page) payload.page = page;
       const resp = await fetch("/api/download/dynamic", {
         method: "POST",

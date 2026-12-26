@@ -40,7 +40,7 @@ _STATIC_GZ_CACHE = {}
 _STATIC_GZ_CACHE_LOCK = threading.Lock()
 _STATIC_GZ_CACHE_MAX = 32   # 静态文件就十来个，32 足够，防异常膨胀
 
-# SESSDATA 预检结果短缓存：{cookie 哈希: (检查时刻, 错误文案或 None)}
+# B站登录态预检结果短缓存：{登录态哈希: (检查时刻, 错误文案或 None)}
 # 每次提交下载都新建 BilibiliAPI 并打 3 次 B 站接口（spi+nav+nav），
 # 批量提交 10 个任务时会把提交拖到秒级、还会触发风控；60 秒内复用同一次结果。
 _PREFLIGHT_CACHE = {}
@@ -49,7 +49,7 @@ _PREFLIGHT_LOCK = threading.Lock()
 _PREFLIGHT_TTL = 60.0
 _PREFLIGHT_CACHE_MAX = 64
 
-# 需要 B 站登录态（SESSDATA）才能用的接口：未配置时走 412 提示
+# 需要 B 站登录态（扫码登录）才能用的接口：未配置时走 412 提示
 _BILI_ROUTES = frozenset({
     "/api/search",
     "/api/videos",
@@ -136,7 +136,7 @@ class BaseHandler(BaseHTTPRequestHandler):
             _log_internal_error("GET", path, e)
             self._json({"error": "服务器内部错误"}, 500)
     def do_POST(self):
-        """处理 POST 请求（设置cookie、发起下载）"""
+        """处理 POST 请求（扫码登录、保存设置、发起下载）"""
         parsed = urlparse(self.path)
         path = parsed.path
         try:
@@ -179,7 +179,7 @@ class BaseHandler(BaseHTTPRequestHandler):
         """单用户版：所有下载归属固定为 DEFAULT_USER。"""
         return DEFAULT_USER
     def _guard(self, path):
-        """访问控制：非 /api/ 直接放行；/api/ 先过令牌门，再过 B站 SESSDATA 门。
+        """访问控制：非 /api/ 直接放行；/api/ 先过令牌门，再过 B站登录门。
 
         返回 False 表示已拒绝并已写出错误响应。
         """
@@ -192,7 +192,7 @@ class BaseHandler(BaseHTTPRequestHandler):
             return False
         if path in _BILI_ROUTES and not self._bili_login_ready():
             # 搜索是唯一「入参本身可能非法」的路由。用户输一串乱码时，如果先报
-            # 「请设置 Cookie」，他会去折腾 Cookie，实际该改的是搜索词。
+            # 「请扫码登录」，他会去折腾登录，实际该改的是搜索词。
             if path == "/api/search":
                 q = (parse_qs(urlparse(self.path).query).get("query") or [""])[0]
                 if q.strip() and not BilibiliAPI.parse_uid(q):
@@ -202,7 +202,7 @@ class BaseHandler(BaseHTTPRequestHandler):
                     }, 400)
                     return False
             self._json({
-                "error": "未设置 B站 SESSDATA，请先设置 Cookie 或扫码登录",
+                "error": "未扫码登录 B站，请先到「设置 → 账号设置」扫码登录",
                 "code": -101,
                 "need_bili_login": True,
             }, 412)
@@ -426,14 +426,14 @@ class BaseHandler(BaseHTTPRequestHandler):
         dyn = params.get("dynamic") or {}
         return dyn.get("bvid") or str(dyn.get("id") or "")
     def _preflight_check(self, cookie):
-        """下载前预检 SESSDATA 有效性。
+        """下载前预检 B站登录态有效性。
         返回错误提示字符串（应直接拦截下载）；返回 None 表示可继续。
         仅当明确判定为『未登录/过期』(-101 或 nav 成功但 isLogin=False) 才拦截，
         风控类错误(-352/-412 等)不拦截，留给实际下载流程处理。
 
         结果按 cookie 内容哈希做 60 秒短缓存：批量提交时 10 个请求并发进来，
         每个都新建 BilibiliAPI 打 3 次 B 站接口既慢又容易触发风控；而且
-        真正有效的 SESSDATA 在 60 秒内不可能变成过期，复用检查结果安全。
+        真正有效的登录态在 60 秒内不可能变成过期，复用检查结果安全。
         """
         if not cookie:
             return None
@@ -469,8 +469,8 @@ class BaseHandler(BaseHTTPRequestHandler):
             try:
                 st = BilibiliAPI(cookie).check_login()
                 if not st.get("login") and st.get("code") in (-101, 0):
-                    err = (f"SESSDATA 已失效或过期（{st.get('msg', '')}），"
-                           f"请在右上角「设置 → 账号设置」重新填入有效的 SESSDATA 后再下载。")
+                    err = (f"B站登录已失效或过期（{st.get('msg', '')}），"
+                           f"请在右上角「设置 → 账号设置」重新扫码登录后再下载。")
             except Exception:
                 err = None
             if ck:

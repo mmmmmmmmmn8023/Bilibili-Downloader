@@ -369,7 +369,7 @@ async function searchByQuery(query) {
     if (data.warnings && data.warnings.length > 0) {
       const warnDiv = document.createElement("div");
       warnDiv.style.cssText = "padding:10px 15px;margin:10px 0;border-radius:8px;background:#1c2128;border:1px solid #f0883e;color:#f0883e;font-size:13px;";
-      warnDiv.innerHTML = `<b><svg class="i"><use href="#ic-alert"/></svg>部分功能受限：</b><br>${data.warnings.map(escapeHtml).join("<br>")}<br><br>建议在右上角设置Cookie后重试。`;
+      warnDiv.innerHTML = `<b><svg class="i"><use href="#ic-alert"/></svg>部分功能受限：</b><br>${data.warnings.map(escapeHtml).join("<br>")}<br><br>建议在右上角扫码登录后重试。`;
       document.getElementById("content").insertBefore(warnDiv, document.getElementById("content").firstChild);
     }
   } catch (e) {
@@ -436,7 +436,7 @@ async function syncFavUpsFromServer() {
   refillMissingFaces();
 }
 
-// 头像兜底：SESSDATA 失效时 get_user_info() 只给昵称没有头像，
+// 头像兜底：登录态失效时 get_user_info() 只给昵称没有头像，
 // 用免登录的 /api/up_card 把缺口补回来。每轮最多 6 个，失败的冷却 24 小时。
 let _favFaceRetryAt = {};
 async function refillMissingFaces() {
@@ -974,9 +974,9 @@ function refreshSelfDownloadedBadges() {
 
 function renderVideos(videos) {
   if (!videos || videos.length === 0) {
-    // 区分「接口受限」与「真没有视频」：受限时提示去动态 Tab 或设置 Cookie
+    // 区分「接口受限」与「真没有视频」：受限时提示去动态 Tab 或扫码登录
     if (currentData && currentData.video_limited) {
-      return `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-alert"/></svg></div><div>视频列表接口受限，暂无可用视频<br><small style="color:#8b949e">可前往【动态】标签查看/下载，或在右上角设置 Cookie 后重试</small></div></div>`;
+      return `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-alert"/></svg></div><div>视频列表接口受限，暂无可用视频<br><small style="color:#8b949e">可前往【动态】标签查看/下载，或在右上角扫码登录后重试</small></div></div>`;
     }
     return `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-inbox"/></svg></div><div>该UP主没有视频</div></div>`;
   }

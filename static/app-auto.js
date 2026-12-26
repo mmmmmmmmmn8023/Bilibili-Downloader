@@ -541,44 +541,17 @@ async function manualAutoCheck() {
   }
 }
 
-// 账号设置弹窗：B站 Cookie/扫码登录 与 面板登录账号密码 合并在同一弹窗内。
+// 账号设置弹窗：B站扫码登录 与 面板登录账号密码 合并在同一弹窗内。
 function openAccountModal() {
-  const input = document.getElementById("cookieInput");
-  if (input) input.value = cookie;
   clearPwdForm();
   document.getElementById("accountModal").classList.add("show");
 }
-// cookie 真正失效（expired）时提示用户设置 Cookie；带去重，避免每 5 分钟复检反复打扰。
-// 仅处理 expired（登录态失效）；blocked/error 是风控或网络问题，重设 cookie 无效，不提示。
+// 登录态真正失效（expired）时提示用户重新扫码；带去重，避免每 5 分钟复检反复打扰。
+// 仅处理 expired（登录态失效）；blocked/error 是风控或网络问题，重新扫码无效，不提示。
 function autoOpenCookieOnProblem() {
   if (window.__cookieExpiredPrompted) return;
   window.__cookieExpiredPrompted = true;
-  showToast("SESSDATA 已过期，请在「设置 → 账号设置」重新填写");
-}
-async function verifyCookieModal() {
-  const val = document.getElementById("cookieInput").value.trim();
-  if (!val) { await askNotice({ message: "请先填入 SESSDATA" }); return; }
-  const btn = document.getElementById("cookieVerifyBtn");
-  if (btn) { btn.textContent = "验证中..."; btn.disabled = true; }
-  try {
-    const resp = await fetch("/api/check_cookie", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cookie: val }),
-    });
-    if (!resp.ok) throw new Error("HTTP " + resp.status);
-    const d = await resp.json();
-    if (d.login) {
-      if (btn) { btn.textContent = "有效"; btn.style.background = "#3fb950"; btn.style.border = "none"; }
-    } else if (d.reason === "expired") {
-      if (btn) { btn.textContent = "已过期"; btn.style.background = "#f0883e"; btn.style.border = "none"; }
-    } else {
-      if (btn) { btn.textContent = "无效"; btn.style.background = "#f85149"; btn.style.border = "none"; }
-    }
-    setTimeout(() => { if (btn) { btn.textContent = "验证"; btn.style.background = ""; btn.style.border = ""; btn.disabled = false; } }, 3000);
-  } catch (e) {
-    if (btn) { btn.textContent = "验证"; btn.disabled = false; }
-  }
+  showToast("B站登录已过期，请在「设置 → 账号设置」重新扫码登录");
 }
 function closeAccountModal() {
   const m = document.getElementById("accountModal");
@@ -671,150 +644,70 @@ async function importBackup(input) {
   }
 }
 
-async function saveCookie() {
-  cookie = document.getElementById("cookieInput").value.trim();
-  const remember = document.getElementById("rememberCookie").checked;
-
-  // 命名模板由「命名方式」弹窗单独管理，这里只处理 SESSDATA
-  const payload = {};
-  let changed = false;
-  if (remember) {
-    if (cookie) {
-      payload.sessdata = cookie;
-      changed = true;
-    }
-    // 勾选但不填 cookie：不动 SESSDATA
-  } else {
-    // 不记住会同时清掉服务端 SESSDATA（自动下载随之失效），需二次确认
-    const hadServer = typeof serverHasCookie !== "undefined" && serverHasCookie;
-    const hadLocal = !!_lsGet("bilibili_sessdata");
-    if (hadServer || hadLocal) {
-      const okClearCk = await askConfirm({
-        title: "清除 SESSDATA",
-        message: "取消勾选「记住 SESSDATA」会同时清除服务端保存的 B站 Cookie。",
-        lines: ["自动下载将无法使用", "需要重新设置 Cookie 或扫码登录"],
-        okText: "继续清除",
-        danger: true,
-      });
-      if (!okClearCk) { closeAccountModal(); return; }
-    }
-    payload.sessdata = "";
-    changed = true;
-  }
-  // 先等配置真正写入成功：以前 fetch 不 await 就 verifyCookie，可能拿旧/空 Cookie 验证，
-  // 误判过期并让前端 B 站接口门禁继续拦截（换新 Cookie 后仍打不开）。
-  try {
-    const resp = await fetch("/api/config", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const d = await resp.json().catch(() => ({}));
-    if (!resp.ok || d.ok === false) {
-      showToast("保存 Cookie 失败：" + (d.error || ("HTTP " + resp.status)), "err");
-      return;
-    }
-  } catch (e) {
-    showToast("保存 Cookie 失败：" + (e && e.message ? e.message : "网络异常"), "err");
-    return;
-  }
-  // 同步「服务端是否已保存」标记（前端不再持有明文）
-  if (payload.sessdata) {
-    serverHasCookie = true;
-    _lsSet("bilibili_sessdata", cookie);
-  } else if (payload.sessdata === "") {
-    serverHasCookie = false;
-    _lsDel("bilibili_sessdata");
-  }
-  closeAccountModal();
-  updateCookieStatus();
-  // 保存后立即验证 SESSDATA 是否有效（须等上面的配置写入完成后）
-  await verifyCookie();
-  if (!cookie && typeof selfActive !== "undefined" && selfActive) closeSelfView();
-  // 换了账号/清除了 Cookie：清掉「我的」里上一账号的稍后再看/收藏夹缓存
-  if (changed && typeof invalidateSelfData === "function") invalidateSelfData();
-  if (!cookie) {
-    const chip = document.getElementById("selfChip");
-    if (chip) chip.style.display = "none";
-  } else {
-    // 同步加载导航栏用户信息（头像+用户名），无需整页刷新
-    await loadSelfChip();
-    if (typeof selfActive !== "undefined" && selfActive) renderSelfHeader();
-  }
-}
-
 function updateCookieStatus() {
   const statusEl = document.getElementById("cookieStatus");
   const txt = document.getElementById("cookieStatusText");
-  if (cookie) {
-    // 已有 cookie 但尚未验证：先显示蓝色"验证中"，等 verifyCookie 给结论
+  if (!statusEl || !txt) return;
+  if (serverHasCookie) {
+    // 已扫码登录，等待 verifyCookie 给结论
     if (statusEl.dataset.state === "empty" || !statusEl.dataset.state) {
       statusEl.dataset.state = "checking";
-      txt.textContent = "Cookie已设置·验证中";
-    }
-  } else if (serverHasCookie) {
-    // 服务端有 SESSDATA，但前端不持有明文（安全改造）
-    if (statusEl.dataset.state === "empty" || !statusEl.dataset.state) {
-      statusEl.dataset.state = "checking";
-      txt.textContent = "Cookie已设置·验证中";
+      txt.textContent = "已登录·验证中";
     }
   } else {
     statusEl.dataset.state = "empty";
-    txt.textContent = "未设置Cookie";
+    txt.textContent = "未登录";
   }
 }
 
 async function verifyCookie() {
   const statusEl = document.getElementById("cookieStatus");
   const txt = document.getElementById("cookieStatusText");
+  if (!statusEl || !txt) return;
   statusEl.dataset.state = "checking";
   txt.textContent = "验证中...";
   try {
     const resp = await fetch("/api/check_cookie", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      // 不传 body cookie：后端统一使用「当前登录用户」配置中的 SESSDATA 校验，
-      // 保证状态灯反映服务端配置的登录态，而非前端旧缓存。
+      // 后端统一使用服务端保存的扫码登录态校验
       body: JSON.stringify({}),
     });
     if (!resp.ok) throw new Error("HTTP " + resp.status);
     const d = await resp.json();
+    if (d.has_sessdata !== undefined) serverHasCookie = !!d.has_sessdata;
     if (d.login) {
       statusEl.dataset.state = "ok";
       txt.textContent = "已登录";
-      // cookie 重新有效后，重置"已因失效弹过窗"标记，允许下次过期再自动弹
+      // 登录重新有效后，重置"已因失效弹过窗"标记，允许下次过期再自动弹
       window.__cookieExpiredPrompted = false;
       window.__biliExpired = false;  // 解除前端 B站接口门禁
-      // 服务端已保存 SESSDATA：前端不再同步明文（安全改造），后续请求留空由后端兜底
-      if (!cookie && d.has_sessdata) {
-        serverHasCookie = true;
-      }
     } else if (d.reason === "empty") {
       statusEl.dataset.state = "empty";
-      txt.textContent = "未设置Cookie";
+      txt.textContent = "未登录";
     } else if (d.reason === "expired") {
-      // 真正登录态失效（cookie 存在但 B站返回未登录）→ 拦截 B站接口 + 提示
+      // 真正登录态失效（B站返回未登录）→ 拦截 B站接口 + 提示重新扫码
       statusEl.dataset.state = "warn";
-      txt.textContent = "SESSDATA 已过期，请重新设置";
+      txt.textContent = "登录已过期，请重新扫码";
       window.__biliExpired = true;
       autoOpenCookieOnProblem();
     } else if (d.reason === "blocked") {
-      // 风控/网络受限，并非 cookie 过期 —— 放行 + 警告，绝不设 __biliExpired
+      // 风控/网络受限，并非登录过期 —— 放行 + 警告，绝不设 __biliExpired
       statusEl.dataset.state = "warn";
       txt.textContent = "验证受限（风控/网络），功能仍可用，稍后重试";
     } else {
       // reason === "error" 等请求异常：放行 + 警告，不误报过期、不拦接口
       statusEl.dataset.state = "checking";
-      txt.textContent = "Cookie已设置（验证受限，功能仍可用）";
+      txt.textContent = "已登录（验证受限，功能仍可用）";
     }
   } catch (e) {
-    // 网络异常时退回"已设置但未验证"的提示，不误报过期
-    if (cookie) {
+    // 网络异常时退回"已登录但未验证"的提示，不误报过期
+    if (serverHasCookie) {
       statusEl.dataset.state = "checking";
-      txt.textContent = "Cookie已设置（验证失败）";
+      txt.textContent = "已登录（验证失败）";
     } else {
       statusEl.dataset.state = "empty";
-      txt.textContent = "未设置Cookie";
+      txt.textContent = "未登录";
     }
   }
 }

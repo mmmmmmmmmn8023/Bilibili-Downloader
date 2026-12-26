@@ -10,7 +10,7 @@ from __future__ import annotations
 from ..core.bindutil import bind_namespace
 from ..core.util import parse_bili_cookie
 
-_NAMES = ('BilibiliAPI', 'BytesIO', 'QR_TTL', '_QR_AVAILABLE', '_bump_config_version', '_get_qr_state', '_log_internal_error', '_mask_secret', '_qr_lock', 'base64', 'bilibili', 'db', 'load_config', 'qrcode', 'time')
+_NAMES = ('BilibiliAPI', 'BytesIO', 'QR_TTL', '_QR_AVAILABLE', '_bump_config_version', '_get_qr_state', '_log_internal_error', '_qr_lock', 'base64', 'bilibili', 'db', 'load_config', 'qrcode', 'time')
 
 
 def bind(ns):
@@ -23,11 +23,11 @@ class QrMixin:
 
     def _api_qr_generate(self, _payload=None):
         """生成登录二维码：返回 base64 PNG 图片 + 票据 key。
-        若 qrcode 库缺失，返回 qr_unavailable 提示前端改用 Cookie 输入。
+        若 qrcode 库缺失，返回 qr_unavailable 提示后端缺少依赖。
         """
         if not _QR_AVAILABLE:
             self._json({"qr_unavailable": True,
-                        "error": "后端未安装 qrcode 库，无法生成二维码，请使用 Cookie 登录"})
+                        "error": "后端未安装 qrcode 库，无法生成登录二维码"})
             return
         try:
             api = BilibiliAPI()
@@ -54,7 +54,7 @@ class QrMixin:
             self._json({"ok": False, "error": "生成二维码失败，详情见服务端日志"})
     def _api_qr_poll(self, data):
         """轮询扫码状态。前端传入 qrcode_key（或直接用服务端缓存的）。
-        成功时把完整 cookie 同步进配置（sessdata 取 SESSDATA 值），并回传登录信息。
+        成功时把完整 Cookie 中的 SESSDATA 与 bili_jct 同步进配置，并回传登录信息。
         """
         st = _get_qr_state()
         key = (data or {}).get("qrcode_key") or st.get("qrcode_key")
@@ -99,9 +99,9 @@ class QrMixin:
             bilibili.VERIFY_SSL = not load_config().get("insecure_tls", False)
             # 用新 cookie 取登录信息，回传前端
             info = BilibiliAPI(cookie).get_self_info() if cookie else {"login": False}
-            # 只回传登录结果与掩码：明文 SESSDATA 已写入配置存储，前端不需要也不该持有。
+            # 只回传登录结果：明文登录态已写入配置存储，前端不需要也不该持有。
             self._json({"ok": True, "status": "success", "has_sessdata": bool(sess),
-                        "sessdata_masked": _mask_secret(sess), "self": info})
+                        "self": info})
             return
 
         # 未成功：回传当前状态（含失效/待确认/未扫码）
