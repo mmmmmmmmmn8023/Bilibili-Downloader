@@ -19,7 +19,7 @@ from ..core.bindutil import bind_namespace
 
 import threading
 
-_NAMES = ('BilibiliAPI', 'DEFAULT_DOWNLOAD_TYPES', 'DEFAULT_USER', 'LOGS_DIR', 'STATE', '_auto_content_label', '_current_access_token', '_logger', '_mask_secret', '_mask_webhook', '_server_base_url', 'db', 'download_tasks', 'dyn_folder_type_from_dynamic', 'json', 'load_config', 'os', 'tasks_lock', 'time', 'urllib')
+_NAMES = ('BilibiliAPI', 'DEFAULT_DOWNLOAD_TYPES', 'DEFAULT_USER', 'LOGS_DIR', 'STATE', '_auto_content_label', '_bump_config_version', '_current_access_token', '_logger', '_mask_secret', '_mask_webhook', '_server_base_url', 'db', 'download_tasks', 'dyn_folder_type_from_dynamic', 'json', 'load_config', 'os', 'tasks_lock', 'time', 'urllib')
 
 
 def bind(ns):
@@ -80,22 +80,11 @@ def _sanitize_auto_uids(uids):
         else:
             out.append(v)
     return out
-def _auto_notify(cfg, label, total_new):
-    """自动检查结束后推送通知到微信（企业微信群机器人）。
-
-    配置 wecom_webhook（企业微信群机器人的 webhook 完整 URL，含 ?key= 参数）。
-    未配置则静默跳过。发送失败只记日志，不影响检查主流程。
-
-    企业微信群机器人消息接口：
-      POST https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=<KEY>
-      请求体 {"msgtype": "text", "text": {"content": "..."}}
-      响应 {"errcode": 0, "errmsg": "ok"}（0=成功）
-    """
+def _auto_notify_text(cfg, content):
+    """向企业微信群机器人发送一条文本消息（未配置 webhook 则静默跳过）。"""
     webhook = str(cfg.get("wecom_webhook") or "").strip()
     if not webhook:
         return
-    now = time.strftime("%Y-%m-%d %H:%M:%S")
-    content = f"[{label}] 自动下载完成\n时间：{now}\n本次新增：{total_new} 条"
     # 日志里绝不落 webhook key 明文：只保留 host + 打码的 key
     masked = _mask_webhook(webhook)
     try:
@@ -117,6 +106,22 @@ def _auto_notify(cfg, label, total_new):
                      f"errmsg={_mask_secret(str(resp_data.get('errmsg') or ''))}", "error")
     except Exception as e:
         auto_log(f"通知发送失败(企业微信 {masked}): {_mask_secret(str(e)[:300])}", "error")
+
+
+def _auto_notify(cfg, label, total_new):
+    """自动检查结束后推送通知到微信（企业微信群机器人）。
+
+    配置 wecom_webhook（企业微信群机器人的 webhook 完整 URL，含 ?key= 参数）。
+    未配置则静默跳过。发送失败只记日志，不影响检查主流程。
+
+    企业微信群机器人消息接口：
+      POST https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=<KEY>
+      请求体 {"msgtype": "text", "text": {"content": "..."}}
+      响应 {"errcode": 0, "errmsg": "ok"}（0=成功）
+    """
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    content = f"[{label}] 自动下载完成\n时间：{now}\n本次新增：{total_new} 条"
+    _auto_notify_text(cfg, content)
 def _do_auto_check(label="定时检查", force_full=False):
     """执行一次完整的自动化检查（所有启用 UP 主）。
     供手动触发和定时调度共用，内部加锁保证串行。
@@ -137,15 +142,33 @@ def _do_auto_check(label="定时检查", force_full=False):
         if not uids:
             auto_log("监控列表为空或全部无效，跳过检查")
             return
+        # 已暂停（上次检测到登录失效）：定时检查不再发任何请求；
+        # 手动检查允许执行，用于确认登录已恢复（恢复成功后自动清暂停标记）
+        if cfg.get("auto_pause_reason") and label != "手动检查":
+            return
         cookie = cfg.get("sessdata", "")
         proxy = cfg.get("proxy", "")
-        # 没有 Cookie 就别打接口：匿名请求 B站基本直接回 412，
-        # 定时任务一天几百次会把出口 IP 的风控分刷上去，还什么都没查到。
         if not cookie:
-            auto_log("%s 跳过：未配置 B站 Cookie，请先到「账号」里扫码登录" % label, "warn")
+            _auto_pause("no_login")
             return
         # 注：拉动态列表不下载，speed_limit 对 fetch_dynamics_batch 无意义，故不传（下载由 _run_download 内部另行读取）。
         api = BilibiliAPI(cookie, proxy=proxy)
+        # 每轮先校验登录态：失效则真正暂停监控（停定时器、不再请求），重新扫码后自动恢复
+        try:
+            _st = api.check_login()
+        except Exception as _e:
+            _st = {"login": False, "reason": "error", "msg": str(_e)}
+        if not _st.get("login"):
+            _reason = str(_st.get("reason") or "")
+            if _reason in ("expired", "empty"):
+                _auto_pause("login_expired" if _reason == "expired" else "no_login")
+                return
+            auto_log("%s 跳过：B站登录态校验受限（%s）" % (
+                label, _st.get("msg") or _reason or "风控/网络"), "warn")
+            return
+        if cfg.get("auto_pause_reason"):
+            # 手动检查确认登录已恢复：清除暂停标记并重新排定时检查
+            _auto_resume()
         seen = set()
         total_new = 0
         # 定时快速检查是常态（每 5 分钟一轮）：逐 UP 的「无新内容」日志一天上万行、
@@ -203,6 +226,10 @@ def _schedule_next_check():
 
     try:
         cfg = load_config()
+        if cfg.get("auto_pause_reason"):
+            # 登录失效暂停中：不再排下一次检查（重新扫码后 _auto_resume 恢复）
+            _cancel_auto_timer()
+            return
         if not cfg.get("auto_schedule_enabled", False):
             auto_log("定时检查已关闭，停止调度")
             with _auto_schedule_lock:
@@ -244,6 +271,9 @@ def start_auto_scheduler():
     """启动定时检查调度器（由 main() 调用），幂等。单用户版只检查 default 配置一次。"""
 
     cfg = load_config()
+    if cfg.get("auto_pause_reason"):
+        auto_log("自动监控处于暂停状态（B站登录已失效），请重新扫码登录后自动恢复")
+        return
     if not cfg.get("auto_schedule_enabled", False):
         # 明确打一行：否则日志里只有「下一次定时检查」消失，运维无法分清
         # 是「被关掉了」还是「调度链断了」。
@@ -263,6 +293,78 @@ def stop_auto_scheduler():
         STATE.auto_schedule_timer = None
         if t and t is not True:
             t.cancel()
+
+
+def _cancel_auto_timer():
+    """取消当前定时器并清空句柄（不改变 auto_schedule_enabled 用户设置）。"""
+    with _auto_schedule_lock:
+        t = STATE.auto_schedule_timer
+        STATE.auto_schedule_timer = None
+        if t and t is not True:
+            t.cancel()
+
+
+def _auto_pause(reason="login_expired"):
+    """B站登录失效时真正暂停自动监控：持久化暂停标记 + 停掉定时器 + 通知一次。
+
+    重新扫码登录成功后由 _auto_resume() 自动恢复；不修改用户自己的
+    auto_schedule_enabled 设置。
+    """
+    try:
+        cfg = load_config()
+    except Exception:
+        cfg = {}
+    if cfg.get("auto_pause_reason"):
+        # 已经处于暂停状态：不重复写库/发通知，只确保定时器已停
+        _cancel_auto_timer()
+        return
+    now = time.time()
+    try:
+        def _apply(c):
+            c["auto_pause_reason"] = str(reason or "login_expired")
+            c["auto_paused_at"] = now
+            return c
+        db.update_config(_apply)
+        _bump_config_version()
+    except Exception:
+        pass
+    _cancel_auto_timer()
+    auto_log("自动监控已暂停：B站登录已失效，请重新扫码登录后自动恢复", "warn")
+    try:
+        _auto_notify_text(
+            load_config(),
+            "自动监控已暂停\n原因：B站登录已失效\n请重新扫码登录，登录成功后会自动恢复监控。",
+        )
+    except Exception:
+        pass
+
+
+def _auto_resume():
+    """清除暂停标记并恢复定时检查（重新扫码登录 / 备份恢复后调用）。返回是否恢复。"""
+    try:
+        cfg = load_config()
+    except Exception:
+        return False
+    if not cfg.get("auto_pause_reason"):
+        return False
+    try:
+        def _apply(c):
+            c["auto_pause_reason"] = ""
+            c["auto_paused_at"] = 0
+            return c
+        db.update_config(_apply)
+        _bump_config_version()
+    except Exception:
+        pass
+    _auto_fail_count.clear()
+    _auto_fail_time.clear()
+    if load_config().get("auto_schedule_enabled", False):
+        _cancel_auto_timer()
+        _schedule_next_check()
+        auto_log("自动监控已恢复（B站登录已恢复）", "info")
+    else:
+        auto_log("自动监控暂停标记已清除（定时检查未启用）", "info")
+    return True
 def auto_log(msg, level="info"):
     """记录一条自动化日志：同时输出到控制台/文件、存入环形缓冲供前端轮询展示"""
 

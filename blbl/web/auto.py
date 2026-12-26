@@ -47,6 +47,10 @@ class AutoMixin:
         前端每切到监控页不会狂打接口（同一 UP 5 分钟内只打一次真实请求）。
         """
         _cfg = load_config()
+        if _cfg.get("auto_pause_reason"):
+            # 登录失效已暂停：不再向 B站发任何请求
+            self._json({})
+            return
         uids_data = _sanitize_auto_uids(data.get("uids") or _cfg.get("auto_uids") or [])
         cookie = _cfg.get("sessdata", "")
         types = _cfg.get("download_types") if "download_types" in _cfg else list(DEFAULT_DOWNLOAD_TYPES)
@@ -109,7 +113,10 @@ class AutoMixin:
             logs = [x for x in _auto_log if x["id"] > after]
             last_id = _auto_log[-1]["id"] if _auto_log else 0
         running = STATE.auto_busy
-        self._json({"logs": logs, "last_id": last_id, "running": running})
+        _cfg = load_config()
+        self._json({"logs": logs, "last_id": last_id, "running": running,
+                    "paused": bool(_cfg.get("auto_pause_reason")),
+                    "pause_reason": str(_cfg.get("auto_pause_reason") or "")})
 
     def _api_auto_log_export(self, params=None):
         """导出自动下载日志（落盘的 logs/auto.log，最多 8MB；无文件时回落内存缓冲）。"""

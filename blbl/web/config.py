@@ -78,7 +78,7 @@ def _clean_download_settings(mapping):
             out[k] = v
     return out, errors
 
-_NAMES = ('DEFAULT_DOWNLOAD_TYPES', 'STATE', '_CONFIG_CACHE', '_CONFIG_CACHE_LOCK', '_CONFIG_VER', '_CONFIG_WRITABLE_KEYS', '_bump_config_version', '_sanitize_auto_uids', 'bilibili', 'db', 'json', 'load_config', 'os', 'start_auto_scheduler', 'stop_auto_scheduler', 'time', 'validate_download_dir')
+_NAMES = ('DEFAULT_DOWNLOAD_TYPES', 'STATE', '_CONFIG_CACHE', '_CONFIG_CACHE_LOCK', '_CONFIG_VER', '_CONFIG_WRITABLE_KEYS', '_auto_resume', '_bump_config_version', '_sanitize_auto_uids', 'bilibili', 'db', 'json', 'load_config', 'os', 'start_auto_scheduler', 'stop_auto_scheduler', 'time', 'validate_download_dir')
 
 
 def bind(ns):
@@ -284,6 +284,12 @@ class ConfigMixin:
                         try:
                             stop_auto_scheduler()
                             start_auto_scheduler()
+                        except Exception:
+                            pass
+                    if incoming.get("sessdata"):
+                        # 备份恢复了 B站登录态：若此前因登录失效暂停，则自动恢复监控
+                        try:
+                            _auto_resume()
                         except Exception:
                             pass
                     if "live_record_enabled" in incoming and _cfg.get("live_record_enabled"):

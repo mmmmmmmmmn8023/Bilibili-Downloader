@@ -44,6 +44,7 @@ from blbl.auto.autodl import (
     stop_auto_scheduler, auto_log, _auto_submit, _auto_download_up,
     _auto_permanent_fail_keys,
     _auto_cutoff_ts,
+    _auto_resume,
 )
 from blbl.auto import autodl as _autodl_mod
 from blbl.web.base import (

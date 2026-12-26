@@ -4,6 +4,8 @@ let autoStatusAt = 0; // 上次拉取 autoStatus 的时间戳（客户端 5 分�
 let autoLogLastId = 0;   // 实时日志轮询游标
 let autoLogTimer = null; // 轮询定时器
 let autoRunning = false; // 自动化是否在运行
+let autoPaused = false;      // B站登录失效导致自动监控已暂停
+let autoPauseReason = "";    // 暂停原因（login_expired / no_login）
 let autoUidsLoaded = false;   // 页面启动后是否已从服务端拉过 auto_uids
 let _autoUidsLoadPromise = null;
 
@@ -64,6 +66,8 @@ async function loadAutoData() {
     const toggle = document.getElementById("autoScheduleToggle");
     const sel = document.getElementById("autoIntervalSel");
     if (toggle) toggle.checked = cfg.auto_schedule_enabled || false;
+    autoPaused = !!cfg.auto_pause_reason;
+    autoPauseReason = cfg.auto_pause_reason || "";
     if (sel) {
       sel.disabled = !(cfg.auto_schedule_enabled || false);
       sel.value = String(cfg.auto_interval || 1800);
@@ -182,8 +186,7 @@ async function pollAutoLog() {
     const d = await r.json();
     if (typeof d.last_id === "number") autoLogLastId = d.last_id;
     autoRunning = !!d.running;
-    updateAutoRunIndicator();
-    updateAutoFloat();
+    applyAutoPaused(d.paused, d.pause_reason);
     if (d.logs && d.logs.length) appendAutoLogs(d.logs);
   } catch (e) { /* 轮询失败忽略 */ }
 }
@@ -207,8 +210,20 @@ function appendAutoLogs(logs) {
 function updateAutoRunIndicator() {
   const pill = document.getElementById("autoRunPill");
   const txt = document.getElementById("autoRunText");
-  if (pill) pill.classList.toggle("running", autoRunning);
-  if (txt) txt.textContent = autoRunning ? "运行中" : "空闲";
+  if (pill) {
+    pill.classList.toggle("running", autoRunning && !autoPaused);
+    pill.classList.toggle("err", autoPaused);
+  }
+  if (txt) txt.textContent = autoPaused ? "已暂停" : (autoRunning ? "运行中" : "空闲");
+}
+function applyAutoPaused(paused, reason) {
+  const next = !!paused;
+  const changed = autoPaused !== next;
+  autoPaused = next;
+  autoPauseReason = reason || "";
+  updateAutoRunIndicator();
+  updateAutoFloat();
+  if (changed) renderAutoStatusBox(autoUpList.length, autoNewTotal());
 }
 function updateAutoFloat() {
   const f = document.getElementById("autoFloat");
@@ -283,6 +298,14 @@ async function refillAutoFaces() {
 }
 
 // 自动下载顶部状态胶囊：与网盘同步/直播录制同一套 status-pill 规格。
+function autoNewTotal() {
+  let total = 0;
+  for (const u of autoUpList) {
+    const st = autoStatus[String(u.uid)] || {};
+    if (st.has_new && u.enabled !== false) total += st.count;
+  }
+  return total;
+}
 function renderAutoStatusBox(upCount, newTotal) {
   const box = document.getElementById("autoStatusBox");
   if (!box) return;
@@ -291,7 +314,8 @@ function renderAutoStatusBox(upCount, newTotal) {
   const autoOn = !!document.getElementById("autoScheduleToggle")?.checked;
   box.innerHTML = [
     pill(`监控 ${upCount} 个`, "idle"),
-    autoOn ? pill("定时检查已开启", "ok") : pill("定时检查已关闭"),
+    autoPaused ? pill("已暂停 · 登录失效", "err")
+      : (autoOn ? pill("定时检查已开启", "ok") : pill("定时检查已关闭")),
     newTotal > 0 ? pill(`${newTotal} 个待下载`, "ok") : pill("暂无新内容"),
   ].join("");
 }

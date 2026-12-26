@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from ..core.bindutil import bind_namespace
 from ..core.util import parse_bili_cookie
+from ..auto import autodl as _autodl
 
 _NAMES = ('BilibiliAPI', 'BytesIO', 'QR_TTL', '_QR_AVAILABLE', '_bump_config_version', '_get_qr_state', '_log_internal_error', '_qr_lock', 'base64', 'bilibili', 'db', 'load_config', 'qrcode', 'time')
 
@@ -96,6 +97,11 @@ class QrMixin:
             # 读-改-写放进同一把配置锁（P1），避免与设置保存互相覆盖。
             db.update_config(lambda cfg: dict(cfg, sessdata=sess, bili_jct=jct))
             _bump_config_version()
+            # 重新扫码成功后，自动恢复因登录失效而暂停的自动监控
+            try:
+                _autodl._auto_resume()
+            except Exception:
+                pass
             bilibili.VERIFY_SSL = not load_config().get("insecure_tls", False)
             # 用新 cookie 取登录信息，回传前端
             info = BilibiliAPI(cookie).get_self_info() if cookie else {"login": False}
