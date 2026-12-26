@@ -119,8 +119,9 @@ _CONFIG_WRITABLE_KEYS = frozenset({
     "live_reconnect_delay", "live_max_retry",
     # 常用 UP 主
     "fav_ups",
-    # 登录态
+    # 登录态（sessdata 支持纯值或完整 Cookie；bili_jct 由服务端从 Cookie 解析，也用于备份恢复）
     "sessdata",
+    "bili_jct",
     # 企业微信机器人 webhook 属于自动监控通知，仍由 /api/config 写入；
     # 网盘同步的 enabled/remote_dir/delete_local/... 只走 /api/sync/config，
     # 以免两个入口互相覆盖（这里曾混入 5 个网盘键）。

@@ -822,3 +822,56 @@ class BiliQueryMixin:
             self._json({"error": "获取收藏夹失败，详情见服务端日志"})
             return
         self._json({"folders": folders})
+
+    def _api_watchlater_remove(self, data):
+        """从稍后再看移除一个视频（写操作，需要 SESSDATA + bili_jct）。"""
+        data = data or {}
+        aid = str(data.get("aid") or "").strip()
+        if not aid.isdigit():
+            self._json({"error": "缺少或无效的视频 aid"}, 400)
+            return
+        cfg = load_config()
+        cookie = cfg.get("sessdata", "")
+        if not cookie:
+            self._json({"error": "未设置 SESSDATA，无法移除稍后再看", "code": -101})
+            return
+        jct = str(cfg.get("bili_jct") or "").strip()
+        if not jct:
+            self._json({"error": "缺少 CSRF 令牌（bili_jct），请重新扫码登录或粘贴完整 Cookie 后再移除",
+                        "code": "need_csrf"}, 400)
+            return
+        try:
+            api = BilibiliAPI(cookie, bili_jct=jct)
+            api.remove_watch_later(aid)
+        except Exception as e:
+            _log_internal_error("POST", "/api/watchlater/remove", e)
+            self._json({"error": str(e)[:200]})
+            return
+        self._json({"ok": True, "aid": aid})
+
+    def _api_favorites_remove(self, data):
+        """从收藏夹取消收藏一个视频（写操作，需要 SESSDATA + bili_jct）。"""
+        data = data or {}
+        folder_id = str(data.get("folder_id") or data.get("media_id") or "").strip()
+        aid = str(data.get("aid") or "").strip()
+        if not folder_id.isdigit() or not aid.isdigit():
+            self._json({"error": "缺少或无效的 folder_id / aid"}, 400)
+            return
+        cfg = load_config()
+        cookie = cfg.get("sessdata", "")
+        if not cookie:
+            self._json({"error": "未设置 SESSDATA，无法取消收藏", "code": -101})
+            return
+        jct = str(cfg.get("bili_jct") or "").strip()
+        if not jct:
+            self._json({"error": "缺少 CSRF 令牌（bili_jct），请重新扫码登录或粘贴完整 Cookie 后再移除",
+                        "code": "need_csrf"}, 400)
+            return
+        try:
+            api = BilibiliAPI(cookie, bili_jct=jct)
+            api.remove_favorite(folder_id, aid)
+        except Exception as e:
+            _log_internal_error("POST", "/api/favorites/remove", e)
+            self._json({"error": str(e)[:200]})
+            return
+        self._json({"ok": True, "folder_id": folder_id, "aid": aid})

@@ -54,6 +54,8 @@ POST_ROUTES = {
     "/api/check_cookie": "_api_check_cookie",
     "/api/history/clear": "_api_clear_history",
     "/api/history/remove": "_api_history_remove",
+    "/api/watchlater/remove": "_api_watchlater_remove",
+    "/api/favorites/remove": "_api_favorites_remove",
     "/api/auto/check": "_api_auto_check",
     "/api/auto/status": "_api_auto_status",
     "/api/download/cancel": "_api_cancel_task",

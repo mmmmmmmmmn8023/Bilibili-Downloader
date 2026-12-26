@@ -126,4 +126,43 @@ class FavoriteMixin:
                 "media_count": media_count if media_count is not None else None,
                 "page": pn, "page_size": ps}
 
+    def remove_watch_later(self, aid):
+        """从『稍后再看』移除一个视频（写操作，需要 bili_jct）。"""
+        aid = str(aid or "").strip()
+        if not aid.isdigit():
+            raise Exception("无效的视频 aid")
+        csrf = self._require_csrf()
+        try:
+            data = self._api_post(
+                "https://api.bilibili.com/x/v2/history/toview/del",
+                # B站该接口的删除参数名是 aid（不是 resources；传 resources 会返回 -400 请求错误）
+                data={"csrf": csrf, "aid": aid},
+                extra_headers={"Referer": "https://www.bilibili.com/"},
+            )
+        except Exception as e:
+            raise Exception(f"移除稍后再看失败: {e}")
+        if data.get("code") != 0:
+            raise Exception(self._friendly_error(data, "移除稍后再看"))
+        return True
+
+    def remove_favorite(self, media_id, aid):
+        """从收藏夹取消收藏一个视频（写操作，需要 bili_jct）。"""
+        media_id = str(media_id or "").strip()
+        aid = str(aid or "").strip()
+        if not media_id.isdigit() or not aid.isdigit():
+            raise Exception("无效的收藏夹或视频 aid")
+        csrf = self._require_csrf()
+        try:
+            data = self._api_post(
+                # 收藏夹移除走批量删除接口（旧的 fav/resource/del 已 404）
+                "https://api.bilibili.com/x/v3/fav/resource/batch-del",
+                data={"csrf": csrf, "media_id": media_id, "resources": aid},
+                extra_headers={"Referer": "https://www.bilibili.com/"},
+            )
+        except Exception as e:
+            raise Exception(f"取消收藏失败: {e}")
+        if data.get("code") != 0:
+            raise Exception(self._friendly_error(data, "取消收藏"))
+        return True
+
 __all__ = ['FavoriteMixin']

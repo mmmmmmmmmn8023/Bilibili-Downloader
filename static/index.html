@@ -6,7 +6,7 @@
   <meta name="referrer" content="no-referrer">
   <title>B站下载器</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 22' fill='rgb(251,114,153)'%3E%3Cpath d='M17.813 4.653h-2.853V2.36c0-.586-.467-1.06-1.043-1.06-.577 0-1.044.474-1.044 1.06v2.293H7.034V2.36c0-.586-.467-1.06-1.044-1.06-.576 0-1.043.474-1.043 1.06v2.293H2.094C.936 4.653 0 5.608 0 6.785v11.725C0 19.687.936 20.64 2.094 20.64h15.719c1.158 0 2.094-.954 2.094-2.13V6.785c0-1.177-.936-2.132-2.094-2.132zM5.13 5.84c0 .586-.467 1.06-1.043 1.06-.576 0-1.043-.474-1.043-1.06V2.36c0-.586.467-1.06 1.043-1.06.576 0 1.043.474 1.043 1.06v3.48zm12.674 0c0 .586-.467 1.06-1.043 1.06-.577 0-1.044-.474-1.044-1.06V2.36c0-.586.467-1.06 1.044-1.06.576 0 1.043.474 1.043 1.06v3.48z'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/app.css?v=20261217-strict65">
+  <link rel="stylesheet" href="/static/app.css?v=20261217-strict68">
 </head>
 <body>
 
@@ -281,12 +281,13 @@
       </div>
       <div class="settings-modal-body">
         <div class="auto-adv-block">
-          <div class="sync-block-head"><span class="auto-section-title">B站 Cookie（SESSDATA）</span></div>
+          <div class="sync-block-head"><span class="auto-section-title">B站 Cookie（完整 Cookie / SESSDATA）</span></div>
           <p class="cookie-hint">
-            浏览器登录 B站 → F12 → Application → Cookies → SESSDATA → 复制值粘贴到下方输入框
+            推荐直接「扫码登录」；手动填写：浏览器登录 B站 → F12 → Application → Cookies → 复制完整 Cookie（含 SESSDATA、bili_jct），
+            或只粘贴 SESSDATA 值（仅移除稍后再看/取消收藏需要 bili_jct）
           </p>
           <div class="cookie-input-row">
-            <input type="text" id="cookieInput" placeholder="粘贴 SESSDATA 值...">
+            <input type="text" id="cookieInput" placeholder="粘贴完整 Cookie（含 SESSDATA、bili_jct）或 SESSDATA 值...">
             <button id="cookieVerifyBtn" class="btn-secondary" onclick="verifyCookieModal()">验证</button>
           </div>
           <label class="cookie-remember">
@@ -916,16 +917,16 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261217-strict67"></script>
-  <script src="/static/app-search.js?v=20261217-strict67"></script>
-  <script src="/static/app-download.js?v=20261217-strict67"></script>
-  <script src="/static/app-history.js?v=20261217-strict67"></script>
-  <script src="/static/app-settings.js?v=20261217-strict67"></script>
-  <script src="/static/app-common.js?v=20261217-strict67"></script>
-  <script src="/static/app-live.js?v=20261217-strict67"></script>
-  <script src="/static/app-auto.js?v=20261217-strict67"></script>
-  <script src="/static/app-account.js?v=20261217-strict67"></script>
-  <script src="/static/app-self.js?v=20261217-strict67"></script>
-  <script src="/static/app-init.js?v=20261217-strict67"></script>
+  <script src="/static/app.js?v=20261217-strict68"></script>
+  <script src="/static/app-search.js?v=20261217-strict68"></script>
+  <script src="/static/app-download.js?v=20261217-strict68"></script>
+  <script src="/static/app-history.js?v=20261217-strict68"></script>
+  <script src="/static/app-settings.js?v=20261217-strict68"></script>
+  <script src="/static/app-common.js?v=20261217-strict68"></script>
+  <script src="/static/app-live.js?v=20261217-strict68"></script>
+  <script src="/static/app-auto.js?v=20261217-strict68"></script>
+  <script src="/static/app-account.js?v=20261217-strict68"></script>
+  <script src="/static/app-self.js?v=20261217-strict68"></script>
+  <script src="/static/app-init.js?v=20261217-strict68"></script>
 </body>
 </html>

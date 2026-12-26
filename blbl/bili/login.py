@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import re
+
 from .runtime import RUNTIME
 
 
@@ -150,6 +152,10 @@ class LoginMixin:
         cookie = None
         if code == 0:
             cookie = _extract_cookie_from_headers(resp.headers)
+            # data.url 的查询串里也带 SESSDATA / bili_jct / DedeUserID（响应头可能缺字段），
+            # 两个来源合并，确保 bili_jct 不丢。
+            url_cookie = _extract_cookie_from_url((data.get("data") or {}).get("url"))
+            cookie = _merge_cookie_strings(cookie, url_cookie)
             # 关键收紧：B站 在部分情况下（如已登录态复用、仅下发 buvid 指纹）
             # 即便未真正扫码确认也会返回 code=0，但 cookie 里没有 SESSDATA。
             # 必须以“拿到 SESSDATA 登录态”作为成功判据，否则视为未扫码继续轮询。
@@ -182,11 +188,26 @@ def _extract_cookie_from_headers(headers):
     优先保留 SESSDATA / bili_jct / DedeUserID 等关键登录态字段。
     """
     try:
-        raw = headers.get_all("set-cookie") if hasattr(headers, "get_all") else None
+        raw = None
+        # curl_cffi 的 Headers 用 get_list；requests/urllib3 用 get_all
+        if hasattr(headers, "get_list"):
+            try:
+                raw = headers.get_list("set-cookie")
+            except Exception:
+                raw = None
+        if not raw and hasattr(headers, "get_all"):
+            try:
+                raw = headers.get_all("set-cookie")
+            except Exception:
+                raw = None
         if not raw:
             # http.client / 兼容：headers 可能是 dict-like，逐行取 set-cookie
             single = headers.get("set-cookie") if hasattr(headers, "get") else None
-            raw = [single] if single else []
+            if single:
+                # 某些实现会把多条 Set-Cookie 用 ", " 合并成一行；按「逗号 + 下一个 cookie 名=」拆开
+                raw = re.split(r",\s*(?=[A-Za-z0-9_-]+=)", str(single))
+            else:
+                raw = []
         cookies = {}
         skip = {"httponly", "secure", "samesite", "path", "domain", "max-age", "expires"}
         for item in raw:
@@ -214,4 +235,49 @@ def _extract_cookie_from_headers(headers):
     except Exception:
         return None
 
-__all__ = ['LoginMixin', '_extract_cookie_from_headers']
+
+def _extract_cookie_from_url(url):
+    """从扫码成功时 data.url 的查询串里提取登录 Cookie（保留原始 URL 编码，不 unquote）。"""
+    try:
+        raw = str(url or "")
+        if "?" not in raw:
+            return None
+        query = raw.split("?", 1)[1]
+        keep = ("SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5", "sid")
+        cookies = {}
+        for part in query.split("&"):
+            if "=" not in part:
+                continue
+            k, _, v = part.partition("=")
+            k = k.strip()
+            if k in keep and v and k not in cookies:
+                cookies[k] = v.strip()
+        if not cookies:
+            return None
+        return "; ".join(f"{k}={cookies[k]}" for k in keep if k in cookies)
+    except Exception:
+        return None
+
+
+def _merge_cookie_strings(*sources):
+    """合并多个 Cookie 字符串（先出现的字段优先），返回完整 Cookie 串或 None。"""
+    merged = {}
+    for src in sources:
+        if not src:
+            continue
+        for part in str(src).split(";"):
+            part = part.strip()
+            if "=" not in part:
+                continue
+            k, _, v = part.partition("=")
+            k = k.strip()
+            v = v.strip()
+            if k and v and k not in merged:
+                merged[k] = v
+    if not merged:
+        return None
+    priority = ("SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5", "sid")
+    return "; ".join(f"{k}={merged[k]}" for k in priority if k in merged)
+
+
+__all__ = ['LoginMixin', '_extract_cookie_from_headers', '_extract_cookie_from_url', '_merge_cookie_strings']

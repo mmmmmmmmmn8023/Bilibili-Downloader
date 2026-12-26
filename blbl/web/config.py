@@ -12,7 +12,7 @@ from datetime import datetime
 from urllib.parse import urlparse
 
 from ..core.bindutil import bind_namespace
-from ..core.util import BACKUP_CONFIG_KEYS
+from ..core.util import BACKUP_CONFIG_KEYS, parse_bili_cookie
 from ..bili import author_dir as _author_dir
 
 
@@ -213,6 +213,8 @@ class ConfigMixin:
             incoming = {k: v for k, v in payload["app_config"].items()
                         if k in _CONFIG_WRITABLE_KEYS}
             incoming, _dl_errs = _clean_download_settings(incoming)
+            if "bili_jct" in incoming:
+                incoming["bili_jct"] = str(incoming.get("bili_jct") or "").strip()
             for _ek, _em in _dl_errs:
                 skipped.append(f"忽略非法 {_ek}（{_em}）")
             # 备份导入同样要过边界校验：不能借备份文件绕过 /api/config 对
@@ -401,6 +403,7 @@ class ConfigMixin:
         config = load_config()
         cfg_out = dict(config)
         raw = cfg_out.pop("sessdata", "") or ""
+        raw_jct = cfg_out.pop("bili_jct", "") or ""
         cfg_out.pop("access_token", None)
         # 登录凭据绝不下发（P0）：固定盐派生令牌可被算出，等于把登录门送给任何
         # 能读 /api/config 的人；前端也不需要这两个键。
@@ -409,6 +412,7 @@ class ConfigMixin:
         cfg_out["sessdata"] = ""
         cfg_out["has_sessdata"] = bool(raw)
         cfg_out["sessdata_masked"] = _mask_secret(raw)
+        cfg_out["has_bili_jct"] = bool(raw_jct)
         # `host` 曾经是「库内 0.0.0.0、实际却监听 127.0.0.1」的误导源：真正生效的是
         # 环境变量 BIND_HOST（见 main()），而 host 又不在可写键里，界面上怎么改都不生效。
         # 这里下发**实际生效值**，另给两个字段说明来源与是否可写，避免再被误读。
@@ -430,6 +434,16 @@ class ConfigMixin:
         # 防止前端把脱敏值原样回传覆盖真实 SESSDATA；令牌只允许服务端生成
         if "*" in str(data.get("sessdata") or ""):
             data.pop("sessdata", None)
+        # Cookie 输入支持完整 Cookie 字符串或纯 SESSDATA 值：统一解析出
+        # SESSDATA 与 bili_jct（移除稍后再看/取消收藏的 csrf 用），bili_jct 不下发前端。
+        if "sessdata" in data:
+            raw_cookie = str(data.get("sessdata") or "").strip()
+            sess_val, jct_val = parse_bili_cookie(raw_cookie)
+            if raw_cookie and not sess_val:
+                self._json({"error": "Cookie 中未找到 SESSDATA", "field": "sessdata"}, 400)
+                return
+            data["sessdata"] = sess_val
+            data["bili_jct"] = jct_val
         # 键白名单：以前是 config.update(data) 全盘合并，任何键都能写进去，
         # 于是 host / download_dir / proxy 这类「能改服务行为」的键也变成了可写
         # （CSRF 演示过：跨站一个 text/plain 请求就能把 download_dir 改成任意路径）。

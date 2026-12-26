@@ -155,8 +155,9 @@ file_template   = (:pubdate 未知日期)-avTitle
 
 ### 登录
 
-扫码登录（推荐）：设置 → 账号设置 → 扫码，用 B站 App 确认即可。
-或手动粘贴 SESSDATA：浏览器 F12 → Application → Cookies → 复制 `SESSDATA` 值。
+扫码登录（推荐）：设置 → 账号设置 → 扫码，用 B站 App 确认即可（会自动保存 SESSDATA 与 bili_jct）。
+或手动粘贴完整 Cookie：浏览器 F12 → Application → Cookies → 复制完整 Cookie（含 `SESSDATA`、`bili_jct`）；
+只粘贴 `SESSDATA` 值也可浏览/下载，但「移除稍后再看 / 取消收藏」需要完整 Cookie 里的 `bili_jct`（CSRF 令牌）。
 
 ## 网盘同步
 
@@ -178,7 +179,7 @@ file_template   = (:pubdate 未知日期)-avTitle
 
 - 按 UP主 批量下载投稿视频（多P、充电专属）
 - 下载图文/文字/转发动态，自动解析
-- 稍后再看 / 收藏夹下载
+- 稍后再看 / 收藏夹下载，支持移除条目（需要完整 Cookie / 扫码登录）
 - 自定义命名模板
 - 自动化定时监控 + webhook 通知（带起始日期时日常只快速看最新批次，每 24 小时完整补扫一次；手动检查立即完整补扫）
 - 下载历史（分页、搜索、按 UP 过滤）
@@ -196,6 +197,7 @@ file_template   = (:pubdate 未知日期)-avTitle
 - **B站接口**（搜索/视频/动态/下载等）另需已配置 `sessdata`
 - **GET**：`/api/videos` `/api/dynamics` `/api/status` `/api/history` `/api/config` 等
 - **POST**：`/api/download/video` `/api/download/dynamic` `/api/download/cancel` 等
+- **移除**：`POST /api/watchlater/remove`（`{aid}`）、`POST /api/favorites/remove`（`{folder_id, aid}`），需要完整 Cookie（`bili_jct`）
 - **下载历史**：`/api/history` 带 `page`/`page_size` 返回分页对象；不传分页参数时保持旧行为返回数组（最多 5000 条，超出请分页获取）。
 
 ## 常见问题

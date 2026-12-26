@@ -18,6 +18,7 @@ from curl_cffi import requests, CurlOpt
 
 from .constants import DEFAULT_HEADERS, MIXIN_KEY_ENC_TAB
 from .runtime import RUNTIME
+from ..core.util import parse_bili_cookie
 
 
 # WBI 签名密钥（缓存，1小时刷新一次）
@@ -76,15 +77,22 @@ def _bili_note_success():
 class ClientMixin:
     """http 内核：会话初始化 / cookies / WBI 签名 / _api_get。"""
 
-    def __init__(self, sessdata="", proxy=None, speed_limit=0):
+    def __init__(self, sessdata="", proxy=None, speed_limit=0, bili_jct=""):
         """
-        sessdata: B站 SESSDATA cookie 值
+        sessdata: B站 SESSDATA 值，或完整 Cookie 字符串（含 SESSDATA / bili_jct）
+        bili_jct: 可选的 CSRF 令牌；未传时尝试从完整 Cookie 中解析
         proxy: HTTP 代理地址，如 http://127.0.0.1:7890
         speed_limit: 下载限速（KB/s），0=不限速；限速时自动降为单线程
         """
+        raw_sess = str(sessdata or "").strip()
+        parsed_sess, parsed_jct = parse_bili_cookie(raw_sess)
+        if not bili_jct:
+            bili_jct = parsed_jct
+        sessdata = parsed_sess
         if sessdata:
             sessdata = urllib.parse.unquote(sessdata)
         self.sessdata = sessdata
+        self.bili_jct = urllib.parse.unquote(str(bili_jct or "").strip())
         self.speed_limit = max(0, int(speed_limit or 0))  # KB/s
         # 用 curl_cffi 模拟 Chrome 浏览器 TLS 指纹
         self.session = requests.Session(impersonate="chrome", verify=RUNTIME.verify_ssl,
@@ -98,6 +106,8 @@ class ClientMixin:
             self.session.proxies = {"http": proxy.strip(), "https": proxy.strip()}
         if sessdata:
             self.session.cookies.set("SESSDATA", sessdata, domain=".bilibili.com")
+        if self.bili_jct:
+            self.session.cookies.set("bili_jct", self.bili_jct, domain=".bilibili.com")
         self._init_fingerprint_cookies()
         if sessdata:
             self._init_login_cookies()
@@ -277,23 +287,8 @@ class ClientMixin:
         hint = hints.get(code, "")
         return f"{action}失败: {msg} {hint}"
 
-    def _api_get(self, url, params=None, extra_headers=None):
-        """安全地发起 GET 请求并解析 JSON。
-
-        失败时抛出带状态码的异常，并区分「非 JSON 响应」与「非 200 状态」：
-        前者多见于风控返回 HTML 验证页，后者才是真正的 HTTP 错误。
-        两者都保留 status=NNN 字样，便于 _classify_error 归类成 HTTP 4xx/5xx
-        （不同状态码的可恢复性完全不同：412 风控可重试，403/452 不可重试）。
-        """
-        _rem = bili_cooldown_remaining()
-        if _rem > 0:
-            # 冷却中直接失败，不再发网络请求；错误文案带 code=-352 让 _classify_error 归为可重试
-            raise Exception(f"B站风控冷却中（code=-352，剩余 {int(_rem)} 秒），请稍后重试")
-        # 合并默认头和额外头（curl_cffi 不会自动合并 session headers 和传入的 headers）
-        headers = dict(DEFAULT_HEADERS)
-        if extra_headers:
-            headers.update(extra_headers)
-        resp = self.session.get(url, params=params, headers=headers, timeout=15, verify=RUNTIME.verify_ssl)
+    def _api_parse(self, resp):
+        """统一处理 B站响应：状态码 / 风控 / 非 JSON / 业务码计数。"""
         ct = resp.headers.get("content-type", "")
         status = resp.status_code
         if status in (412, 429):
@@ -315,5 +310,42 @@ class ClientMixin:
         else:
             _bili_note_success()
         return data
+
+    def _api_get(self, url, params=None, extra_headers=None):
+        """安全地发起 GET 请求并解析 JSON。
+
+        失败时抛出带状态码的异常，并区分「非 JSON 响应」与「非 200 状态」：
+        前者多见于风控返回 HTML 验证页，后者才是真正的 HTTP 错误。
+        两者都保留 status=NNN 字样，便于 _classify_error 归类成 HTTP 4xx/5xx
+        （不同状态码的可恢复性完全不同：412 风控可重试，403/452 不可重试）。
+        """
+        _rem = bili_cooldown_remaining()
+        if _rem > 0:
+            # 冷却中直接失败，不再发网络请求；错误文案带 code=-352 让 _classify_error 归为可重试
+            raise Exception(f"B站风控冷却中（code=-352，剩余 {int(_rem)} 秒），请稍后重试")
+        # 合并默认头和额外头（curl_cffi 不会自动合并 session headers 和传入的 headers）
+        headers = dict(DEFAULT_HEADERS)
+        if extra_headers:
+            headers.update(extra_headers)
+        resp = self.session.get(url, params=params, headers=headers, timeout=15, verify=RUNTIME.verify_ssl)
+        return self._api_parse(resp)
+
+    def _api_post(self, url, data=None, extra_headers=None):
+        """发起需要登录态的表单 POST（写操作，如移除稍后再看 / 取消收藏）。"""
+        _rem = bili_cooldown_remaining()
+        if _rem > 0:
+            raise Exception(f"B站风控冷却中（code=-352，剩余 {int(_rem)} 秒），请稍后重试")
+        headers = dict(DEFAULT_HEADERS)
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+        if extra_headers:
+            headers.update(extra_headers)
+        resp = self.session.post(url, data=data or {}, headers=headers, timeout=15, verify=RUNTIME.verify_ssl)
+        return self._api_parse(resp)
+
+    def _require_csrf(self):
+        """写操作所需的 csrf 令牌（B站要求与 bili_jct Cookie 一致）。"""
+        if not self.bili_jct:
+            raise Exception("缺少 CSRF 令牌（bili_jct），请重新扫码登录或粘贴完整 Cookie 后再试")
+        return self.bili_jct
 
 __all__ = ['ClientMixin', 'bili_cooldown_remaining', 'bili_batch_workers']

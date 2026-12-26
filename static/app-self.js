@@ -287,6 +287,16 @@ function selfVideoCard(v, favName = "") {
   const dl = v.bvid
     ? `<button class="btn-download${isDl ? " downloaded" : ""}" ${isDl ? "disabled" : ""} onclick='downloadVideo(${jsAttr(v.bvid)}, ${jsAttr(v.title)}, ${jsAttr(v.owner_name || "未知UP主")}, false, null, "", ${jsAttr(selfStab)}, ${jsAttr(favName)}, null, ${jsAttr(String(v.owner_mid || ""))})'>${isDl ? "已下载" : "下载"}</button>`
     : "";
+  // 移除按钮：稍后再看 / 收藏夹均支持；写操作需要服务端完整 Cookie（bili_jct）
+  const aid = (v.aid !== undefined && v.aid !== null && String(v.aid) !== "") ? String(v.aid) : "";
+  let removeBtn = "";
+  if (aid) {
+    if (selfStab === "watchlater") {
+      removeBtn = `<button class="btn-remove" data-remove-kind="watchlater" data-aid="${escapeAttr(aid)}" onclick="removeSelfItem(this)">移除</button>`;
+    } else if (selfStab === "favorites" && favFolderId) {
+      removeBtn = `<button class="btn-remove" data-remove-kind="favorites" data-aid="${escapeAttr(aid)}" data-folder-id="${escapeAttr(String(favFolderId))}" onclick="removeSelfItem(this)">移除</button>`;
+    }
+  }
   // 分P弹窗下载时复用：标题/UP/来源（稍后再看或收藏夹）/收藏夹名
   if (v.bvid) {
     videoMetaById[v.bvid] = {
@@ -303,9 +313,79 @@ function selfVideoCard(v, favName = "") {
     <div class="sc-body">
       <div class="sc-title">${escapeHtml(v.title)}</div>
       ${owner}
-      <div class="dy-actions">${pagesBtn}${direct}${dl}</div>
+      <div class="dy-actions">${pagesBtn}${direct}${dl}${removeBtn}</div>
     </div>
   </div>`;
+}
+
+// 从稍后再看 / 收藏夹移除一个视频（只操作 B站账号列表，不动本地下载记录/文件）
+async function removeSelfItem(btn) {
+  if (!btn || btn.disabled) return;
+  const kind = btn.dataset.removeKind || "";
+  const aid = btn.dataset.aid || "";
+  const folderId = btn.dataset.folderId || "";
+  if (!aid) return;
+  const isFav = kind === "favorites";
+  const card = btn.closest ? btn.closest(".self-card") : null;
+  const titleEl = card ? card.querySelector(".sc-title") : null;
+  const title = (titleEl && titleEl.textContent) || "该视频";
+  const ok = await askConfirm({
+    title: isFav ? "取消收藏" : "移除稍后再看",
+    message: isFav
+      ? ("确定把「" + title + "」从当前收藏夹移除吗？")
+      : ("确定把「" + title + "」从稍后再看移除吗？"),
+    foot: isFav
+      ? "只从 B站账号的收藏夹移除，不会删除本地下载记录/文件；取消收藏后需手动重新收藏。"
+      : "只从 B站账号的稍后再看移除，不会删除本地下载记录/文件。",
+    okText: "移除",
+    danger: true,
+  });
+  if (!ok) return;
+  btn.disabled = true;
+  const oldText = btn.textContent;
+  btn.textContent = "移除中…";
+  try {
+    const url = isFav ? "/api/favorites/remove" : "/api/watchlater/remove";
+    const payload = isFav ? { folder_id: folderId, aid: aid } : { aid: aid };
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const d = await resp.json().catch(() => ({}));
+    if (!resp.ok || d.ok === false || d.error) {
+      const msg = d.error || ("HTTP " + resp.status);
+      showToast("移除失败：" + msg, "err");
+      btn.disabled = false;
+      btn.textContent = oldText;
+      if (d.code === "need_csrf") {
+        askNotice({
+          title: "需要重新授权",
+          message: "移除操作需要 B站完整 Cookie（含 bili_jct）。请到「设置 → 账号设置」重新扫码登录，或粘贴完整 Cookie 后再试。",
+        });
+        if (typeof openAccountModal === "function") openAccountModal();
+      }
+      return;
+    }
+    showToast(isFav ? "已取消收藏" : "已从稍后再看移除");
+    if (isFav) {
+      const remain = favItems.filter((x) => String(x.aid) !== aid);
+      favItems = remain;
+      const f = favFolders.find((x) => String(x.id) === String(folderId));
+      if (f && Number(f.media_count) > 0) f.media_count = Number(f.media_count) - 1;
+      renderFavFolderTabs();
+      let targetPage = favPage;
+      if (!remain.length && favPage > 1) targetPage = favPage - 1;
+      await loadFavoritesPage(targetPage);
+    } else {
+      wlItems = wlItems.filter((x) => String(x.aid) !== aid);
+      renderWatchLater();
+    }
+  } catch (e) {
+    showToast("移除失败：" + (e && e.message ? e.message : "网络异常"), "err");
+    btn.disabled = false;
+    btn.textContent = oldText;
+  }
 }
 
 // ==================== 登录门（非回环部署，单用户固定账号）====================

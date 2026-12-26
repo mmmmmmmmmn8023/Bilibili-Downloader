@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from ..core.bindutil import bind_namespace
+from ..core.util import parse_bili_cookie
 
 _NAMES = ('BilibiliAPI', 'BytesIO', 'QR_TTL', '_QR_AVAILABLE', '_bump_config_version', '_get_qr_state', '_log_internal_error', '_mask_secret', '_qr_lock', 'base64', 'bilibili', 'db', 'load_config', 'qrcode', 'time')
 
@@ -85,20 +86,15 @@ class QrMixin:
 
         if res["status"] == "success" and res.get("cookie"):
             cookie = res["cookie"]
-            # 解析 SESSDATA 值（兼容将来多字段并存），写入 config.sessdata
-            sess = ""
-            for part in cookie.split(";"):
-                part = part.strip()
-                if part.startswith("SESSDATA="):
-                    sess = part[len("SESSDATA="):]
-                    break
+            # 从完整 Cookie 中解析 SESSDATA 与 bili_jct（写操作 csrf 用），一起写入配置
+            sess, jct = parse_bili_cookie(cookie)
             if not sess:
                 # 理论上不会走到这里（qr_poll 已校验 cookie 含 SESSDATA）
                 self._json({"ok": False, "error": "登录成功但未取到 SESSDATA，登录态无效"})
                 return
-            # sessdata 字段只存 SESSDATA 的值本身（不含 "SESSDATA=" 前缀）。
+            # sessdata / bili_jct 只存值本身（不含 "NAME=" 前缀），不返回前端。
             # 读-改-写放进同一把配置锁（P1），避免与设置保存互相覆盖。
-            db.update_config(lambda cfg: dict(cfg, sessdata=sess))
+            db.update_config(lambda cfg: dict(cfg, sessdata=sess, bili_jct=jct))
             _bump_config_version()
             bilibili.VERIFY_SSL = not load_config().get("insecure_tls", False)
             # 用新 cookie 取登录信息，回传前端

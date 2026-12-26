@@ -1443,6 +1443,22 @@
     @media (hover: hover) and (pointer: fine) {
       .btn-direct:hover { background: #1f6feb; color: #fff; }
     }
+    /* 移除按钮（稍后再看/收藏夹）：红色描边 */
+    .btn-remove {
+      padding: 4px 12px;
+      background: transparent;
+      border: 1px solid #f85149;
+      border-radius: 6px;
+      color: #f85149;
+      font-size: 12px;
+      cursor: pointer;
+      transition: 0.2s;
+      white-space: nowrap;
+    }
+    @media (hover: hover) and (pointer: fine) {
+      .btn-remove:hover { background: #f85149; color: #fff; }
+    }
+    .btn-remove:disabled { opacity: 0.5; cursor: not-allowed; }
     /* 卡片内「收藏」按钮（粉色描边，与收藏语义一致） */
     .btn-favup {
       padding: 4px 12px;
@@ -2886,7 +2902,7 @@
       word-break: break-word;
     }
     .self-card .sc-owner { font-size: 12px; color: #7d8590; }
-    .self-card .dy-actions { margin-top: auto; display: flex; gap: 8px; justify-content: flex-end; }
+    .self-card .dy-actions { margin-top: auto; display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
     .hidden { display: none; }
 
     /* ===== 作者信息页脚（方案 C：卡片胶囊） ===== */
