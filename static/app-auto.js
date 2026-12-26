@@ -228,9 +228,14 @@ function applyAutoPaused(paused, reason) {
 function updateAutoFloat() {
   const f = document.getElementById("autoFloat");
   if (!f) return;
-  f.style.display = autoRunning ? "flex" : "none";
+  f.style.display = (autoRunning || autoPaused) ? "flex" : "none";
   const dot = document.getElementById("autoFloatDot");
-  if (dot) dot.classList.toggle("running", autoRunning);
+  const txt = document.getElementById("autoFloatText");
+  if (dot) {
+    dot.classList.toggle("running", autoRunning && !autoPaused);
+    dot.classList.toggle("err", autoPaused);
+  }
+  if (txt) txt.textContent = autoPaused ? "自动监控已暂停" : "自动下载中";
 }
 function clearAutoLog() {
   const el = document.getElementById("autoLog");
@@ -312,11 +317,14 @@ function renderAutoStatusBox(upCount, newTotal) {
   const cfg = (typeof dlPrefs === "object" && dlPrefs) ? dlPrefs : null;
   const pill = (text, cls) => `<span class="status-pill${cls ? " " + cls : ""}"><i class="dot"></i>${escapeHtml(text)}</span>`;
   const autoOn = !!document.getElementById("autoScheduleToggle")?.checked;
+  const pendingPill = autoPaused
+    ? pill("暂停中，未检查", "off")
+    : (newTotal > 0 ? pill(`${newTotal} 个待下载`, "ok") : pill("暂无新内容"));
   box.innerHTML = [
     pill(`监控 ${upCount} 个`, "idle"),
     autoPaused ? pill("已暂停 · 登录失效", "err")
       : (autoOn ? pill("定时检查已开启", "ok") : pill("定时检查已关闭")),
-    newTotal > 0 ? pill(`${newTotal} 个待下载`, "ok") : pill("暂无新内容"),
+    pendingPill,
   ].join("");
 }
 

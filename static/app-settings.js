@@ -344,6 +344,12 @@ function updateSyncRunIndicator() {
 
   pill.classList.remove("running", "idle", "err", "off");
 
+  if (!syncInfo) {
+    pill.classList.add("off");
+    txt.textContent = "读取中…";
+    pill.title = "正在读取网盘同步状态";
+    return;
+  }
   if (hasErr) {
     pill.classList.add("err");
     // 错误文案压缩到一行：凭据失效/授权类问题给出可操作提示
@@ -449,6 +455,7 @@ async function loadSyncStatus(fillForm) {
     }
     syncInfo = s;
     syncBusy = !!s.busy;
+    updateSyncRunIndicator();
     const cfg = s.config || {};
     // 只在首次打开时回填表单；轮询刷新状态时绝不能覆盖用户正在编辑、尚未保存的值。
     if (fillForm) {
@@ -517,9 +524,9 @@ async function loadSyncStatus(fillForm) {
       // 传输引擎：本项目自研的 blblbdy。
       const engine = s.engine || "blblbdy";
       box.appendChild(pill(s.engine_ready ? `${engine} 已就绪` : `${engine} 未就绪`,
-                           s.engine_ready ? "ok" : "bad"));
-      box.appendChild(pill(s.authorized ? "网盘已连接" : "网盘未连接", s.authorized ? "ok" : "bad"));
-      box.appendChild(pill(cfg.enabled ? "自动同步已开启" : "自动同步已关闭", cfg.enabled ? "ok" : ""));
+                           s.engine_ready ? "ok" : "err"));
+      box.appendChild(pill(s.authorized ? "网盘已连接" : "网盘未连接", s.authorized ? "ok" : "err"));
+      box.appendChild(pill(cfg.enabled ? "自动同步已开启" : "自动同步已关闭", cfg.enabled ? "ok" : "off"));
       const c = s.counts || {};
       // 失败 / 待传 只有大于 0 才显示；已同步始终显示
       {
@@ -542,7 +549,7 @@ async function loadSyncStatus(fillForm) {
         // 上传数加量词「个」；无上传但本轮扫过时显示「无新文件」
         const up = Number(last.uploaded || 0);
         const statTxt = up > 0 ? `+${up} 个` : "无新文件";
-        box.appendChild(pill(`上次扫描 ${timeTxt}：${statTxt}`, last.error ? "bad" : ""));
+        box.appendChild(pill(`上次扫描 ${timeTxt}：${statTxt}`, last.error ? "err" : ""));
       }
     }
     const authSec = document.getElementById("syncAuthSection");

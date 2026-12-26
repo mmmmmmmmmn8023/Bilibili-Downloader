@@ -2240,6 +2240,7 @@
       flex: 0 0 auto;
     }
     #autoFloatDot.running { animation: autoPulse 1.2s infinite; background: #3fb950; }
+    #autoFloatDot.err { background: #f85149; }
 
     /* ===== 图标（内联 SVG 精灵，不用 emoji）===== */
     .i {

@@ -265,7 +265,8 @@ function renderLivePanel() {
     // 只显示「开 / 关」：画质、分段等值就在下方表单里，再复述一遍是重复信息。
     const on = !!d.config.live_record_enabled;
     cfgEl.textContent = on ? "已开启" : "已关闭";
-    cfgEl.classList.toggle("on", on);
+    cfgEl.classList.toggle("ok", on);
+    cfgEl.classList.toggle("off", !on);
     // 手动录制按钮跟着总开关状态禁用/启用，避免点了才弹失败提示
     updateLiveManualState(on);
   }
@@ -344,8 +345,8 @@ function renderLiveStatusBox(d) {
   const totalSize = sessions.reduce((a, x) => a + (x.total_size || 0), 0);
   const pill = (text, cls) => `<span class="status-pill${cls ? " " + cls : ""}"><i class="dot"></i>${escapeHtml(text)}</span>`;
   box.innerHTML = [
-    pill(cfg.live_record_enabled ? "录播总开关已开启" : "录播总开关已关闭", cfg.live_record_enabled ? "ok" : ""),
-    running ? pill(`录制中 ${running}`, "ok") : pill("空闲"),
+    pill(cfg.live_record_enabled ? "录播总开关已开启" : "录播总开关已关闭", cfg.live_record_enabled ? "ok" : "off"),
+    running ? pill(`录制中 ${running}`, "running") : pill("空闲", "idle"),
     sessions.length ? pill(`共 ${sessions.length} 个会话 · ${fmtBytes(totalSize)}`) : "",
   ].filter(Boolean).join("");
 }
