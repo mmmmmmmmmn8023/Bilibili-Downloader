@@ -6,7 +6,7 @@
   <meta name="referrer" content="no-referrer">
   <title>B站下载器</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2048%2048%22%3E%3Cpath%20d%3D%22M17.5%2010.5%2012.5%204M30.5%2010.5%2035.5%204%22%20fill%3D%22none%22%20stroke%3D%22%23fb7299%22%20stroke-width%3D%224.2%22%20stroke-linecap%3D%22round%22%2F%3E%3Cpath%20fill%3D%22%23fb7299%22%20fill-rule%3D%22evenodd%22%20clip-rule%3D%22evenodd%22%20d%3D%22M13%2010.5h22c5.5%200%209%203.5%209%209v17c0%205.5-3.5%209-9%209H13c-5.5%200-9-3.5-9-9v-17c0-5.5%203.5-9%209-9Zm7%208.5v15l12.5-7.5L20%2019Z%22%2F%3E%3C%2Fsvg%3E">
-  <link rel="stylesheet" href="/static/app.css?v=20261217-strict84">
+  <link rel="stylesheet" href="/static/app.css?v=20261217-strict85">
 </head>
 <body>
 
@@ -262,7 +262,7 @@
     <div class="modal confirm-modal">
       <div class="modal-header" style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
         <h3 id="confirmTitle" style="margin-bottom:0;">确认</h3>
-        <button class="history-close" onclick="resolveConfirm(false)" title="关闭">&times;</button>
+        <button class="history-close" onclick="resolveConfirm(false)" title="关闭" aria-label="关闭"><svg class="i"><use href="#ic-x"/></svg></button>
       </div>
       <div class="confirm-body">
         <div class="confirm-message" id="confirmMessage"></div>
@@ -280,7 +280,7 @@
     <div class="modal settings-modal account-modal">
       <div class="settings-modal-head">
         <h3>账号设置</h3>
-        <button class="history-close" onclick="closeAccountModal()" title="关闭">&times;</button>
+        <button class="history-close" onclick="closeAccountModal()" title="关闭" aria-label="关闭"><svg class="i"><use href="#ic-x"/></svg></button>
       </div>
       <div class="settings-modal-body">
         <div class="auto-adv-block">
@@ -338,7 +338,7 @@
     <div class="modal" style="width:360px;text-align:center;">
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
         <h3 style="margin-bottom:0;">扫码登录 B站</h3>
-        <button class="history-close" onclick="closeQrModal()" title="关闭">&times;</button>
+        <button class="history-close" onclick="closeQrModal()" title="关闭" aria-label="关闭"><svg class="i"><use href="#ic-x"/></svg></button>
       </div>
       <p class="cookie-hint" style="margin-bottom:14px;">
         打开 B站 App → 扫一扫，扫描下方二维码确认登录
@@ -368,7 +368,7 @@
     <div class="modal settings-modal">
       <div class="settings-modal-head">
         <h3>下载设置</h3>
-        <button class="history-close" onclick="closeDlModal()" title="关闭">&times;</button>
+        <button class="history-close" onclick="closeDlModal()" title="关闭" aria-label="关闭"><svg class="i"><use href="#ic-x"/></svg></button>
       </div>
       <div class="settings-modal-body">
 
@@ -486,7 +486,7 @@
     <div class="modal settings-modal">
       <div class="settings-modal-head">
         <h3>网盘同步</h3>
-        <button class="history-close" onclick="closeSyncModal()" title="关闭">&times;</button>
+        <button class="history-close" onclick="closeSyncModal()" title="关闭" aria-label="关闭"><svg class="i"><use href="#ic-x"/></svg></button>
       </div>
       <!-- 状态胶囊固定在标题下方，随标题不滚动（与自动下载/直播录制一致） -->
       <div class="sync-status auto-status-sticky" id="syncStatusBox"><span class="status-pill">正在读取状态…</span></div>
@@ -670,7 +670,7 @@
     <div class="modal settings-modal">
       <div class="settings-modal-head">
         <h3>自动下载</h3>
-        <button class="history-close" onclick="closeAutoModal()" title="关闭">&times;</button>
+        <button class="history-close" onclick="closeAutoModal()" title="关闭" aria-label="关闭"><svg class="i"><use href="#ic-x"/></svg></button>
       </div>
       <!-- 状态胶囊固定在标题下方：随 .settings-modal-head 一起不参与滚动，
            往下翻列表时也能始终看到「监控 N 个 / 定时检查 / N 个待下载」。 -->
@@ -762,7 +762,7 @@
     <div class="modal" style="width:520px;">
       <div class="modal-header" style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
         <h3 id="pagesModalTitle" style="margin-bottom:0;"><svg class="i"><use href="#ic-folder"/></svg>分P 列表</h3>
-        <button class="history-close" onclick="closePagesModal()" title="关闭">&times;</button>
+        <button class="history-close" onclick="closePagesModal()" title="关闭" aria-label="关闭"><svg class="i"><use href="#ic-x"/></svg></button>
       </div>
       <div id="pagesModalBody"></div>
     </div>
@@ -779,7 +779,7 @@
     <div class="modal settings-modal">
       <div class="settings-modal-head">
         <h3>直播录制</h3>
-        <button class="history-close" onclick="closeLiveModal()" title="关闭">&times;</button>
+        <button class="history-close" onclick="closeLiveModal()" title="关闭" aria-label="关闭"><svg class="i"><use href="#ic-x"/></svg></button>
       </div>
       <!-- 状态胶囊固定在标题下方，随标题不滚动（与自动下载/网盘同步一致） -->
       <div class="sync-status auto-status-sticky" id="liveStatusBox"></div>
@@ -860,7 +860,7 @@
     <div class="modal" style="width:440px;">
       <div class="modal-header" style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
         <h3 style="margin-bottom:0;"><svg class="i"><use href="#ic-folder"/></svg>下载 UP 全部</h3>
-        <button class="history-close" onclick="closeDlAllModal()" title="关闭">&times;</button>
+        <button class="history-close" onclick="closeDlAllModal()" title="关闭" aria-label="关闭"><svg class="i"><use href="#ic-x"/></svg></button>
       </div>
       <p class="cookie-hint" style="margin-bottom:10px;">
         选择要下载的内容范围。每批最多汇总 100 条未下载内容，可重复点击继续向后翻。
@@ -910,16 +910,16 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261217-strict84"></script>
-  <script src="/static/app-search.js?v=20261217-strict84"></script>
-  <script src="/static/app-download.js?v=20261217-strict84"></script>
-  <script src="/static/app-history.js?v=20261217-strict84"></script>
-  <script src="/static/app-settings.js?v=20261217-strict84"></script>
-  <script src="/static/app-common.js?v=20261217-strict84"></script>
-  <script src="/static/app-live.js?v=20261217-strict84"></script>
-  <script src="/static/app-auto.js?v=20261217-strict84"></script>
-  <script src="/static/app-account.js?v=20261217-strict84"></script>
-  <script src="/static/app-self.js?v=20261217-strict84"></script>
-  <script src="/static/app-init.js?v=20261217-strict84"></script>
+  <script src="/static/app.js?v=20261217-strict85"></script>
+  <script src="/static/app-search.js?v=20261217-strict85"></script>
+  <script src="/static/app-download.js?v=20261217-strict85"></script>
+  <script src="/static/app-history.js?v=20261217-strict85"></script>
+  <script src="/static/app-settings.js?v=20261217-strict85"></script>
+  <script src="/static/app-common.js?v=20261217-strict85"></script>
+  <script src="/static/app-live.js?v=20261217-strict85"></script>
+  <script src="/static/app-auto.js?v=20261217-strict85"></script>
+  <script src="/static/app-account.js?v=20261217-strict85"></script>
+  <script src="/static/app-self.js?v=20261217-strict85"></script>
+  <script src="/static/app-init.js?v=20261217-strict85"></script>
 </body>
 </html>
