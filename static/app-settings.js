@@ -535,7 +535,7 @@ async function loadSyncStatus(fillForm) {
         const pending = Number(c.pending || 0);
         if (failed > 0) parts.push(`失败 ${failed}`);
         if (pending > 0) parts.push(`待传 ${pending}`);
-        box.appendChild(pill(parts.join(" · ")));
+        box.appendChild(pill(parts.join(" · "), failed > 0 ? "err" : ""));
       }
       const last = s.last_scan || {};
       if (last.ts) {
@@ -548,8 +548,13 @@ async function loadSyncStatus(fillForm) {
         const timeTxt = `${mm}-${dd} ${hh}:${mi}`;
         // 上传数加量词「个」；无上传但本轮扫过时显示「无新文件」
         const up = Number(last.uploaded || 0);
-        const statTxt = up > 0 ? `+${up} 个` : "无新文件";
-        box.appendChild(pill(`上次扫描 ${timeTxt}：${statTxt}`, last.error ? "err" : ""));
+        const lastFailed = Number(last.failed || 0);
+        const lastSkipped = Number(last.skipped || 0);
+        let statTxt = up > 0 ? `+${up} 个` : "无新文件";
+        if (lastFailed > 0) statTxt += ` · 失败 ${lastFailed}`;
+        if (lastSkipped > 0) statTxt += ` · 跳过 ${lastSkipped}`;
+        box.appendChild(pill(`上次扫描 ${timeTxt}：${statTxt}`,
+          (last.error || lastFailed > 0) ? "err" : ""));
       }
     }
     const authSec = document.getElementById("syncAuthSection");
