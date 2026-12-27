@@ -361,9 +361,8 @@ async function searchByQuery(query) {
     document.getElementById("tabs").style.display = "flex";
     switchTab(currentTab);
 
-    // 搜索成功后启用「收藏当前」按钮
-    const addBtn = document.getElementById("favUpAddBtn");
-    if (addBtn) addBtn.disabled = !(currentData && currentData.user && currentData.user.uid);
+    // 搜索成功后按当前 UP 主是否已收藏更新按钮
+    updateFavUpAddBtn();
 
     // 如果有部分失败的警告，在顶部显示提示
     if (data.warnings && data.warnings.length > 0) {
@@ -483,6 +482,7 @@ function renderFavUps() {
   if (!box) return;
   if (!favUps.length) {
     box.innerHTML = `<span class="fav-up-empty">还没有收藏的UP主，搜索后点「收藏当前」即可加入</span>`;
+    updateFavUpAddBtn();
     return;
   }
   const items = favUps.map((u) => {
@@ -513,6 +513,18 @@ function renderFavUps() {
       moreBtn.textContent = "更多";
     }
   }
+  updateFavUpAddBtn();
+}
+
+function updateFavUpAddBtn() {
+  const btn = document.getElementById("favUpAddBtn");
+  if (!btn) return;
+  const uid = String(currentUid || (currentData && currentData.user && currentData.user.uid) || "");
+  const has = !!uid;
+  btn.disabled = !has;
+  const isFav = has && favUps.some((u) => String(u.uid) === uid);
+  btn.classList.toggle("added", isFav);
+  btn.innerHTML = `<svg class="i"><use href="#ic-star"/></svg>${isFav ? "已收藏" : "收藏当前"}`;
 }
 
 function toggleFavUpExpand() {

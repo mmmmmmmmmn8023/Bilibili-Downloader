@@ -264,6 +264,7 @@
       .fav-up-add:hover { background: #fb7299; color: #fff; }
     }
     .fav-up-add:disabled { opacity: 0.4; cursor: not-allowed; }
+    .fav-up-add.added { background: #fb729915; }
     .fav-up-list {
       display: grid;
       grid-template-columns: repeat(5, minmax(0, 1fr));
