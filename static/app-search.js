@@ -496,7 +496,7 @@ function renderFavUps() {
     return `<div class="fav-up-item" onclick='searchByQuery(${jsAttr(uid)})' title="${escapeAttr(u.name || ("UID:" + uid))}">
       ${face}
       <span class="fav-up-name">${name}</span>
-      <span class="fav-up-del" onclick='event.stopPropagation();removeFavUp(${jsAttr(uid)})' title="移除"><svg class="i"><use href="#ic-x"/></svg></span>
+      <button type="button" class="fav-up-del" onclick='event.stopPropagation();removeFavUp(${jsAttr(uid)})' title="移除" aria-label="移除 ${escapeAttr(u.name || ("UID:" + uid))}"><svg class="i"><use href="#ic-x"/></svg></button>
     </div>`;
   });
   box.innerHTML = items.join("");

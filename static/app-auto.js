@@ -352,22 +352,22 @@ function renderAutoList() {
     const _sess = liveSessionByMid[uid];
     const recording = !!(_sess && (_sess.status === "recording" || _sess.status === "reconnecting"));
     const liveOn = !!(u.live_record);
+    const liveIcon = `<span class="au-live-dot" aria-hidden="true"></span><svg class="i au-live-icon" aria-hidden="true"><use href="#ic-live"/></svg>`;
     const liveBtn = liveOn
-      ? `<button class="au-live on" onclick="event.stopPropagation(); toggleLiveRecord('${escapeAttr(uid)}')"
+      ? `<button class="au-live on${recording ? " rec" : ""}" onclick="event.stopPropagation(); toggleLiveRecord('${escapeAttr(uid)}')"
                  title="${recording ? "正在录制，点击停止" : "已开启自动录播，点击关闭"}">
-           <svg class="i"><use href="#ic-live"/></svg>${recording ? "录制中" : "录播"}
+           ${liveIcon}录播
          </button>`
       : `<button class="au-live" onclick="event.stopPropagation(); toggleLiveRecord('${escapeAttr(uid)}')"
                  title="开启后该 UP 开播会自动录制">
-           <svg class="i"><use href="#ic-live"/></svg>录播
+           ${liveIcon}录播
          </button>`;
     // 方案 B：头像 + 昵称紧凑胶囊；不显示新内容数字角标。
     const titleText = (u.name ? (u.name + " ") : "") + "UID:" + uid;
     return `<div class="auto-up-item${enabled ? " checked" : ""}" onclick="toggleAutoUp('${escapeAttr(uid)}')" title="${escapeAttr(titleText)}">
       ${avatar}
-      <span class="au-name">${escapeHtml(u.name || ("UID:" + uid))}</span>
       ${liveBtn}
-      <button class="au-remove" onclick="event.stopPropagation(); removeAutoUp('${escapeAttr(uid)}')" title="移出列表">&times;</button>
+      <button type="button" class="au-remove" onclick="event.stopPropagation(); removeAutoUp('${escapeAttr(uid)}')" title="移出列表" aria-label="移除 ${escapeAttr(u.name || ("UID:" + uid))}"><svg class="i"><use href="#ic-x"/></svg></button>
     </div>`;
   }).join("");
   // 汇总信息统一放到顶部 sync-status 胶囊区（与网盘同步/直播录制同一个展示位置）
