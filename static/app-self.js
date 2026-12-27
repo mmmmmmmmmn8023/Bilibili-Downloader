@@ -277,7 +277,7 @@ function selfVideoCard(v, favName = "") {
   const ownerUid = String(v.owner_mid || "");
   const ownerFav = !!(ownerUid && Array.isArray(favUps) && favUps.some((u) => String(u.uid) === ownerUid));
   const ownerFavBtn = ownerUid
-    ? `<button class="btn-favup sc-fav-btn${ownerFav ? " added" : ""}" data-fav-uid="${escapeAttr(ownerUid)}" data-fav-name="${escapeAttr(v.owner_name || "")}" onclick="selfToggleFavUp(this)" title="${ownerFav ? "点击从常用UP主移除" : "把UP主加入常用UP主"}">${ownerFav ? "已收藏" : "收藏UP主"}</button>`
+    ? `<button class="btn-favup sc-fav-btn${ownerFav ? " added" : ""}"${ownerFav ? " disabled" : ""} data-fav-uid="${escapeAttr(ownerUid)}" data-fav-name="${escapeAttr(v.owner_name || "")}" onclick="selfToggleFavUp(this)" title="${ownerFav ? "已收藏；如需移除请到「常用UP主」列表点 ×" : "把UP主加入常用UP主"}">${ownerFav ? "已收藏" : "收藏UP主"}</button>`
     : "";
   const owner = v.owner_name
     ? `<div class="sc-owner"><span class="sc-owner-name">UP: ${escapeHtml(v.owner_name)}</span>${ownerFavBtn}</div>`
@@ -331,7 +331,8 @@ function selfToggleFavUp(btn) {
   const uid = btn.dataset.favUid || "";
   if (!uid) return;
   const exists = favUps.some((u) => String(u.uid) === String(uid));
-  if (exists) { removeFavUp(uid); return; }
+  // 已收藏后按钮禁用；移除只从「常用UP主」列表的 × 入口走
+  if (exists) return;
   addUp(uid, btn.dataset.favName || "", "");
 }
 
@@ -344,8 +345,9 @@ function refreshSelfFavButtons() {
     const uid = String(btn.dataset.favUid || "");
     const on = !!uid && favUps.some((u) => String(u.uid) === uid);
     btn.classList.toggle("added", on);
+    btn.disabled = on;
     btn.textContent = on ? "已收藏" : "收藏UP主";
-    btn.title = on ? "点击从常用UP主移除" : "把UP主加入常用UP主";
+    btn.title = on ? "已收藏；如需移除请到「常用UP主」列表点 ×" : "把UP主加入常用UP主";
   }
 }
 

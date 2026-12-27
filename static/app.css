@@ -1479,6 +1479,10 @@
     .btn-favup:hover { background: #fb7299; color: #fff; }
     }
     .btn-favup.added { background: #fb729920; }
+    .btn-favup:disabled { cursor: default; }
+    @media (hover: hover) and (pointer: fine) {
+      .btn-favup:disabled:hover { background: #fb729920; color: #fb7299; }
+    }
 
     /* 分P（多P）展开面板 */
     .btn-pages {
