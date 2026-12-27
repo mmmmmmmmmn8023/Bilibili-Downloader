@@ -352,15 +352,15 @@ function renderAutoList() {
     const _sess = liveSessionByMid[uid];
     const recording = !!(_sess && (_sess.status === "recording" || _sess.status === "reconnecting"));
     const liveOn = !!(u.live_record);
-    const liveIcon = `<span class="au-live-dot" aria-hidden="true"></span><svg class="i au-live-icon" aria-hidden="true"><use href="#ic-live"/></svg>`;
+    const liveDot = `<span class="au-live-dot" aria-hidden="true"></span>`;
     const liveBtn = liveOn
       ? `<button class="au-live on${recording ? " rec" : ""}" onclick="event.stopPropagation(); toggleLiveRecord('${escapeAttr(uid)}')"
                  title="${recording ? "正在录制，点击停止" : "已开启自动录播，点击关闭"}">
-           ${liveIcon}录播
+           ${liveDot}录播
          </button>`
       : `<button class="au-live" onclick="event.stopPropagation(); toggleLiveRecord('${escapeAttr(uid)}')"
                  title="开启后该 UP 开播会自动录制">
-           ${liveIcon}录播
+           ${liveDot}录播
          </button>`;
     // 方案 B：头像 + 昵称紧凑胶囊；不显示新内容数字角标。
     const titleText = (u.name ? (u.name + " ") : "") + "UID:" + uid;

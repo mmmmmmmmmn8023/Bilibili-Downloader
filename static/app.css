@@ -2152,7 +2152,6 @@
     .au-live .au-live-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #6e7681; flex: 0 0 auto; box-sizing: border-box; transition: background .15s, box-shadow .15s; }
     .au-live.on .au-live-dot { background: #fb7299; box-shadow: 0 0 0 2px rgba(251,114,153,.18); }
     .au-live.rec .au-live-dot { animation: liveDotPulse 1.2s ease-in-out infinite; }
-    .au-live .au-live-icon { display: none; }
     @keyframes liveDotPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.75); } }
 
     .settings-modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px; flex-shrink: 0; }
@@ -2730,19 +2729,18 @@
       /* 手机端：常用/监控胶囊各 3 列、固定高 36px；≤400 录播按钮只留图标 */
       .fav-up-list { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
       .fav-up-item { gap: 4px; padding: 4px 5px 4px 4px; }
-      .fav-up-avatar { width: 18px; height: 18px; }
-      .fav-up-name { font-size: 11px; }
-      .fav-up-del { width: 22px; height: 22px; margin-right: -2px; }
+      .fav-up-avatar { width: clamp(17px, 5vw, 22px); height: clamp(17px, 5vw, 22px); }
+      .fav-up-name { font-size: clamp(11.5px, 3.2vw, 13px); }
+      .fav-up-del { width: clamp(20px, 5vw, 22px); height: clamp(20px, 5vw, 22px); margin-right: -2px; }
       .fav-up-del .i { width: 11px; height: 11px; }
       .auto-up-list { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
       .auto-up-item { padding: 4px 5px 4px 4px; gap: 4px; font-size: 11px; }
-      .auto-up-item .au-avatar { width: 18px; height: 18px; }
-      .auto-up-item .au-remove { width: 22px; height: 22px; margin-right: -2px; }
+      .auto-up-item .au-avatar { width: clamp(16px, 4.8vw, 22px); height: clamp(16px, 4.8vw, 22px); }
+      .auto-up-item .au-remove { width: clamp(20px, 5vw, 22px); height: clamp(20px, 5vw, 22px); margin-right: -2px; }
       .auto-up-item .au-remove .i { width: 11px; height: 11px; }
-      .au-live { font-size: 11px; padding: 2px 4px; gap: 2px; }
+      .au-live { font-size: clamp(11px, 2.8vw, 12px); padding: 2px 4px; gap: 2px; }
       .au-live .i { width: 11px; height: 11px; margin: 0; }
-      .au-live .au-live-dot { display: none; }
-      .au-live .au-live-icon { display: inline-block; }
+      .au-live .au-live-dot { width: clamp(6px, 1.8vw, 7px); height: clamp(6px, 1.8vw, 7px); }
       .navbar { padding: 10px 14px; gap: 10px; }
       .navbar .logo { font-size: 16px; white-space: nowrap; flex-shrink: 0; }
       .self-chip-name { display: none; }
@@ -2755,17 +2753,15 @@
     }
     @media (max-width: 400px) {
       .dyn-grid, .video-grid, .self-grid { grid-template-columns: 1fr; }
-      /* 超窄屏监控胶囊：仍 3 个/行。此时空间极限，录播按钮只留图标
+      /* 超窄屏监控胶囊：仍 3 个/行。此时空间极限，录播按钮只留状态点
          （胶囊已不显示昵称），把宽度让给按钮。 */
       .auto-up-list { gap: 3px; max-height: 75px; }
-      .auto-up-item { padding: 4px 5px; gap: 3px; font-size: 11px; }
-      .auto-up-item .au-avatar { width: 14px; height: 14px; }
-      .au-live { font-size: 0; padding: 2px; gap: 0; }
+      .auto-up-item { padding: 4px 4px; gap: 2px; font-size: 11px; }
+      .au-live { font-size: 10px; padding: 1px 2px; gap: 1px; }
+      .au-live .au-live-dot { width: 6px; height: 6px; }
       .au-live .i { width: 11px; height: 11px; margin: 0; }
       .fav-up-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
       .fav-up-item { padding: 4px 5px 4px 4px; gap: 3px; }
-      .fav-up-avatar { width: 16px; height: 16px; }
-      .fav-up-name { font-size: 11px; }
       .fav-up-del { width: 20px; height: 20px; }
       .navbar { padding: 8px 10px; gap: 8px; }
       .navbar .logo { font-size: 15px; }
@@ -2777,6 +2773,10 @@
       .live-cover-wrap { width: 100px; }
       /* 搜索候选头像缩小 */
       .uc-avatar { width: 34px; height: 34px; }
+    }
+    @media (max-width: 340px) {
+      /* 超窄屏：录播按钮只留状态点，避免文字挤压 */
+      .au-live { font-size: 0; padding: 2px; gap: 0; }
     }
     /* 底部固定的「下载任务」面板会盖住分页/最后一条内容：手机端给页面留出高度，
        展开时限制高度，弹窗打开时直接隐藏（弹窗里看不到它也没用） */
