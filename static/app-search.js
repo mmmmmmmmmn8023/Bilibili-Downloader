@@ -483,6 +483,7 @@ function renderFavUps() {
   if (!favUps.length) {
     box.innerHTML = `<span class="fav-up-empty">还没有收藏的UP主，搜索后点「收藏当前」即可加入</span>`;
     updateFavUpAddBtn();
+    if (typeof refreshSelfFavButtons === "function") refreshSelfFavButtons();
     return;
   }
   const items = favUps.map((u) => {
@@ -514,6 +515,7 @@ function renderFavUps() {
     }
   }
   updateFavUpAddBtn();
+  if (typeof refreshSelfFavButtons === "function") refreshSelfFavButtons();
 }
 
 function updateFavUpAddBtn() {

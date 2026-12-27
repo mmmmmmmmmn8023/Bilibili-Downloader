@@ -274,7 +274,14 @@ function selfVideoCard(v, favName = "") {
   const cover = v.cover
     ? `<div class="sc-cover-wrap"><img class="sc-cover" src="${escapeAttr(thumbUrl(v.cover, 320))}" alt="" loading="lazy" onerror="this.style.display='none'">${durHtml}</div>`
     : "";
-  const owner = v.owner_name ? `<div class="sc-owner">UP: ${escapeHtml(v.owner_name)}</div>` : "";
+  const ownerUid = String(v.owner_mid || "");
+  const ownerFav = !!(ownerUid && Array.isArray(favUps) && favUps.some((u) => String(u.uid) === ownerUid));
+  const ownerFavBtn = ownerUid
+    ? `<button class="btn-favup sc-fav-btn${ownerFav ? " added" : ""}" data-fav-uid="${escapeAttr(ownerUid)}" data-fav-name="${escapeAttr(v.owner_name || "")}" onclick="selfToggleFavUp(this)" title="${ownerFav ? "点击从常用UP主移除" : "把UP主加入常用UP主"}">${ownerFav ? "已收藏" : "收藏UP主"}</button>`
+    : "";
+  const owner = v.owner_name
+    ? `<div class="sc-owner"><span class="sc-owner-name">UP: ${escapeHtml(v.owner_name)}</span>${ownerFavBtn}</div>`
+    : "";
   const direct = v.bvid
     ? `<a class="btn-direct" href="https://www.bilibili.com/video/${encodeURIComponent(v.bvid)}" target="_blank" rel="noopener">直达</a>`
     : "";
@@ -316,6 +323,30 @@ function selfVideoCard(v, favName = "") {
       <div class="dy-actions">${pagesBtn}${direct}${dl}${removeBtn}</div>
     </div>
   </div>`;
+}
+
+// 稍后再看 / 收藏夹卡片上的「收藏UP主 / 已收藏」按钮
+function selfToggleFavUp(btn) {
+  if (!btn) return;
+  const uid = btn.dataset.favUid || "";
+  if (!uid) return;
+  const exists = favUps.some((u) => String(u.uid) === String(uid));
+  if (exists) { removeFavUp(uid); return; }
+  addUp(uid, btn.dataset.favName || "", "");
+}
+
+// 常用UP主变化后原地刷新「我的」卡片上的收藏按钮（不重渲染卡片）
+function refreshSelfFavButtons() {
+  const box = document.getElementById("selfContent");
+  if (!box) return;
+  const btns = box.querySelectorAll(".sc-fav-btn");
+  for (const btn of btns) {
+    const uid = String(btn.dataset.favUid || "");
+    const on = !!uid && favUps.some((u) => String(u.uid) === uid);
+    btn.classList.toggle("added", on);
+    btn.textContent = on ? "已收藏" : "收藏UP主";
+    btn.title = on ? "点击从常用UP主移除" : "把UP主加入常用UP主";
+  }
 }
 
 // 从稍后再看 / 收藏夹移除一个视频（只操作 B站账号列表，不动本地下载记录/文件）

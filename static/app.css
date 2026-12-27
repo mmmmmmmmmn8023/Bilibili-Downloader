@@ -1476,8 +1476,9 @@
       white-space: nowrap;
     }
     @media (hover: hover) and (pointer: fine) {
-      .btn-favup:hover { background: #fb7299; color: #fff; }
+    .btn-favup:hover { background: #fb7299; color: #fff; }
     }
+    .btn-favup.added { background: #fb729920; }
 
     /* 分P（多P）展开面板 */
     .btn-pages {
@@ -2933,7 +2934,9 @@
       overflow-wrap: anywhere;
       word-break: break-word;
     }
-    .self-card .sc-owner { font-size: 12px; color: #7d8590; }
+    .self-card .sc-owner { font-size: 12px; color: #7d8590; display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .self-card .sc-owner-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .self-card .sc-fav-btn { margin-left: auto; flex: 0 0 auto; padding: 2px 8px; font-size: 11px; border-radius: 999px; }
     .self-card .dy-actions { margin-top: auto; display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
     .hidden { display: none; }
 
