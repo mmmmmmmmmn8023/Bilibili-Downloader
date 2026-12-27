@@ -234,16 +234,17 @@
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      /* 窄屏时「常用UP主（点击打开，右侧叉号移除）」会和收藏按钮挤在一行，
-         尾部「除）」被挤到第二行断在半截。允许换行后整句保持一行，按钮落到下一行右对齐。 */
-      flex-wrap: wrap;
-      row-gap: 8px;
+      /* 手机端也保持「标题 + 更多 + 收藏当前」同一行；标题过长时省略，按钮不换行。 */
+      flex-wrap: nowrap;
       margin-bottom: 8px;
     }
     .fav-up-title {
       font-size: 13px;
       color: #7d8590;
       flex: 1 1 auto; min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .fav-up-add {
       flex: 0 0 auto; margin-left: auto;
