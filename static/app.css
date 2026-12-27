@@ -1783,6 +1783,7 @@
     @media (hover: hover) and (pointer: fine) {
       .dl-btn.retry:hover { background: #58a6ff; color: #fff; }
     }
+    .dl-btn:disabled { opacity: .5; cursor: default; }
     /* 完成 / 操作提示 toast：支持多行（message 用 \n 分行）与语义色。
        原先强制 nowrap + ellipsis，录播总开关等较长提示会被截断看不全。 */
     .dl-toast {
