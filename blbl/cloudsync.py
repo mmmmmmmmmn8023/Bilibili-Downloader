@@ -30,6 +30,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 import uuid
 
 from . import db  # 同步配置读写全部走 db 存储层
@@ -257,6 +258,36 @@ def _unique_roots(roots):
             continue
         out.append(p)
     return out
+
+
+def sanitize_remote_rel(path):
+    """把本地相对路径转换成百度网盘可接受的远端相对路径。
+
+    与 DYD 同步修复保持一致：
+    - 百度会裁掉目录/文件名末尾的空格，若本地目录以空格结尾，远端会变成另一个
+      名称，mkdir 的存在性检查永远失败并反复创建带时间戳的重复目录；
+    - 百度 create 接口不接受非 BMP Unicode（例如数学花体 𝓟），
+      用 NFKC 归一化成普通字母后再兜底替换；
+    - 不改变本地文件路径，只改变远端保存路径。
+    """
+    parts = []
+    text = str(path or "").replace("\\", "/")
+    for raw in text.split("/"):
+        if not raw:
+            continue
+        seg = unicodedata.normalize("NFKC", raw)
+        chars = []
+        for ch in seg:
+            code = ord(ch)
+            if code > 0xFFFF or code < 32 or ch in '\\/:*?"<>|':
+                chars.append("_")
+            else:
+                chars.append(ch)
+        seg = "".join(chars).strip(" .")
+        if not seg:
+            seg = "_"
+        parts.append(seg)
+    return "/".join(parts)
 
 
 class CloudSync:
@@ -1067,7 +1098,7 @@ class CloudSync:
         prev_state = dict(state or {})  # 调用方传入的旧状态（写 pending 之前），用于判断内容是否变化
         rel = os.path.relpath(path, root).replace(os.sep, "/")
         remote_dir = (cfg.get("remote_dir") or REMOTE_DEFAULT).strip("/")
-        remote_file = f"{remote_dir}/{rel}"
+        remote_file = sanitize_remote_rel(f"{remote_dir}/{rel}")
         attempts = int(state.get("attempts") or 0) + 1
         self._db.sync_upsert(path, st.st_size, st.st_mtime, "pending",
                              remote_file, "", attempts)
