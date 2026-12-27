@@ -2756,9 +2756,11 @@
       /* 超窄屏监控胶囊：仍 3 个/行。此时空间极限，录播按钮只留状态点
          （胶囊已不显示昵称），把宽度让给按钮。 */
       .auto-up-list { gap: 3px; max-height: 75px; }
-      .auto-up-item { padding: 4px 4px; gap: 2px; font-size: 11px; }
-      .au-live { font-size: 10px; padding: 1px 2px; gap: 1px; }
-      .au-live .au-live-dot { width: 6px; height: 6px; }
+      .auto-up-item { padding: 2px 3px; gap: 1px; font-size: 11px; }
+      .auto-up-item .au-avatar { width: clamp(20px, 5.6vw, 24px); height: clamp(20px, 5.6vw, 24px); }
+      .auto-up-item .au-remove { width: 18px; height: 18px; margin-right: -2px; }
+      .au-live { font-size: 12px; padding: 3px 4px; gap: 1px; line-height: 1.2; flex-basis: 52%; }
+      .au-live .au-live-dot { width: 7px; height: 7px; }
       .au-live .i { width: 11px; height: 11px; margin: 0; }
       .fav-up-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
       .fav-up-item { padding: 4px 5px 4px 4px; gap: 3px; }
@@ -2774,7 +2776,14 @@
       /* 搜索候选头像缩小 */
       .uc-avatar { width: 34px; height: 34px; }
     }
-    @media (max-width: 340px) {
+    @media (max-width: 365px) {
+      /* 窄屏：仍显示「状态点+录播」，但头像/删除/字号收紧一档 */
+      .auto-up-item .au-avatar { width: 18px; height: 18px; }
+      .auto-up-item .au-remove { width: 16px; height: 16px; margin-right: -2px; }
+      .au-live { font-size: 10px; padding: 1px 2px; gap: 1px; flex-basis: 50%; }
+      .au-live .au-live-dot { width: 6px; height: 6px; }
+    }
+    @media (max-width: 330px) {
       /* 超窄屏：录播按钮只留状态点，避免文字挤压 */
       .au-live { font-size: 0; padding: 2px; gap: 0; }
     }
