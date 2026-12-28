@@ -245,6 +245,11 @@ class ConfigMixin:
         """导入设置备份。只接受 kind=bili-downloader-backup 的文件。"""
         if not self._require_sync_admin():
             return
+        try:
+            self._create_restore_snapshot()
+        except Exception as e:
+            self._json({"ok": False, "error": str(e)[:200]}, 500)
+            return
         data = dict(data or {})
         payload = data.get("backup")
         if isinstance(payload, str):
@@ -462,8 +467,8 @@ class ConfigMixin:
                 except OSError:
                     pass
             return dst_path
-        except Exception:
-            return ""
+        except Exception as e:
+            raise RuntimeError("创建恢复前快照失败：%s" % str(e)[:160])
 
     def _api_get_config(self, params):
         """返回配置。**B站登录态（SESSDATA / bili_jct）与访问令牌永远不出现明文**，

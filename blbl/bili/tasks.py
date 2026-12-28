@@ -30,7 +30,7 @@ download_tasks = {}
 # 保护 download_tasks 的读写锁：下载线程池/Web 线程/自动下载线程/重试定时器
 # 都会访问该字典，复合操作（遍历+pop、判阈值+清理、快照）必须持锁，避免
 # "dictionary changed size during iteration" 与并发写覆盖。
-tasks_lock = threading.Lock()
+tasks_lock = threading.RLock()  # 可重入：条件更新在同锁内调用 update_task
 
 # 任务版本号：进程内全局单调递增。以前每个任务从自身 _v+1 开始，
 # 进程重启后 _v 又从 1 重新计数，而客户端保留着重启前的高版本号，
@@ -95,6 +95,22 @@ TASK_PUBLIC_FIELDS = (
 
 # 未结束的任务状态（用于并发去重 / 面板判定）
 TASK_ACTIVE_STATUS = ("queued", "downloading", "merging", "cancelling", "retrying")
+
+
+def update_task_if(task_id, allowed_statuses, status, progress, message, **kwargs):
+    """仅当任务当前状态在 allowed_statuses 内时才更新；返回是否更新成功。
+
+    取消、自动重试定时器等状态迁移必须在同一把 tasks_lock 内做“检查 + 更新”，
+    否则可能把 done 覆盖回 cancelling，或复活用户已取消的任务。
+    """
+    if not task_id:
+        return False
+    with tasks_lock:
+        t = download_tasks.get(task_id)
+        if not t or t.get("status") not in allowed_statuses:
+            return False
+        update_task(task_id, status, progress, message, **kwargs)
+        return True
 
 
 def get_task(task_id):
@@ -203,20 +219,25 @@ class DownloadCancelled(Exception):
 
 def cancel_task(task_id):
     if task_id:
-        _cancel_tasks.add(task_id)
+        with tasks_lock:
+            _cancel_tasks.add(task_id)
 
 
 def is_cancelled(task_id):
-    return bool(task_id) and task_id in _cancel_tasks
+    if not task_id:
+        return False
+    with tasks_lock:
+        return task_id in _cancel_tasks
 
 
 def clear_cancel(task_id):
     if task_id:
-        _cancel_tasks.discard(task_id)
+        with tasks_lock:
+            _cancel_tasks.discard(task_id)
 
 
 __all__ = ["download_tasks", "tasks_lock", "_cancel_tasks",
            "TASK_PUBLIC_FIELDS", "TASK_ACTIVE_STATUS", "DownloadCancelled",
-           "update_task", "get_task", "snapshot_tasks",
+           "update_task", "update_task_if", "get_task", "snapshot_tasks",
            "snapshot_tasks_incremental", "cleanup_finished_tasks",
            "cancel_task", "is_cancelled", "clear_cancel"]

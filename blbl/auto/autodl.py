@@ -539,6 +539,9 @@ def _auto_need_full_scan(uid, cfg, force_full=False, now=None):
         st = {}
     last_full = float(st.get("last_full_ts") or 0)
     prev_cutoff = str(st.get("cutoff_date") or "")
+    if prev_cutoff == cutoff_date and str(st.get("resume_offset") or "").strip():
+        # 上轮完整补扫达到批次/时间上限，从保存的断点继续。
+        return True, cutoff_date
     if prev_cutoff != cutoff_date or not last_full:
         return True, cutoff_date
     cur = float(now if now is not None else time.time())
@@ -765,7 +768,16 @@ def _auto_download_up(api, uid, uname, seen=None, force_full=False, quiet=False,
             auto_log(f"{uname}({uid}): 近期连续失败 {_auto_fail_count.get(uid, 0)} 次，冷却中（{cooldown_min} 分钟），本次跳过")
             return 0
 
-        offset = ""
+        resume_offset = ""
+        if full_scan and not force_full:
+            try:
+                _scan_st = db.auto_scan_get(uid) or {}
+                if str(_scan_st.get("cutoff_date") or "") == cutoff_date:
+                    _ro = str(_scan_st.get("resume_offset") or "")
+                    resume_offset = "" if _ro == "__start__" else _ro
+            except Exception:
+                resume_offset = ""
+        offset = resume_offset
         total_new = 0
         remaining_budget = submit_budget
         limit_hit = False
@@ -835,6 +847,7 @@ def _auto_download_up(api, uid, uname, seen=None, force_full=False, quiet=False,
             # 有起始日期时必须按日期边界扫完：中途某批已下载不代表更老批次没有漏下内容；
             # 无起始日期时才允许「本批无新提交就提前停」避免无界翻页。
             if cutoff_end is None and passed_filter and sub_new == 0 and dyns:
+                scan_complete = True
                 if submit_failed > 0:
                     auto_log(f"{uname}({uid}): 第 {batch_no} 批提交失败 {submit_failed} 条，停止继续扫描（下次检查重试）", "warn")
                 else:
@@ -861,9 +874,14 @@ def _auto_download_up(api, uid, uname, seen=None, force_full=False, quiet=False,
         # 成功扫完（无论是否有新内容都算本次成功），清除该 UP 失败计数
         _auto_fail_count[uid] = 0
         _auto_fail_time.pop(uid, None)
-        if full_scan and cutoff_date and scan_complete and not limit_hit:
+        if full_scan:
             try:
-                db.auto_scan_set(uid, cutoff_date, time.time())
+                if scan_complete and not limit_hit:
+                    db.auto_scan_set(uid, cutoff_date, time.time())  # 同时清空 resume_offset
+                else:
+                    # 达到批次上限或被单轮提交上限中断：保存当前 offset 下轮续扫，不标记完整完成。
+                    # offset 为空（第一页就被提交上限中断）也要用哨兵表示“有待续扫”。
+                    db.auto_scan_set_resume(uid, cutoff_date, offset or "__start__")
             except Exception:
                 pass
         if total_new == 0:

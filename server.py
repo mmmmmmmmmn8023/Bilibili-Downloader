@@ -67,7 +67,7 @@ from blbl import db
 from blbl import cloudsync
 from blbl import liverecord
 from blbl.bilibili import (
-    BilibiliAPI, download_tasks, update_task, sanitize_filename, dyn_folder_type_from_dynamic,
+    BilibiliAPI, download_tasks, update_task, update_task_if, sanitize_filename, dyn_folder_type_from_dynamic,
     DownloadCancelled, cancel_task, is_cancelled, clear_cancel, _classify_error, tasks_lock,
     get_task, snapshot_tasks, snapshot_tasks_incremental, TASK_ACTIVE_STATUS,
 )
@@ -859,22 +859,25 @@ def _dl_schedule_retry(task_id, kind, params, retry_count, delay, reason, exc):
         download_tasks[task_id] = t
 
     def _retry(task_id=task_id, kind=kind, params=params):
-        if is_cancelled(task_id):
-            auto_log(f"任务 {task_id[:8]} 已取消，跳过自动重试")
-            update_task(task_id, "cancelled", 0, "已取消（重试等待期）")
-            clear_cancel(task_id)
-            db.queue_drop(task_id)
-            return
         with tasks_lock:
-            cur = download_tasks.get(task_id, {})
-        if cur.get("status") not in ("retrying", "queued"):
-            # 状态已被外部改动（取消/删除/手动重试）
-            clear_cancel(task_id)
-            if cur.get("status") in ("cancelled", "done", "error"):
+            if is_cancelled(task_id):
+                auto_log(f"任务 {task_id[:8]} 已取消，跳过自动重试")
+                update_task_if(task_id, ("retrying", "queued"), "cancelled", 0, "已取消（重试等待期）")
+                clear_cancel(task_id)
                 db.queue_drop(task_id)
-            return
-        clear_cancel(task_id)
-        update_task(task_id, "queued", 0, f"正在重试 ({retry_count}/{_MAX_AUTO_RETRIES})...")
+                return
+            cur = download_tasks.get(task_id, {})
+            if cur.get("status") not in ("retrying", "queued"):
+                # 状态已被外部改动（取消/删除/手动重试）；同样在锁内判断，不覆盖终态。
+                clear_cancel(task_id)
+                if cur.get("status") in ("cancelled", "done", "error"):
+                    db.queue_drop(task_id)
+                return
+            # 条件迁移与取消标记消费放在同一临界区，取消接口的标记+状态更新也在同锁内。
+            if not update_task_if(task_id, ("retrying", "queued"), "queued", 0,
+                                  f"正在重试 ({retry_count}/{_MAX_AUTO_RETRIES})..."):
+                return
+            clear_cancel(task_id)
         try:
             db.queue_set_status(task_id, "queued")
         except Exception:

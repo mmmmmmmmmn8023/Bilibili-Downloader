@@ -11,7 +11,7 @@ import threading
 
 from ..core.bindutil import bind_namespace
 
-_NAMES = ('DEFAULT_USER', 'STATE', 'TASK_ACTIVE_STATUS', '_DEFAULT_QN', 'cancel_task', 'clear_cancel', 'db', 'download_tasks', 'get_task', 'load_config', 'snapshot_tasks', 'submit_download', 'tasks_lock', 'update_task', '_dyn_type_label')
+_NAMES = ('DEFAULT_USER', 'STATE', 'TASK_ACTIVE_STATUS', '_DEFAULT_QN', 'cancel_task', 'clear_cancel', 'db', 'download_tasks', 'get_task', 'load_config', 'snapshot_tasks', 'submit_download', 'tasks_lock', 'update_task', 'update_task_if', '_dyn_type_label')
 
 # 活跃任务去重 + 入队的串行化锁：两个并发请求同时通过去重检查后都入队，
 # 会留下两条同目标的任务。只在「再查一次 + submit」这一小段持锁，
@@ -231,19 +231,27 @@ class DownloadMixin:
                 return
             self._json({"ok": False, "error": "录制器未初始化"})
             return
-        # 标记取消：下载中的在循环检查点退出
-        cancel_task(task_id)
-        if status in ("queued", "retrying"):
-            # 还没真正开跑的任务立即变「已取消」，不必等到轮到它/重试定时器到点；
-            # queued 保留取消标记（线程拿到槽位前后会自行收尾），队列行立即删除防止重启后被恢复。
-            update_task(task_id, "cancelled", 0, "已取消")
-            db.queue_drop(task_id)
-            if status == "retrying":
+        # 标记取消：下载中的在循环检查点退出。取消标记与状态迁移必须在同一把
+        # tasks_lock 下完成，避免与自动重试定时器互相覆盖。
+        with tasks_lock:
+            cancel_task(task_id)
+            if status in ("queued", "retrying"):
+                # 还没真正开跑的任务立即变「已取消」；取消标记保留给 worker/重试定时器消费。
+                if update_task_if(task_id, ("queued", "retrying"), "cancelled", 0, "已取消"):
+                    db.queue_drop(task_id)
+                    self._json({"ok": True})
+                    return
+                t = get_task(task_id) or {}
+                status = t.get("status")
+                progress = t.get("progress", 0)
+            if status in TASK_ACTIVE_STATUS:
+                if update_task_if(task_id, TASK_ACTIVE_STATUS, "cancelling", progress, "正在取消..."):
+                    self._json({"ok": True})
+                    return
+            if status in ("done", "error", "cancelled"):
                 clear_cancel(task_id)
-            self._json({"ok": True})
-            return
-        update_task(task_id, "cancelling", progress, "正在取消...")
-        self._json({"ok": True})
+        self._json({"ok": False, "error": "任务已结束，无法取消"})
+
     def _api_retry_task(self, data):
         """重试一条失败/已取消的任务（用其保存的 params 重新入队）。"""
         task_id = data.get("task_id", "")

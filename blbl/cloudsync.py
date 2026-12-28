@@ -358,12 +358,23 @@ class CloudSync:
     def _update_config_locked(self, patch):
         """假设调用方已持有 self._lock。"""
         cfg = self._load()
+        old_target = (str(cfg.get("remote_dir") or REMOTE_DEFAULT).strip("/"),
+                      self.app_dir_name(cfg))
         for k, v in (patch or {}).items():
             if k in _USER_CONFIG_KEYS and v is not None:
                 cfg[k] = v
         cfg = normalize_config(cfg)
         if not self._save(cfg):
             return {"ok": False, "error": "保存网盘同步设置失败：数据库写入异常"}
+        new_target = (str(cfg.get("remote_dir") or REMOTE_DEFAULT).strip("/"),
+                      self.app_dir_name(cfg))
+        if new_target != old_target:
+            try:
+                # 目标路径变了，旧 done/skipped 不能继续当当前目标已同步，
+                # 否则会跳过上传，甚至被 delete_local 按旧记录删除本地文件。
+                self._db.sync_delete_paths(self._db.sync_all_paths())
+            except Exception as e:
+                self._log("warn", f"清理旧同步记录失败：{str(e)[:160]}")
         if cfg.get("enabled"):
             self.kick()
         return {"ok": True, "config": self._public_config(cfg)}
@@ -969,7 +980,9 @@ class CloudSync:
             todo = []
             for root, path, st in candidates:
                 state = states.get(path) or {}
+                _rel, _expected_remote = self._remote_rel(cfg, root, path)
                 if (state.get("status") in ("done", "skipped")
+                        and str(state.get("remote") or "") == _expected_remote
                         and int(state.get("size") or -1) == st.st_size
                         and abs(float(state.get("mtime") or 0) - st.st_mtime) < 1.0):
                     stat["skipped"] += 1
@@ -1106,11 +1119,14 @@ class CloudSync:
                     continue
                 yield path, st
 
-    def _upload_one(self, cfg, root, path, st, state, ensured_dirs=None, remote_list_cache=None):
-        prev_state = dict(state or {})  # 调用方传入的旧状态（写 pending 之前），用于判断内容是否变化
+    def _remote_rel(self, cfg, root, path):
         rel = os.path.relpath(path, root).replace(os.sep, "/")
         remote_dir = (cfg.get("remote_dir") or REMOTE_DEFAULT).strip("/")
-        remote_file = sanitize_remote_rel(f"{remote_dir}/{rel}")
+        return rel, sanitize_remote_rel(f"{remote_dir}/{rel}")
+
+    def _upload_one(self, cfg, root, path, st, state, ensured_dirs=None, remote_list_cache=None):
+        prev_state = dict(state or {})  # 调用方传入的旧状态（写 pending 之前），用于判断内容是否变化
+        rel, remote_file = self._remote_rel(cfg, root, path)
         attempts = int(state.get("attempts") or 0) + 1
         self._db.sync_upsert(path, st.st_size, st.st_mtime, "pending",
                              remote_file, "", attempts)
@@ -1526,5 +1542,10 @@ class CloudSync:
             cli._token = None
             cli._token_loaded = True
         self._client_cache = (None, None)   # 让下次重新读 token
+        try:
+            # 换账号后旧远端记录不属于当前账号，清掉以免误跳过/误删本地。
+            self._db.sync_delete_paths(self._db.sync_all_paths())
+        except Exception as e:
+            self._log("warn", f"清理旧同步记录失败：{str(e)[:160]}")
         self._log("info", "已取消百度网盘授权" + ("（凭据已删除）" if removed else "（原本就未授权）"))
         return {"ok": True, "removed": removed}

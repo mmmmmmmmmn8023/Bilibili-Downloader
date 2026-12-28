@@ -163,9 +163,14 @@ def init_db():
                 """CREATE TABLE IF NOT EXISTS auto_scan_state (
                     uid           TEXT PRIMARY KEY,
                     cutoff_date   TEXT NOT NULL DEFAULT '',
-                    last_full_ts  REAL NOT NULL DEFAULT 0
+                    last_full_ts  REAL NOT NULL DEFAULT 0,
+                    resume_offset TEXT NOT NULL DEFAULT ''
                 )"""
             )
+            try:
+                conn.execute("ALTER TABLE auto_scan_state ADD COLUMN resume_offset TEXT NOT NULL DEFAULT ''")
+            except sqlite3.OperationalError:
+                pass
             # 作者 UID -> 首次昵称映射：保证 UpName-uid 目录按 UID 稳定匹配
             conn.execute(
                 """CREATE TABLE IF NOT EXISTS authors (
@@ -1007,19 +1012,43 @@ def auto_scan_get(uid):
         conn = _connect()
         try:
             row = conn.execute(
-                "SELECT cutoff_date, last_full_ts FROM auto_scan_state WHERE uid=?",
+                "SELECT cutoff_date, last_full_ts, resume_offset FROM auto_scan_state WHERE uid=?",
                 (uid,),
             ).fetchone()
             if row is None:
                 return {}
-            return {"cutoff_date": str(row[0] or ""), "last_full_ts": float(row[1] or 0)}
+            return {"cutoff_date": str(row[0] or ""),
+                    "last_full_ts": float(row[1] or 0),
+                    "resume_offset": str(row[2] or "")}
         except sqlite3.Error:
             return {}
         finally:
             conn.close()
 
 
-def auto_scan_set(uid, cutoff_date, last_full_ts=None):
+def auto_scan_set_resume(uid, cutoff_date, resume_offset):
+    """保存未完成完整补扫的断点游标；不清除上次完整补扫时间。"""
+    uid = str(uid or "").strip()
+    if not uid:
+        return False
+    with _db_lock:
+        conn = _connect()
+        try:
+            conn.execute(
+                "INSERT INTO auto_scan_state(uid,cutoff_date,last_full_ts,resume_offset) VALUES(?,?,0,?) "
+                "ON CONFLICT(uid) DO UPDATE SET cutoff_date=excluded.cutoff_date, "
+                "resume_offset=excluded.resume_offset",
+                (uid, str(cutoff_date or ""), str(resume_offset or "")),
+            )
+            conn.commit()
+            return True
+        except sqlite3.Error:
+            return False
+        finally:
+            conn.close()
+
+
+def auto_scan_set(uid, cutoff_date, last_full_ts=None, resume_offset=""):
     uid = str(uid or "").strip()
     if not uid:
         return False
@@ -1028,9 +1057,10 @@ def auto_scan_set(uid, cutoff_date, last_full_ts=None):
         conn = _connect()
         try:
             conn.execute(
-                "INSERT INTO auto_scan_state(uid,cutoff_date,last_full_ts) VALUES(?,?,?) "
-                "ON CONFLICT(uid) DO UPDATE SET cutoff_date=excluded.cutoff_date, last_full_ts=excluded.last_full_ts",
-                (uid, str(cutoff_date or ""), now),
+                "INSERT INTO auto_scan_state(uid,cutoff_date,last_full_ts,resume_offset) VALUES(?,?,?,?) "
+                "ON CONFLICT(uid) DO UPDATE SET cutoff_date=excluded.cutoff_date, "
+                "last_full_ts=excluded.last_full_ts, resume_offset=excluded.resume_offset",
+                (uid, str(cutoff_date or ""), now, str(resume_offset or "")),
             )
             conn.commit()
             return True

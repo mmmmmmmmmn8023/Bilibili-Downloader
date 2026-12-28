@@ -42,7 +42,7 @@ from .bili.ffmpeg import _FFMPEG_DIR, _FFMPEG_PATH, find_ffmpeg
 from .bili.tasks import (
     download_tasks, tasks_lock, _cancel_tasks,
     TASK_PUBLIC_FIELDS, TASK_ACTIVE_STATUS, DownloadCancelled,
-    update_task, get_task, snapshot_tasks, snapshot_tasks_incremental,
+    update_task, update_task_if, get_task, snapshot_tasks, snapshot_tasks_incremental,
     cleanup_finished_tasks, cancel_task, is_cancelled, clear_cancel,
 )
 
