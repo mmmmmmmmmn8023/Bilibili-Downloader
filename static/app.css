@@ -3271,6 +3271,19 @@
 
     #content { scroll-margin-top: 64px; }
 
+
+    @media (max-width: 680px){
+      .self-tabs{ flex-wrap: wrap; row-gap: 6px; }
+      .self-tab{ flex: 0 0 auto; white-space: nowrap; }
+      .fav-sub-tabs{
+        flex: 0 0 100%;
+        width: 100%;
+        max-width: 100%;
+        margin-left: 0;
+        -webkit-overflow-scrolling: touch;
+      }
+    }
+
     /* ===== 统一按压反馈：除图片预览左右箭头（自身用 transform 定位）外 ===== */
     button:not(:disabled):not(.img-preview-nav):active,
     a.btn-direct:active,
