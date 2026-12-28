@@ -1664,6 +1664,7 @@
     .download-panel.collapsed .collapse-btn { transform: rotate(180deg); }
     .download-panel .panel-body {
       overflow-y: auto;
+      overscroll-behavior: contain;
       flex: 1;
       min-width: 0;
       padding: 8px;
