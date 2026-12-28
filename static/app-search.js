@@ -1302,8 +1302,8 @@ function renderDynamics(dynamics) {
   // 顶部 + 底部都放一份，顶部无需下拉即可翻页；输入 id 需唯一避免冲突
   // 筛选状态下按「筛选后的总条数」分页显示
   const effLoaded = dynTypeFilter === "全部" ? dynLoaded : dynFilteredLoaded;
-  const topPagination = renderDynPagination(currentDynPage, dynHasMore, effLoaded, "dynPageInputTop");
-  const bottomPagination = renderDynPagination(currentDynPage, dynHasMore, effLoaded, "dynPageInput");
+  const topPagination = renderDynPagination(currentDynPage, dynHasMore, effLoaded, "dynPageInputTop", "top");
+  const bottomPagination = renderDynPagination(currentDynPage, dynHasMore, effLoaded, "dynPageInput", "bottom");
   const gridHtml = shown.length > 0
     ? `<div class="dyn-grid">${cards}</div>`
     : (dynHasMore
@@ -1353,35 +1353,41 @@ function getPageNumbers(current, total) {
   return [1, "...", current - 1, current, current + 1, "...", total];
 }
 
-function renderDynPagination(current, hasMore, loaded, inputId) {
+function renderDynPagination(current, hasMore, loaded, inputId, position) {
   inputId = inputId || "dynPageInput";
+  const pagerPos = position === "top" ? "top" : "bottom";
   // .compact：动态流分页比视频/收藏分页更精简（上下各一份，出现频率高）
-  let html = `<div class="pagination compact">`;
+  let html = `<div class="pagination compact" data-pager-position="${pagerPos}">`;
   // 首页
-  html += `<button class="page-btn" onclick="loadDynPage(1)" ${current <= 1 ? "disabled" : ""}>« 首页</button>`;
+  html += `<button class="page-btn" onclick="loadDynPage(1, false, this)" ${current <= 1 ? "disabled" : ""}>« 首页</button>`;
   // 上一页
-  html += `<button class="page-btn" onclick="loadDynPage(${current - 1})" ${current <= 1 ? "disabled" : ""}>‹ 上一页</button>`;
+  html += `<button class="page-btn" onclick="loadDynPage(${current - 1}, false, this)" ${current <= 1 ? "disabled" : ""}>‹ 上一页</button>`;
   const infoClass = hasMore ? "page-info" : "page-info all-loaded";
   html += `<span class="${infoClass}">第 ${current} 页</span>`;
   // 跳转到指定页
-  html += `<input type="number" class="page-input" id="${inputId}" min="1" placeholder="页" onkeydown="if(event.key==='Enter') jumpDynPage('${inputId}')" />`;
-  html += `<button class="page-btn" onclick="jumpDynPage('${inputId}')">跳转</button>`;
+  html += `<input type="number" class="page-input" id="${inputId}" min="1" placeholder="页" onkeydown="if(event.key==='Enter') jumpDynPage('${inputId}', this)" />`;
+  html += `<button class="page-btn" onclick="jumpDynPage('${inputId}', this)">跳转</button>`;
   // 下一页
-  html += `<button class="page-btn" onclick="loadDynPage(${current + 1})" ${hasMore ? "" : "disabled"}>下一页 ›</button>`;
+  html += `<button class="page-btn" onclick="loadDynPage(${current + 1}, false, this)" ${hasMore ? "" : "disabled"}>下一页 ›</button>`;
   html += `</div>`;
   return html;
 }
 
-function jumpDynPage(inputId) {
+function _isBottomPager(trigger) {
+  const pager = trigger && trigger.closest ? trigger.closest(".pagination") : null;
+  return !!(pager && pager.dataset.pagerPosition === "bottom");
+}
+
+function jumpDynPage(inputId, trigger) {
   inputId = inputId || "dynPageInput";
   const input = document.getElementById(inputId);
   if (!input) return;
   let p = parseInt(input.value, 10);
   if (isNaN(p) || p < 1) return;
-  loadDynPage(p);
+  loadDynPage(p, false, trigger);
 }
 
-async function loadDynPage(page, force) {
+async function loadDynPage(page, force, trigger) {
   if (!currentUid || page < 1) return;
   // 没有更多且已到末尾时不再请求（按当前筛选视图的条数判断；force=切换筛选时跳过）
   const effLoaded = dynTypeFilter === "全部" ? dynLoaded : dynFilteredLoaded;
@@ -1422,7 +1428,7 @@ async function loadDynPage(page, force) {
     updateSelectAllVisibility(currentTab);
     updateSelectAllCheckbox();
     updateSelectedCount();
-    scrollPageToTabs();
+    if (_isBottomPager(trigger)) scrollToContentTop();
   } catch (e) {
     if (reqSeq !== dynReqSeq) return;
     content.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>加载失败: ${escapeHtml(e.message)}</div></div>`;
@@ -1430,18 +1436,18 @@ async function loadDynPage(page, force) {
 }
 
 
-// 翻页后回到标签栏/列表顶部：优先 tabs，隐藏时回页面顶部。
-function scrollPageToTabs() {
+// 翻页后回到列表内容顶部；用 scroll-margin-top + scrollIntoView，避免手算页面坐标。
+function scrollToContentTop() {
   try {
-    const tabs = document.getElementById("tabs");
-    if (!tabs || tabs.classList.contains("hidden")) {
+    const content = document.getElementById("content");
+    if (!content) {
       window.scrollTo(0, 0);
       return;
     }
     const nav = document.querySelector(".navbar");
     const navH = nav ? nav.getBoundingClientRect().height : 0;
-    const tabsTop = tabs.getBoundingClientRect().top + (window.pageYOffset || window.scrollY || 0);
-    window.scrollTo(0, Math.max(0, tabsTop - navH));
+    content.style.scrollMarginTop = (navH + 8) + "px";
+    content.scrollIntoView({ block: "start", behavior: "auto" });
   } catch (e) {}
 }
 
@@ -1467,7 +1473,7 @@ async function loadVideoPage(page) {
     content.innerHTML = renderVideos(currentData.videos);
     refreshSelectAllVisibility(content);
     updateSelectAllCheckbox();
-    scrollPageToTabs();
+    scrollToContentTop();
     return;
   }
 
@@ -1518,7 +1524,7 @@ async function loadVideoPage(page) {
     refreshSelectAllVisibility(content);
     // 更新全选框状态
     updateSelectAllCheckbox();
-    scrollPageToTabs();
+    scrollToContentTop();
   } catch (e) {
     if (reqSeq !== videoReqSeq) return;
     // 4) 网络异常：保留当前页，显示可重试提示（不回退）
