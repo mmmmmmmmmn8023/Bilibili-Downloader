@@ -7,6 +7,7 @@ let favFolders = [];
 let favItems = [];          // 当前收藏夹当前页条目（服务端按夹/页懒加载）
 let favHasMore = false;
 let favReqSeq = 0;          // 收藏夹翻页请求序号（丢弃过期响应）
+let selfTabSeq = 0;         // 我的页面 TAB 切换序号（丢弃旧 TAB 的慢响应）
 const selfLoaded = { watchlater: false, favorites: false };
 let wlPage = 1;          // 稍后再看当前页
 let favPage = 1;         // 收藏夹当前页
@@ -87,6 +88,7 @@ function renderSelfHeader() {
 }
 
 function switchSelfTab(tab) {
+  selfTabSeq++;
   selfStab = tab;
   document.querySelectorAll("#selfTabs .self-tab").forEach((t) => {
     t.classList.toggle("active", t.dataset.stab === tab);
@@ -104,10 +106,12 @@ function switchSelfTab(tab) {
 
 async function loadWatchLater() {
   const box = document.getElementById("selfContent");
+  const tabSeq = selfTabSeq;
   if (box) box.innerHTML = `<div class="empty"><div class="icon"><svg class="i i-spin"><use href="#ic-loading"/></svg></div><div>正在加载稍后再看…</div></div>`;
   try {
     const resp = await fetch(`/api/watchlater`);
     const data = await resp.json();
+    if (tabSeq !== selfTabSeq || selfStab !== "watchlater") return;
     if (data.error) {
       if (box) box.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>${escapeHtml(data.error)}</div></div>`;
       return;
@@ -117,6 +121,7 @@ async function loadWatchLater() {
     wlPage = 1;
     renderWatchLater();
   } catch (e) {
+    if (tabSeq !== selfTabSeq || selfStab !== "watchlater") return;
     if (box) box.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>加载失败: ${escapeHtml(e.message)}</div></div>`;
   }
 }
@@ -150,26 +155,35 @@ function loadWatchLaterPage(page) {
 
 async function loadFavorites() {
   const box = document.getElementById("selfContent");
+  const tabSeq = selfTabSeq;
   if (box) box.innerHTML = `<div class="empty"><div class="icon"><svg class="i i-spin"><use href="#ic-loading"/></svg></div><div>正在加载收藏夹…</div></div>`;
   try {
     // 先只拉收藏夹列表（不拉各夹全部分页），条目按当前夹分页懒加载
     const resp = await fetch(`/api/favorites`);
     const data = await resp.json();
+    if (tabSeq !== selfTabSeq || selfStab !== "favorites") return;
     if (data.error) {
       if (box) box.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>${escapeHtml(data.error)}</div></div>`;
       return;
     }
-    favFolders = data.folders || [];
-    selfLoaded.favorites = true;
+    // 去掉「全部」汇总 TAB 后，默认选中第一个收藏夹
+    const folders = data.folders || [];
+    favFolders = folders;
     favPage = 1;
     favItems = [];
     favHasMore = false;
-    // 去掉「全部」汇总 TAB 后，默认选中第一个收藏夹
     favFolderId = favFolders.length ? String(favFolders[0].id) : "";
     renderFavFolderTabs();
-    if (favFolderId) await loadFavoritesPage(1);
-    else renderFavorites();
+    if (favFolderId) {
+      const okPage = await loadFavoritesPage(1);
+      // 首屏条目失败时不能标成已加载，否则切走再回来不会重试。
+      if (okPage && tabSeq === selfTabSeq) selfLoaded.favorites = true;
+    } else {
+      selfLoaded.favorites = true;
+      renderFavorites();
+    }
   } catch (e) {
+    if (tabSeq !== selfTabSeq || selfStab !== "favorites") return;
     if (box) box.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>加载失败: ${escapeHtml(e.message)}</div></div>`;
   }
 }
@@ -231,13 +245,14 @@ async function fetchFavoritePage(folderId, page) {
 }
 
 async function loadFavoritesPage(page) {
-  if (!favFolderId) { renderFavorites(); return; }
+  if (!favFolderId) { renderFavorites(); return true; }
   const seq = ++favReqSeq;
+  const tabSeq = selfTabSeq;
   favPage = page;
   const box = document.getElementById("selfContent");
   try {
     const data = await fetchFavoritePage(favFolderId, page);
-    if (seq !== favReqSeq) return;
+    if (seq !== favReqSeq || tabSeq !== selfTabSeq || selfStab !== "favorites") return false;
     favItems = data.items || [];
     favHasMore = !!data.has_more;
     const f = favFolders.find((x) => String(x.id) === String(favFolderId));
@@ -246,9 +261,11 @@ async function loadFavoritesPage(page) {
     renderFavorites();
     const sv = document.getElementById("selfView");
     if (sv) sv.scrollTop = 0;
+    return true;
   } catch (e) {
-    if (seq !== favReqSeq) return;
+    if (seq !== favReqSeq || tabSeq !== selfTabSeq || selfStab !== "favorites") return false;
     if (box) box.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>加载失败: ${escapeHtml(e.message)}</div></div>`;
+    return false;
   }
 }
 

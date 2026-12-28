@@ -5,11 +5,13 @@ let historyTotal = 0;
 let historyOnlyCurrent = false;
 let historyPage = 1;
 let historyKeyword = "";
+let historyReqSeq = 0;  // 历史翻页/筛选/搜索请求序号
 const HISTORY_PER_PAGE = 50;
 
 // 服务端分页：历史涨到 4000+ 条后，一次全量拉 700KB 且每次开页面都拉一遍。
 // 现在按页取，前端只持有当前页的 50 条，总条数由接口回传。
 async function loadHistoryPage() {
+  const seq = ++historyReqSeq;
   const uid = (historyOnlyCurrent && currentData && currentData.user)
     ? String(currentData.user.uid) : "";
   const qs = new URLSearchParams({
@@ -22,6 +24,7 @@ async function loadHistoryPage() {
     const resp = await fetch("/api/history?" + qs.toString());
     if (!resp.ok) throw new Error("HTTP " + resp.status);
     const data = await resp.json();
+    if (seq !== historyReqSeq) return;
     historyData = Array.isArray(data.items) ? data.items : [];
     historyTotal = Number(data.total || 0);
     // 删记录后当前页可能越界，往回收一页
@@ -31,6 +34,7 @@ async function loadHistoryPage() {
       return loadHistoryPage();
     }
   } catch (e) {
+    if (seq !== historyReqSeq) return;
     historyData = [];
     historyTotal = 0;
   }
@@ -283,11 +287,15 @@ async function confirmRemoveHistory(dyid, bvid, title) {
 
 async function removeHistoryItem(dyid, bvid) {
   try {
-    await fetch("/api/history/remove", {
+    const resp = await fetch("/api/history/remove", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ dyid, bvid })
     });
+    if (!resp.ok) {
+      const d = await resp.json().catch(() => ({}));
+      throw new Error(d.error || ("HTTP " + resp.status));
+    }
     unmarkDownloaded(dyid, bvid);
     // 当前页由服务端提供，删完重新取这一页（末页删空时 loadHistoryPage 会自动回退）
     await loadHistoryPage();
@@ -312,11 +320,15 @@ async function confirmClearHistory() {
   });
   if (!okClear) return;
   try {
-    await fetch("/api/history/clear", {
+    const resp = await fetch("/api/history/clear", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(uid ? { uid } : {})
     });
+    if (!resp.ok) {
+      const d = await resp.json().catch(() => ({}));
+      throw new Error(d.error || ("HTTP " + resp.status));
+    }
     // 「已下载」标记是全局集合，清历史后必须**全量**重拉一遍，
     // 否则删掉的记录在本页仍显示为已下载（增量模式只会加不会减）。
     await refreshDownloadedIndex(true);
@@ -776,7 +788,11 @@ function updateDlItem(node, id, t) {
   if (aSlot) {
     let want = "none";
     if (["queued", "downloading", "merging", "cancelling", "retrying"].includes(t.status)) want = "cancel";
-    else if (t.status === "error") want = "retry_delete";
+    else if (t.type === "live") {
+      // 录播任务没有 params，后端重试接口无法重试；只提供删除。
+      if (t.status === "error" || t.status === "cancelled") want = "delete";
+      else if (t.status === "done" && String(t.message || "").includes("跳过")) want = "delete";
+    } else if (t.status === "error") want = "retry_delete";
     else if (t.status === "cancelled") want = "retry";
     else if (t.status === "done" && String(t.message || "").includes("跳过")) want = "delete";
     if (aSlot.dataset.k !== want) {
