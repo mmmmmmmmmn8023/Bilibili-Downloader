@@ -1647,8 +1647,9 @@
       white-space: nowrap;
     }
     .download-panel.collapsed .dl-stats { gap: 8px; }
-    /* 最小化时只保留 进行/成功/失败 等摘要，不显示「排队 N」（收起态空间有限） */
-    .download-panel.collapsed .dl-stats .que { display: none; }
+    /* 最小化时只显示 进行 / 排队 / 成功；失败、取消在展开后显示 */
+    .download-panel.collapsed .dl-stats .err,
+    .download-panel.collapsed .dl-stats .cancelled { display: none; }
     .download-panel .dl-stats .run { color: #d29922; }
     .download-panel .dl-stats .ok { color: #3fb950; }
     .download-panel .dl-stats .err { color: #f85149; }
