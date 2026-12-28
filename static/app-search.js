@@ -1437,19 +1437,24 @@ async function loadDynPage(page, force, trigger) {
 
 
 // 翻页后回到标签栏（全部动态/全部投稿所在行）；标签栏隐藏时回内容区顶部。
+// 卡片图片/分P按钮异步加载会改变高度，下一帧再确认一次落点，避免被浏览器滚动锚定带偏。
 function scrollToPagerTop() {
   try {
-    const content = document.getElementById("content");
-    const tabs = document.getElementById("tabs");
-    const target = (tabs && !tabs.classList.contains("hidden")) ? tabs : content;
-    if (!target) {
-      window.scrollTo(0, 0);
-      return;
-    }
-    const nav = document.querySelector(".navbar");
-    const navH = nav ? nav.getBoundingClientRect().height : 0;
-    target.style.scrollMarginTop = (navH + 8) + "px";
-    target.scrollIntoView({ block: "start", behavior: "auto" });
+    const apply = () => {
+      const content = document.getElementById("content");
+      const tabs = document.getElementById("tabs");
+      const target = (tabs && !tabs.classList.contains("hidden")) ? tabs : content;
+      if (!target) {
+        window.scrollTo(0, 0);
+        return;
+      }
+      const nav = document.querySelector(".navbar");
+      const navH = nav ? nav.getBoundingClientRect().height : 0;
+      target.style.scrollMarginTop = (navH + 8) + "px";
+      target.scrollIntoView({ block: "start", behavior: "auto" });
+    };
+    apply();
+    requestAnimationFrame(apply);
   } catch (e) {}
 }
 

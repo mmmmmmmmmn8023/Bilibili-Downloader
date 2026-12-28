@@ -3269,7 +3269,7 @@
   .dyn-grid .dynamic-card .item-checkbox { width: 14px; height: 14px; }
 }
 
-    #content { scroll-margin-top: 64px; }
+    #content { scroll-margin-top: 64px; overflow-anchor: none; }
 
 
     @media (max-width: 680px){
