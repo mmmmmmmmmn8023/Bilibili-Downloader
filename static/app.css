@@ -1697,6 +1697,22 @@
       border: 1px solid #fb729950;
       font-weight: bold;
     }
+    .dl-item .dl-type-badge {
+      flex: 0 0 auto;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.4;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .dl-item .dl-type-badge.video { background: #fb729930; color: #fb7299; border-color: #fb729960; }
+    .dl-item .dl-type-badge.image { background: #3fb95030; color: #3fb950; border-color: #3fb95060; }
+    .dl-item .dl-type-badge.text { background: #58a6ff30; color: #58a6ff; border-color: #58a6ff60; }
+    .dl-item .dl-type-badge.forward { background: #d2992230; color: #d29922; border-color: #d2992260; }
+    .dl-item .dl-type-badge.charge { background: #e3b34130; color: #e3b341; border-color: #e3b34160; }
+    .dl-item .dl-type-badge.article { background: #a371f730; color: #a371f7; border-color: #a371f760; }
     /* 失败原因明细行 */
     .dl-item .dl-err {
       font-size: 12px;
@@ -1803,6 +1819,10 @@
     .dl-btn.retry { background: #58a6ff30; color: #58a6ff; }
     @media (hover: hover) and (pointer: fine) {
       .dl-btn.retry:hover { background: #58a6ff; color: #fff; }
+    }
+    .dl-btn.delete { background: #f8514930; color: #f85149; }
+    @media (hover: hover) and (pointer: fine) {
+      .dl-btn.delete:hover { background: #f85149; color: #fff; }
     }
     .dl-btn:disabled { opacity: .5; cursor: default; }
     /* 完成 / 操作提示 toast：支持多行（message 用 \n 分行）与语义色。

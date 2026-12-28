@@ -539,6 +539,20 @@ function formatClock(ts) {
 }
 
 
+function taskTypeBadgeHtml(t) {
+  const labels = { video: "投稿视频", dynamic_video: "动态视频", image: "图文", text: "文字", dynamic: "动态", live: "录播" };
+  const label = t.task_label || labels[t.type] || (t.quality === "录播" ? "录播" : "");
+  if (!label) return "";
+  let cls = "";
+  if (label === "投稿视频" || label === "动态视频") cls = "video";
+  else if (label === "图文") cls = "image";
+  else if (label === "文字") cls = "text";
+  else if (label === "专栏") cls = "article";
+  else if (label === "转发") cls = "forward";
+  else if (label === "充电专属") cls = "charge";
+  return `<span class="dl-type-badge ${cls}">${escapeHtml(label)}</span>`;
+}
+
 function statusText(t) {
   // 录播任务（type=live）：downloading 显示「录制中」
   if (t.type === "live" && t.status === "downloading") return "录制中";
@@ -581,8 +595,8 @@ function renderDownloadPanel() {
   // 统计条：进行中 / 排队 / 成功 / 失败（含成功率）
   // 只在数值真变化时写 innerHTML —— 每轮无条件重写会让这块文字闪一下。
   const statsHtml =
-    `<span class="run">进行 ${run}</span>` +
     (queued ? `<span class="que">排队 ${queued}</span>` : "") +
+    `<span class="run">进行 ${run}</span>` +
     `<span class="ok">成功 ${ok}</span>` +
     `<span class="err">失败 ${err}</span>` +
     (cancelled ? `<span class="cancelled">取消 ${cancelled}</span>` : "");
@@ -745,10 +759,7 @@ function updateDlItem(node, id, t) {
     const timeEl = _ref(node, "time");
     if (timeEl) timeEl.textContent = formatClock(t.created_at || t.time || 0);
     const qSlot = _ref(node, "qn");
-    if (qSlot) {
-      const q = t.quality || "";
-      qSlot.innerHTML = q ? `<span class="dl-qn">${escapeHtml(q)}</span>` : "";
-    }
+    if (qSlot) qSlot.innerHTML = taskTypeBadgeHtml(t);
     node.dataset.staticDone = "1";
   }
 
@@ -763,13 +774,19 @@ function updateDlItem(node, id, t) {
   if (aSlot) {
     let want = "none";
     if (["queued", "downloading", "merging", "cancelling", "retrying"].includes(t.status)) want = "cancel";
-    else if (t.status === "error" || t.status === "cancelled") want = "retry";
+    else if (t.status === "error") want = "retry_delete";
+    else if (t.status === "cancelled") want = "retry";
+    else if (t.status === "done" && String(t.message || "").includes("跳过")) want = "delete";
     if (aSlot.dataset.k !== want) {
       aSlot.dataset.k = want;
       if (want === "cancel") {
         aSlot.innerHTML = `<button class="dl-btn cancel" title="取消" onclick='cancelTask(${jsAttr(id)})'><svg class="i"><use href="#ic-x"/></svg></button>`;
       } else if (want === "retry") {
         aSlot.innerHTML = `<button class="dl-btn retry" title="重试" onclick='retryTask(${jsAttr(id)})'><svg class="i"><use href="#ic-refresh"/></svg></button>`;
+      } else if (want === "retry_delete") {
+        aSlot.innerHTML = `<button class="dl-btn retry" title="重试" onclick='retryTask(${jsAttr(id)})'><svg class="i"><use href="#ic-refresh"/></svg></button><button class="dl-btn delete" title="删除失败任务" onclick='removeTask(${jsAttr(id)})'><svg class="i"><use href="#ic-eraser"/></svg></button>`;
+      } else if (want === "delete") {
+        aSlot.innerHTML = `<button class="dl-btn delete" title="删除已跳过任务" onclick='removeTask(${jsAttr(id)})'><svg class="i"><use href="#ic-eraser"/></svg></button>`;
       } else {
         aSlot.innerHTML = "";
       }
@@ -916,6 +933,29 @@ async function retryTask(taskId) {
     }
   } catch (e) {
     showToast("重试请求失败：" + (e && e.message ? e.message : "网络异常"), "err");
+  }
+}
+
+// 删除单条失败任务：只从服务端任务表和本地面板移除，不影响下载历史。
+async function removeTask(taskId) {
+  if (!taskId) return;
+  try {
+    const resp = await fetch("/api/tasks/remove", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ task_id: taskId }),
+    });
+    const d = await resp.json().catch(() => ({}));
+    if (!resp.ok || d.ok === false) {
+      showToast(d.error || ("删除失败：HTTP " + resp.status), "err");
+      return;
+    }
+    delete downloadTasks[taskId];
+    delete taskItemMap[taskId];
+    delete dlTaskVersions[taskId];
+    renderDownloadPanel();
+    kickStatusPoll();
+  } catch (e) {
+    showToast("删除请求失败：" + (e && e.message ? e.message : "网络异常"), "err");
   }
 }
 

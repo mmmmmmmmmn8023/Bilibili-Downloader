@@ -470,9 +470,12 @@ def submit_download(kind, params, task_id=None):
     title = params.get("title", "")
     upname = params.get("username", "未知UP主")
     ttype = params.get("task_type", kind)
+    task_label = (params.get("task_label")
+                  or {"video": "投稿视频", "dynamic_video": "动态视频",
+                      "image": "图文", "text": "文字", "live": "录播"}.get(ttype, "动态"))
     # 写入完整元信息（含 params 供失败重试）
     update_task(task_id, "queued", 0, "排队中...", title=title,
-                upname=upname, task_type=ttype, params=params)
+                upname=upname, task_type=ttype, params=params, task_label=task_label)
     # 先落库再入线程池：宁可多一条待恢复记录，也不要「已提交但重启后查无此人」。
     db.queue_put(task_id, kind, params, title=title, upname=upname, ttype=ttype)
     sem = get_concurrency_semaphore()

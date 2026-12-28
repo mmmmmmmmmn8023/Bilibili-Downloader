@@ -61,6 +61,7 @@ POST_ROUTES = {
     "/api/download/cancel": "_api_cancel_task",
     "/api/download/retry": "_api_retry_task",
     "/api/tasks/clear": "_api_clear_tasks",
+    "/api/tasks/remove": "_api_remove_task",
     "/api/live/start": "_api_live_start",
     "/api/live/stop": "_api_live_stop",
     "/api/live/config": "_api_live_config",

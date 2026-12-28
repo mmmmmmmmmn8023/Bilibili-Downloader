@@ -11,7 +11,7 @@ import threading
 
 from ..core.bindutil import bind_namespace
 
-_NAMES = ('DEFAULT_USER', 'STATE', 'TASK_ACTIVE_STATUS', '_DEFAULT_QN', 'cancel_task', 'clear_cancel', 'db', 'download_tasks', 'get_task', 'load_config', 'snapshot_tasks', 'submit_download', 'tasks_lock', 'update_task')
+_NAMES = ('DEFAULT_USER', 'STATE', 'TASK_ACTIVE_STATUS', '_DEFAULT_QN', 'cancel_task', 'clear_cancel', 'db', 'download_tasks', 'get_task', 'load_config', 'snapshot_tasks', 'submit_download', 'tasks_lock', 'update_task', '_dyn_type_label')
 
 # 活跃任务去重 + 入队的串行化锁：两个并发请求同时通过去重检查后都入队，
 # 会留下两条同目标的任务。只在「再查一次 + submit」这一小段持锁，
@@ -122,6 +122,7 @@ class DownloadMixin:
             "cookie": cookie, "uid": data.get("uid", ""),
             "qn": data.get("qn") or _DEFAULT_QN, "task_type": "video", "page": page or None,
             "dynType": data.get("dynType") or "",
+            "task_label": data.get("task_label") or ("动态视频" if data.get("dynType") == "动态视频" else "投稿视频"),
             "source": data.get("source") or "",          # watchlater / favorites（我的来源归档）
             "self_name": data.get("self_name") or "",     # B站昵称（下载目录顶层，服务端会用登录态权威复核）
             "fav_name": data.get("fav_name") or "",       # 收藏夹名字（仅 favorites 来源，用于二级子目录）
@@ -198,6 +199,7 @@ class DownloadMixin:
             "uid": data.get("uid", ""), "qn": data.get("qn") or _DEFAULT_QN,
             "title": _dyn_title,
             "task_type": type_label, "page": page or None,
+            "task_label": data.get("task_label") or _dyn_type_label(dynamic),
             "user": DEFAULT_USER,                                # 下载归属用户（历史写入与去重都按它）
         }
         with _DL_SUBMIT_LOCK:
@@ -305,3 +307,25 @@ class DownloadMixin:
                          if ((t.get("params") or {}).get("user") or DEFAULT_USER) == _owner
                          and t.get("status") in TASK_ACTIVE_STATUS)
         self._json({"ok": True, "removed": removed, "active_kept": active})
+
+    def _api_remove_task(self, data):
+        """删除单条已结束任务（失败/取消/完成）；进行中的任务拒绝删除。"""
+        task_id = str(data.get("task_id") or "").strip()
+        if not task_id:
+            self._json({"ok": False, "error": "缺少任务 ID"})
+            return
+        with tasks_lock:
+            t = download_tasks.get(task_id)
+            if not t:
+                self._json({"ok": False, "error": "任务不存在"})
+                return
+            _owner = (t.get("params") or {}).get("user") or DEFAULT_USER
+            if _owner != DEFAULT_USER:
+                self._json({"ok": False, "error": "任务不存在"})
+                return
+            if t.get("status") in TASK_ACTIVE_STATUS:
+                self._json({"ok": False, "error": "进行中的任务不能删除"})
+                return
+            download_tasks.pop(task_id, None)
+            clear_cancel(task_id)
+        self._json({"ok": True, "task_id": task_id})
