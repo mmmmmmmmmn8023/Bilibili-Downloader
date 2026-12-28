@@ -1433,6 +1433,10 @@
     @media (hover: hover) and (pointer: fine) {
       .btn-download:hover { background: #2ea043; }
     }
+    .btn-download:not(:disabled):active {
+      background: #1f7a2f;
+      transform: translateY(1px) scale(.97);
+    }
     .btn-download:disabled { opacity: 0.5; cursor: not-allowed; }
     .btn-download.downloading { background: #21262d; border: 1px solid #30363d; }
     .btn-download.done { background: #1f6feb; }
@@ -1506,6 +1510,10 @@
     }
     @media (hover: hover) and (pointer: fine) {
       .btn-download-sm:hover { background: #2ea043; }
+    }
+    .btn-download-sm:not(:disabled):active {
+      background: #1f7a2f;
+      transform: translateY(1px) scale(.97);
     }
     /* 分P 弹窗内容 */
     #pagesModalBody { max-height: 62vh; overflow-y: auto; }

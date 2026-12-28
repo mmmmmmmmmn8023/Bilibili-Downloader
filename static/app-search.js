@@ -1361,13 +1361,8 @@ function renderDynPagination(current, hasMore, loaded, inputId) {
   html += `<button class="page-btn" onclick="loadDynPage(1)" ${current <= 1 ? "disabled" : ""}>« 首页</button>`;
   // 上一页
   html += `<button class="page-btn" onclick="loadDynPage(${current - 1})" ${current <= 1 ? "disabled" : ""}>‹ 上一页</button>`;
-  const tail = hasMore ? "" : "（已全部加载）";
-  const loadedLabel = dynTypeFilter === "全部" ? "已缓冲" : `「${escapeHtml(dynTypeFilter)}」已找到`;
-  // 已全部加载时不显示「每页 N 条」，并加深字体
-  const perPageText = hasMore ? ` · 每页 ${dynPerPage} 条` : "";
   const infoClass = hasMore ? "page-info" : "page-info all-loaded";
-  const estPages = Math.ceil(loaded / dynPerPage);
-  html += `<span class="${infoClass}">第 ${current} 页${perPageText} · ${loadedLabel} ${estPages}页${tail}</span>`;
+  html += `<span class="${infoClass}">第 ${current} 页</span>`;
   // 跳转到指定页
   html += `<input type="number" class="page-input" id="${inputId}" min="1" placeholder="页" onkeydown="if(event.key==='Enter') jumpDynPage('${inputId}')" />`;
   html += `<button class="page-btn" onclick="jumpDynPage('${inputId}')">跳转</button>`;
