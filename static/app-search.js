@@ -1428,7 +1428,7 @@ async function loadDynPage(page, force, trigger) {
     updateSelectAllVisibility(currentTab);
     updateSelectAllCheckbox();
     updateSelectedCount();
-    if (_isBottomPager(trigger)) scrollToContentTop();
+    if (_isBottomPager(trigger)) scrollToPagerTop();
   } catch (e) {
     if (reqSeq !== dynReqSeq) return;
     content.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>加载失败: ${escapeHtml(e.message)}</div></div>`;
@@ -1436,18 +1436,20 @@ async function loadDynPage(page, force, trigger) {
 }
 
 
-// 翻页后回到列表内容顶部；用 scroll-margin-top + scrollIntoView，避免手算页面坐标。
-function scrollToContentTop() {
+// 翻页后回到标签栏（全部动态/全部投稿所在行）；标签栏隐藏时回内容区顶部。
+function scrollToPagerTop() {
   try {
     const content = document.getElementById("content");
-    if (!content) {
+    const tabs = document.getElementById("tabs");
+    const target = (tabs && !tabs.classList.contains("hidden")) ? tabs : content;
+    if (!target) {
       window.scrollTo(0, 0);
       return;
     }
     const nav = document.querySelector(".navbar");
     const navH = nav ? nav.getBoundingClientRect().height : 0;
-    content.style.scrollMarginTop = (navH + 8) + "px";
-    content.scrollIntoView({ block: "start", behavior: "auto" });
+    target.style.scrollMarginTop = (navH + 8) + "px";
+    target.scrollIntoView({ block: "start", behavior: "auto" });
   } catch (e) {}
 }
 
@@ -1473,7 +1475,7 @@ async function loadVideoPage(page) {
     content.innerHTML = renderVideos(currentData.videos);
     refreshSelectAllVisibility(content);
     updateSelectAllCheckbox();
-    scrollToContentTop();
+    scrollToPagerTop();
     return;
   }
 
@@ -1524,7 +1526,7 @@ async function loadVideoPage(page) {
     refreshSelectAllVisibility(content);
     // 更新全选框状态
     updateSelectAllCheckbox();
-    scrollToContentTop();
+    scrollToPagerTop();
   } catch (e) {
     if (reqSeq !== videoReqSeq) return;
     // 4) 网络异常：保留当前页，显示可重试提示（不回退）
