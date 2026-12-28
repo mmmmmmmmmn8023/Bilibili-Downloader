@@ -1264,6 +1264,8 @@ function renderDynamics(dynamics) {
       // 视频动态支持分P（懒加载，仅多P才显示按钮）
       const pagesBtn = (d.type === "video" && d.id && d.bvid)
         ? `<button class="btn-pages" style="display:none" data-bvid="${escapeAttr(d.bvid)}" data-kind="d" data-key="${escapeAttr(d.id)}" onclick='openPagesModal("d",${jsAttr(d.id)},${jsAttr(d.bvid)})'>分P</button>` : "";
+      const timeStr = d.time_str || "";
+      const shortTimeStr = timeStr ? timeStr.slice(0, 10) : "";
 
       return `
       <div class="card dynamic-card ${selectedDynamics.has(d.id) ? "selected" : ""}" data-dyid="${escapeAttr(d.id)}" data-bvid="${escapeAttr(d.bvid || '')}">
@@ -1271,7 +1273,7 @@ function renderDynamics(dynamics) {
           ${checkbox}
           ${d.pinned ? `<span class="dy-pinned">置顶</span>` : ""}
           <span class="dy-type ${dyTypeCls}">${escapeHtml(typeLabel)}</span>
-          <span class="dy-time">${escapeHtml(d.time_str || "")}</span>
+          <span class="dy-time" title="${escapeAttr(timeStr)}"><span class="dy-time-full">${escapeHtml(timeStr)}</span><span class="dy-time-compact">${escapeHtml(shortTimeStr)}</span></span>
         </div></div>
         <!-- 标题区始终渲染：它固定占两行高度，是各卡封面图竖向对齐的基准。
              若在「无标题无正文」时跳过这个容器，该卡封面会整体上移约 41px，
