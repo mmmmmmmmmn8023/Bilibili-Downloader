@@ -116,6 +116,7 @@ _CONFIG_WRITABLE_KEYS = frozenset({
     # 自动监控
     "auto_uids", "auto_cutoff_date", "auto_schedule_enabled", "auto_interval",
     "auto_cooldown_minutes",
+    "auto_batch_limit",
     # 直播录制（liverecord.normalize_config 负责取值收敛）
     "live_record_enabled", "live_qn", "live_segment_minutes",
     "live_reconnect_delay", "live_max_retry",

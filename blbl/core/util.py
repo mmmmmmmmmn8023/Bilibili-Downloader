@@ -48,6 +48,7 @@ BACKUP_CONFIG_KEYS = (
     "speed_limit", "proxy", "download_types", "ffmpeg_timeout", "insecure_tls",
     "auto_uids", "auto_cutoff_date", "auto_schedule_enabled", "auto_interval",
     "auto_cooldown_minutes",
+    "auto_batch_limit",
     "live_record_enabled", "live_qn", "live_segment_minutes",
     "live_reconnect_delay", "live_max_retry",
     "fav_ups", "sessdata", "bili_jct", "wecom_webhook",

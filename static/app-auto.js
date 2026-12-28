@@ -72,9 +72,11 @@ async function loadAutoData() {
       sel.disabled = !(cfg.auto_schedule_enabled || false);
       sel.value = String(cfg.auto_interval || 1800);
     }
-    // 同步高级设置：风控冷却 / 完成通知（分P集数上限已统一到下载设置）
+    // 同步高级设置：风控冷却 / 每轮最多提交 / 完成通知
     const cd = document.getElementById("autoCooldown");
     if (cd) cd.value = cfg.auto_cooldown_minutes && String(cfg.auto_cooldown_minutes) !== "0" ? cfg.auto_cooldown_minutes : "";
+    const bl = document.getElementById("autoBatchLimit");
+    if (bl) bl.value = cfg.auto_batch_limit == null ? 5 : cfg.auto_batch_limit;
     const nu = document.getElementById("autoNotifyUrls");
     if (nu) nu.value = cfg.wecom_webhook || "";
     // 查询最新状态（未下载数量角标）。
@@ -481,11 +483,18 @@ async function saveAutoInterval() {
     if (!r.ok || d.ok === false) showToast(d.error || "保存检查间隔失败");
   } catch (e) { showToast("保存检查间隔失败：" + e.message); }
 }
-// 保存自动化高级设置：风控冷却 / 完成通知 企业微信 webhook（分P集数上限已统一到下载设置）
+// 保存自动化高级设置：风控冷却 / 每轮最多提交 / 完成通知 企业微信 webhook
 async function saveAutoAdvanced() {
   const cdEl = document.getElementById("autoCooldown");
+  const blEl = document.getElementById("autoBatchLimit");
   const nuEl = document.getElementById("autoNotifyUrls");
   const cooldown = cdEl && cdEl.value ? Math.max(0, parseInt(cdEl.value, 10) || 0) : 0;
+  const batchLimit = blEl && blEl.value.trim() !== "" ? parseInt(blEl.value, 10) : 5;
+  if (!(batchLimit >= 1 && batchLimit <= 50)) {
+    showToast("每轮最多提交需为 1~50 个");
+    if (blEl) { try { blEl.focus(); } catch (e) {} }
+    return;
+  }
   const wecom_webhook = nuEl ? (nuEl.value || "").trim() : "";
   try {
     // 监控列表（auto_uids）也在这里一并提交：勾选/反选/移除/加录播 都只改内存，
@@ -495,6 +504,7 @@ async function saveAutoAdvanced() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         auto_cooldown_minutes: cooldown,
+        auto_batch_limit: batchLimit,
         wecom_webhook,
         auto_uids: autoUpList,
       }),

@@ -47,6 +47,8 @@ AUTO_ROUTINE_MAX_BATCHES = 2
 # 单 UP 主自动检查连续失败计数（用于风控冷却退避，见 _auto_download_up）
 _auto_fail_count = {}
 _auto_fail_time = {}
+# 每轮达到提交上限时，下一轮从下一个 UP 主开始，避免固定顺序永远只轮到前面的 UP。
+_auto_round_rotation = 0
 
 
 def _safe_auto_interval(cfg):
@@ -60,6 +62,20 @@ def _safe_auto_interval(cfg):
         except Exception:
             pass
         return DEFAULT_AUTO_INTERVAL
+
+
+def _safe_auto_batch_limit(cfg):
+    """安全解析每轮最多提交数（1~50，默认 5）。"""
+    raw = cfg.get("auto_batch_limit", 5)
+    if isinstance(raw, bool):
+        return 5
+    try:
+        v = int(raw if raw is not None and raw != "" else 5)
+    except Exception:
+        return 5
+    return max(1, min(50, v))
+
+
 def _sanitize_auto_uids(uids):
     """清洗监控列表：只保留数字 UID、去重保序、忽略空项/畸形结构。
 
@@ -128,6 +144,7 @@ def _do_auto_check(label="定时检查", force_full=False):
     label: 日志前缀（"手动检查"/"定时检查"）。
     """
 
+    global _auto_round_rotation
     if not _auto_check_lock.acquire(timeout=300):
         auto_log("上一次自动化检查仍在执行（超过 5 分钟），跳过本次", "warn")
         return
@@ -142,6 +159,13 @@ def _do_auto_check(label="定时检查", force_full=False):
         if not uids:
             auto_log("监控列表为空或全部无效，跳过检查")
             return
+        batch_limit = _safe_auto_batch_limit(cfg)
+        # 轮换起始 UP：达到每轮提交上限时，下一轮从下一个 UP 开始。
+        if uids:
+            _start = _auto_round_rotation % len(uids)
+            _auto_round_rotation = (_start + 1) % len(uids)
+            if _start:
+                uids = uids[_start:] + uids[:_start]
         # 已暂停（上次检测到登录失效）：定时检查不再发任何请求；
         # 手动检查允许执行，用于确认登录已恢复（恢复成功后自动清暂停标记）
         if cfg.get("auto_pause_reason") and label != "手动检查":
@@ -171,6 +195,7 @@ def _do_auto_check(label="定时检查", force_full=False):
             _auto_resume()
         seen = set()
         total_new = 0
+        submitted_this_round = 0
         # 定时快速检查是常态（每 5 分钟一轮）：逐 UP 的「无新内容」日志一天上万行、
         # 没有信息增量。只在有新增/异常时逐条记录，其余合并成一行汇总。
         quiet = (label == "定时检查") and not force_full
@@ -186,12 +211,19 @@ def _do_auto_check(label="定时检查", force_full=False):
                 uid = u.get("uid", "")
                 uname = u.get("name", uid)
             if uid:
+                if submitted_this_round >= batch_limit:
+                    break
                 up_count += 1
                 if not quiet:
                     auto_log(f"{label} {uname}({uid})")
-                total_new += _auto_download_up(
+                got = _auto_download_up(
                     api, uid, uname, seen, force_full=force_full,
-                    quiet=quiet, summary=up_summary)
+                    quiet=quiet, summary=up_summary,
+                    submit_budget=batch_limit - submitted_this_round)
+                total_new += got
+                submitted_this_round += got
+        if submitted_this_round >= batch_limit:
+            auto_log(f"{label}本轮达到提交上限 {batch_limit} 条，剩余内容下一轮继续")
         # 直播录制：检查完动态后，顺带过一遍「勾了录直播」的监控 UP。
         # 放在同一轮里做，复用已有检查周期，不额外增加调度链；
         # 独立 try —— 直播接口/ffmpeg 出错不能影响动态检查的结果与通知。
@@ -616,8 +648,11 @@ def _auto_submit_one(d, dtype, label, uid, uname, cookie, max_pages, seen, stat=
     return _auto_record_submit(_auto_submit("dynamic", params), label, str(did), stat)
 
 
-def _auto_process_batch(dyns, cfg, cutoff_end, types, uid, uname, cookie, max_pages, seen):
-    """处理一批动态：返回 (sub_new, passed_filter, all_older_than_cutoff, submit_failed, stats)。"""
+def _auto_process_batch(dyns, cfg, cutoff_end, types, uid, uname, cookie, max_pages, seen, submit_budget=None):
+    """处理一批动态：返回 (sub_new, passed_filter, all_older_than_cutoff, submit_failed, stats)。
+
+    submit_budget: 本轮剩余可提交数量；达到后把剩余内容留给下一轮。
+    """
     all_older_than_cutoff = False
     if cutoff_end is not None and dyns:
         _times = [int(d.get("timestamp") or 0) for d in dyns]
@@ -626,7 +661,7 @@ def _auto_process_batch(dyns, cfg, cutoff_end, types, uid, uname, cookie, max_pa
     passed_filter = False
     sub_new = 0
     submit_stat = {"failed": 0}
-    stats = {"downloaded": 0, "disabled_type": 0, "old_date": 0, "no_ts": 0, "blocked": 0}
+    stats = {"downloaded": 0, "disabled_type": 0, "old_date": 0, "no_ts": 0, "blocked": 0, "hit_limit": False}
     _perm_failed = _auto_permanent_fail_keys()
     # 批量查重：整批一次 SQL 取代逐条 is_downloaded（每批最多几十条，少几十次连接）
     dyids = [str(d.get("id")) for d in dyns if d.get("id")]
@@ -673,6 +708,9 @@ def _auto_process_batch(dyns, cfg, cutoff_end, types, uid, uname, cookie, max_pa
             stats["blocked"] += 1
             continue
         # --- 提交下载 ---
+        if submit_budget is not None and sub_new >= submit_budget:
+            stats["hit_limit"] = True
+            break
         # 用真实提交结果计数：失败/重复/已存在不算「本次新增」
         sub_new += _auto_submit_one(d, dtype, label, uid, uname, cookie, max_pages, seen, submit_stat)
     stats["failed"] = int(submit_stat.get("failed") or 0)
@@ -697,11 +735,12 @@ def _merge_up_summary(summary):
     return parts
 
 
-def _auto_download_up(api, uid, uname, seen=None, force_full=False, quiet=False, summary=None):
+def _auto_download_up(api, uid, uname, seen=None, force_full=False, quiet=False, summary=None, submit_budget=None):
     """自动下载UP主的最新内容（遵循下载类型设置）。
     逐批检查，遇到全部已下载的批就停止，不继续向后翻。
     seen: 本次检查的去重集合（跨UP主共享）。
     quiet/summary: 定时快速检查时不再逐 UP 记录「无新内容」，改为把计数交给调用方合并输出。
+    submit_budget: 本轮剩余可提交数量；达到后停止该 UP 的继续扫描。
     """
     if seen is None:
         seen = set()
@@ -723,6 +762,8 @@ def _auto_download_up(api, uid, uname, seen=None, force_full=False, quiet=False,
 
         offset = ""
         total_new = 0
+        remaining_budget = submit_budget
+        limit_hit = False
         empty_batch_count = 0  # 连续空批计数，稳定后停止
         total_disabled = 0
         total_old = 0
@@ -744,12 +785,20 @@ def _auto_download_up(api, uid, uname, seen=None, force_full=False, quiet=False,
 
             empty_batch_count = 0
             sub_new, passed_filter, all_older_than_cutoff, submit_failed, bstat = _auto_process_batch(
-                dyns, cfg, cutoff_end, types, uid, uname, cookie, max_pages, seen)
+                dyns, cfg, cutoff_end, types, uid, uname, cookie, max_pages, seen,
+                submit_budget=remaining_budget)
             total_new += sub_new
+            if remaining_budget is not None:
+                remaining_budget = max(0, int(remaining_budget) - sub_new)
             total_disabled += int(bstat.get("disabled_type") or 0)
             total_old += int(bstat.get("old_date") or 0)
             total_downloaded += int(bstat.get("downloaded") or 0)
             total_blocked += int(bstat.get("blocked") or 0)
+
+            if bstat.get("hit_limit"):
+                limit_hit = True
+                auto_log(f"{uname}({uid}): 本轮达到提交上限，已提交 {total_new} 条，剩余内容下一轮继续")
+                break
 
             # 整批扫完：若本批「有通过过滤的动态、且全部已下载」，则后续批次更老 -> 提前停止。
             # 注意判据是 passed_filter（而非“有提交下载”）—— 即便本批全因去重/已下载被跳过，
@@ -798,7 +847,7 @@ def _auto_download_up(api, uid, uname, seen=None, force_full=False, quiet=False,
         # 成功扫完（无论是否有新内容都算本次成功），清除该 UP 失败计数
         _auto_fail_count[uid] = 0
         _auto_fail_time.pop(uid, None)
-        if full_scan and cutoff_date:
+        if full_scan and cutoff_date and not limit_hit:
             try:
                 db.auto_scan_set(uid, cutoff_date, time.time())
             except Exception:

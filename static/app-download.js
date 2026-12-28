@@ -36,7 +36,7 @@ function getFolderDynType(v) {
 }
 
 // 冻结当前 UP 主上下文（名称 / UID / 视频列表快照）。
-// 「批量下载」「下载 UP 全部」这类任务会跨多次 await 提交，期间用户可能切到
+// 「批量下载」「下载全部」这类任务会跨多次 await 提交，期间用户可能切到
 // 另一个 UP 主并改写 currentData；如果每次提交都重读 currentData，会把后几条
 // 任务错标成新 UP 主（目录、历史、任务列表的 UP 名/UID 全跟着变）。
 function snapshotOwner() {
@@ -556,10 +556,8 @@ async function batchDownload() {
   updateSelectedCount();
 }
 
-// ==================== 下载 UP 全部（分批 100 条，逐次推进）====================
-// 按钮文案固定为「下载 UP 全部」，点开弹窗让你选范围（全部 / 单一类型）。
-// 这样按钮名不会与 Tab 名「全部动态」里的"全部"撞语义 ——
-// 按钮上的"全部"指"这个 UP 的全部"，范围取舍交给弹窗，点之前一目了然。
+// ==================== 下载全部（分批 100 条，逐次推进）====================
+// 按钮文案为「下载全部」；点开弹窗按「下载全部 · UP昵称」展示范围选择。
 
 // 打开范围选择弹窗：只列出「下载设置里允许的类型」+「全部」。
 function downloadAllDynamics() {
@@ -569,6 +567,11 @@ function downloadAllDynamics() {
   }
   const group = document.getElementById("dlAllScopeGroup");
   if (!group) return;
+  const titleEl = document.getElementById("dlAllModalTitle");
+  if (titleEl) {
+    const upName = (currentData && currentData.user && currentData.user.name) ? String(currentData.user.name) : "UP主";
+    titleEl.innerHTML = '<svg class="i"><use href="#ic-folder"/></svg>下载全部 · ' + escapeHtml(upName);
+  }
   const types = _dlTypes();
   // 「全部」始终可选；单类型只展示下载设置允许的那些，
   // 避免用户选了某类型后才发现被禁用（那是"看起来能点、点了没用"）。
@@ -688,7 +691,7 @@ async function downloadAllByScope(scope) {
     return;
   }
   const okStart = await askConfirm({
-    title: "下载 UP 全部",
+    title: "下载全部 · " + owner.name,
     message: `将下载该UP的${scopeText}共 ${todo.length} 条未下载内容，确认开始？`,
     lines: skipped > 0 ? [`其中 ${skipped} 条会按「下载设置」被跳过`] : [],
     foot: "这批任务会进入下载队列，可在右侧「下载任务」里查看进度。",

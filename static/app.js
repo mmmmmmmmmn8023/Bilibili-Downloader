@@ -127,7 +127,7 @@ window.fetch = async function (url, options) {
   const method = String((opts && opts.method) || "GET").toUpperCase();
   const isApiGet = path.indexOf("/api/") === 0 && (method === "GET" || method === "HEAD");
   // 后端重启/部署期间 nginx 会返回 502/503/504（HTML 错误页）或连接被拒。GET 请求短暂重试，
-  // 避免正在翻页/「下载 UP 全部」时直接中断；POST 不自动重试以免重复提交。
+  // 避免正在翻页/「下载全部」时直接中断；POST 不自动重试以免重复提交。
   const retryDelays = isApiGet ? [600, 1200, 1800, 2400, 3000] : [];
   let resp = null;
   for (let attempt = 0; attempt <= retryDelays.length; attempt++) {

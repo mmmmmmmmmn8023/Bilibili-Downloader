@@ -26,6 +26,19 @@ _DL_INT_RULES = (
 )
 
 
+def _valid_auto_batch_limit(value):
+    """每轮最多提交数：1~50 的整数；非法返回 None。"""
+    if isinstance(value, bool):
+        return None
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not v.is_integer() or v < 1 or v > 50:
+        return None
+    return int(v)
+
+
 def _clean_download_settings(mapping):
     """校验并规范化下载设置（只处理出现的键）。返回 (cleaned, [(key, msg), ...])。"""
     out = dict(mapping or {})
@@ -264,6 +277,13 @@ class ConfigMixin:
                         incoming["auto_cutoff_date"] = _cd
                 else:
                     incoming["auto_cutoff_date"] = ""
+            if "auto_batch_limit" in incoming:
+                _bl = _valid_auto_batch_limit(incoming.get("auto_batch_limit"))
+                if _bl is None:
+                    incoming.pop("auto_batch_limit", None)
+                    skipped.append("忽略非法 auto_batch_limit")
+                else:
+                    incoming["auto_batch_limit"] = _bl
             if incoming:
                 ok, _cfg = db.update_config(lambda c: dict(c, **incoming))
                 if ok:
@@ -507,6 +527,12 @@ class ConfigMixin:
                     self._json({"error": "起始日期格式应为 YYYY-MM-DD", "field": "auto_cutoff_date"}, 400)
                     return
             data["auto_cutoff_date"] = _cd
+        if "auto_batch_limit" in data:
+            _bl = _valid_auto_batch_limit(data.get("auto_batch_limit"))
+            if _bl is None:
+                self._json({"error": "每轮最多提交必须为 1~50 的整数", "field": "auto_batch_limit"}, 400)
+                return
+            data["auto_batch_limit"] = _bl
         # 读-改-写放在 db 的同一把文件锁内：并发保存不再互相覆盖
         def _apply(cfg):
             cfg.update(data)
