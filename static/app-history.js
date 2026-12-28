@@ -929,7 +929,9 @@ async function retryTask(taskId) {
       // 继承旧的 任务→项目 映射，便于下载成功后标记。
       // 没有旧映射时不要塞占位 {type:"?", id:""}：那会让轮询误以为已映射，
       // 跳过「无映射任务完成后重拉已下载索引」的分支，卡片永远不刷新
-      if (taskItemMap[taskId]) taskItemMap[d.task_id] = taskItemMap[taskId];
+      if (taskItemMap[taskId]) {
+        taskItemMap[d.task_id] = Object.assign({}, taskItemMap[taskId], { done: false });
+      }
       // 轮询常驻且空闲间隔 10 秒，点重试后必须立刻拉一次，否则新任务最多等 10 秒才出现
       startPolling();
       kickStatusPoll();
@@ -1014,7 +1016,8 @@ try {
 
 function syncDownloadPanelAria() {
   const p = document.getElementById("downloadPanel");
-  if (p) p.setAttribute("aria-expanded", p.classList.contains("collapsed") ? "false" : "true");
+  const h = p ? p.querySelector(".panel-header") : null;
+  if (h) h.setAttribute("aria-expanded", p.classList.contains("collapsed") ? "false" : "true");
 }
 
 // 页面初始 HTML 写死 collapsed；若上次用户手动展开过（localStorage=0），启动时恢复展开。

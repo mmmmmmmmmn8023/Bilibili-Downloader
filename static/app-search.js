@@ -10,6 +10,8 @@ let searchSeq = 0;      // 搜索请求序号：快速连续搜索时丢弃过�
 // 从输入里提取 UID：纯数字，或 space.bilibili.com/123 之类的主页链接。
 // 规则必须与服务端 BilibiliAPI.parse_uid 保持一致，否则前端放行、后端报错。
 async function doSearch() {
+  // 先清掉上一次防抖，再校验输入；否则清空输入后旧的定时器仍会执行旧查询。
+  if (_searchTimer) { clearTimeout(_searchTimer); _searchTimer = null; }
   const input = document.getElementById("searchInput");
   const query = input.value.trim();
   if (!query) {
@@ -18,7 +20,6 @@ async function doSearch() {
   }
   // 不再强制要求 UID / 链接格式：不是这两种就按「昵称」搜索。
   // 原来这里直接拦下来提示"只能填 UID 或主页链接"，把按名字找人的需求挡在门外。
-  if (_searchTimer) clearTimeout(_searchTimer);
   const btn = document.getElementById("searchBtn");
   btn.disabled = true;
   btn.textContent = "...";
@@ -80,6 +81,19 @@ function fmtCount(n) {
 // 不走 UP 主搜索流程：没有 UP 主信息、没有动态/分页，只把输入里的 BV 逐个取信息展示，
 // 每张卡都能直接下载（复用 downloadVideo，与其它入口完全一致）。
 let bvResultVideos = [];   // 当前 BV 结果集的镜像，供勾选/下载回调按 bvid 查找
+
+// 新搜索/链接解析开始：立即作废旧翻页请求并清掉 UP 主上下文，
+// 避免旧分页响应覆盖新页面、分页提示残留、以及“收藏当前”仍指向旧 UP 主。
+function _invalidatePendingPager() {
+  dynReqSeq++;
+  videoReqSeq++;
+  _setPagerLoading(false);
+  _setPagerControlsDisabled(document.getElementById("content"), false);
+  currentData = null;
+  currentUid = "";
+  if (typeof updateFavUpAddBtn === "function") updateFavUpAddBtn();
+  if (typeof syncMonitorBtn === "function") syncMonitorBtn();
+}
 
 async function showVideosByBvids(bvids) {
   const btn = document.getElementById("searchBtn");
@@ -280,6 +294,7 @@ async function showResolvedLinks(bvids, dynamics, errors, seq) {
 }
 
 async function searchByQuery(query) {
+  _invalidatePendingPager();
   // 短链 / av号 / 动态链接 → 走后端解析（可混含 BV，也会一并解析）
   if (isLinkLikeQuery(query)) {
     await showLinksByQuery(query);
@@ -399,15 +414,28 @@ function readLocalFavUps() {
   }
 }
 
+// 常用UP主淘汰：优先移除 added_at 最早加入的；老数据没有时间戳时按原顺序从前淘汰。
+function _trimFavUps(list) {
+  if (!Array.isArray(list) || list.length <= FAV_UP_LIMIT) return list;
+  const dropCount = list.length - FAV_UP_LIMIT;
+  const dropIdx = list.map((u, idx) => ({ idx, ts: Number(u.added_at) || 0 }))
+    .sort((a, b) => a.ts - b.ts || a.idx - b.idx)
+    .slice(0, dropCount)
+    .map((x) => x.idx);
+  const drop = new Set(dropIdx);
+  return list.filter((_, idx) => !drop.has(idx));
+}
+
 function normalizeFavUps(arr) {
-  return (Array.isArray(arr) ? arr : [])
+  const out = (Array.isArray(arr) ? arr : [])
     .filter((u) => u && String(u.uid || "").trim())
     .map((u) => ({
       uid: String(u.uid),
       name: u.name || ("UID:" + u.uid),
       face: /^https?:\/\//i.test(u.face || "") ? u.face : "",
-    }))
-    .slice(-FAV_UP_LIMIT);
+      added_at: Number(u.added_at) || 0,
+    }));
+  return _trimFavUps(out);
 }
 
 function loadFavUps() {
@@ -482,6 +510,12 @@ function renderFavUps() {
   if (!box) return;
   if (!favUps.length) {
     box.innerHTML = `<span class="fav-up-empty">还没有收藏的UP主，搜索后点「收藏当前」即可加入</span>`;
+    const moreEmpty = document.getElementById("favUpMore");
+    if (moreEmpty) {
+      moreEmpty.classList.remove("visible", "expanded");
+      moreEmpty.textContent = "更多";
+      moreEmpty.setAttribute("aria-expanded", "false");
+    }
     updateFavUpAddBtn();
     if (typeof refreshSelfFavButtons === "function") refreshSelfFavButtons();
     return;
@@ -562,19 +596,21 @@ function addUp(uid, name, face) {
   // 去重（按 uid）
   favUps = favUps.filter((x) => String(x.uid) !== uid);
   // 已收藏过 → 置顶（放到数组开头，列表顶部）；新收藏 → 置底（数组末尾）
-  const entry = { uid, name: name || ("UID:" + uid), face: face || "" };
+  const entry = { uid, name: name || ("UID:" + uid), face: face || "", added_at: Date.now() };
   if (existed) {
     favUps.unshift(entry);
   } else {
     favUps.push(entry);
   }
-  // 超出上限时裁掉最旧的。以前这里是纯静默截断：用户看到「收藏成功」，
-  // 却不知道列表顶部某个 UP 被挤掉了（也是一种"移除"，同样需要告知）。
+  // 超出上限时按 added_at 淘汰最早加入的，不能直接掐掉数组头部
+  // （重新置顶的作者会被 unshift 到头部，直接截头部会误删刚置顶的那位）。
   let evicted = "";
   if (favUps.length > FAV_UP_LIMIT) {
-    const dropped = favUps.slice(0, favUps.length - FAV_UP_LIMIT);
+    const before = favUps.slice();
+    favUps = _trimFavUps(favUps);
+    const kept = new Set(favUps.map((x) => String(x.uid)));
+    const dropped = before.filter((x) => !kept.has(String(x.uid)));
     evicted = dropped.map((x) => x.name || ("UID:" + x.uid)).join("、");
-    favUps = favUps.slice(-FAV_UP_LIMIT);  // 最多保留 30 个，保留最新的末尾 30 个
   }
   persistFavUps();
   renderFavUps();
@@ -1442,7 +1478,10 @@ async function loadDynPage(page, force, trigger) {
     const resp = await fetch(url);
     const data = await resp.json();
     // 竞态保护：期间又点了别的页/切了筛选/换了 UP 主，丢弃过期响应
-    if (reqSeq !== dynReqSeq || uidAtReq !== currentUid || filterAtReq !== dynTypeFilter) return;
+    if (reqSeq !== dynReqSeq || uidAtReq !== currentUid || filterAtReq !== dynTypeFilter) {
+      if (reqSeq === dynReqSeq) _setPagerLoading(false);
+      return;
+    }
     if (data.error) {
       _setPagerLoading(false);
       _setPagerControlsDisabled(content, false);

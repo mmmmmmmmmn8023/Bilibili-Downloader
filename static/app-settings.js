@@ -461,7 +461,7 @@ async function loadSyncStatus(fillForm) {
     if (fillForm) {
       if (g("syncEnabled")) g("syncEnabled").checked = !!cfg.enabled;
       if (g("syncRemoteDir")) g("syncRemoteDir").value = cfg.remote_dir || "bilibili";
-      if (g("syncSettle")) g("syncSettle").value = cfg.settle_seconds || 300;
+      if (g("syncSettle")) g("syncSettle").value = (cfg.settle_seconds === undefined || cfg.settle_seconds === null) ? 300 : cfg.settle_seconds;
       if (g("syncInterval")) g("syncInterval").value = cfg.interval_seconds || 60;
       if (g("syncSpeedLimit")) g("syncSpeedLimit").value = (cfg.upload_speed_limit === undefined || cfg.upload_speed_limit === null) ? 0 : cfg.upload_speed_limit;
       // 上传时段：拆成起/止两个 time 选择框（空 = 全天）
@@ -531,6 +531,7 @@ async function loadSyncStatus(fillForm) {
       // 失败 / 待传 只有大于 0 才显示；已同步始终显示
       {
         const parts = [`已同步 ${c.done || 0}`];
+        if (Number(c.skipped || 0) > 0) parts.push(`跳过 ${c.skipped}`);
         const failed = Number(c.failed || 0);
         const pending = Number(c.pending || 0);
         if (failed > 0) parts.push(`失败 ${failed}`);
@@ -565,7 +566,7 @@ async function loadSyncStatus(fillForm) {
       if (!list.length) recent.appendChild(_syncLine("暂无同步记录"));
       list.slice(0, 5).forEach(it => {
         const err = it.error ? " · " + it.error : "";
-        const st = it.status === "done" ? "done" : (it.status === "failed" ? "failed" : "running");
+        const st = (it.status === "done" || it.status === "skipped") ? "done" : (it.status === "failed" ? "failed" : "running");
         recent.appendChild(_syncLine(it.name + " · " + _fmtSize(it.size) + err,
           it.status === "failed" ? "sync-bad" : "", st));
       });
@@ -639,7 +640,10 @@ async function saveSyncConfig() {
   const payload = {
     enabled: !!(g("syncEnabled") && g("syncEnabled").checked),
     remote_dir: g("syncRemoteDir") ? g("syncRemoteDir").value.trim() : "",
-    settle_seconds: g("syncSettle") ? (parseInt(g("syncSettle").value, 10) || 300) : 300,
+    settle_seconds: g("syncSettle") ? (function () {
+      const n = parseInt(g("syncSettle").value, 10);
+      return Number.isFinite(n) ? Math.max(0, Math.min(3600, n)) : 300;
+    })() : 300,
     interval_seconds: g("syncInterval") ? (parseInt(g("syncInterval").value, 10) || 60) : 60,
     upload_speed_limit: g("syncSpeedLimit") ? Math.max(0, Math.min(102400, parseInt(g("syncSpeedLimit").value, 10) || 0)) : 0,
     upload_window: _readSyncWindow(),

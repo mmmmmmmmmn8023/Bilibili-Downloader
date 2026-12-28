@@ -92,8 +92,15 @@ async function loadAutoData() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ uids: autoUpList }),
         });
-        autoStatus = await sr.json();
-        autoStatusAt = Date.now();
+        const st = sr.ok ? await sr.json().catch(() => ({})) : {};
+        if (!sr.ok || !st || st.error) {
+          // 412/登录失败/风控不能当成“暂无新内容”缓存 5 分钟
+          autoStatus = {};
+          autoStatusAt = 0;
+        } else {
+          autoStatus = st;
+          autoStatusAt = Date.now();
+        }
       }
     } else {
       autoStatus = {};
@@ -336,6 +343,11 @@ function renderAutoList() {
   if (!autoUpList.length) {
     el.innerHTML = `<div class="live-empty">暂无监控 UP 主。在上方输入 UID 或主页链接添加。</div>`;
     renderAutoStatusBox(0, 0);
+    const moreBtn = document.getElementById("autoUpMore");
+    if (moreBtn) {
+      moreBtn.classList.remove("visible");
+      moreBtn.textContent = "更多";
+    }
     return;
   }
   let newTotal = 0;
@@ -449,7 +461,7 @@ async function toggleAutoSchedule() {
   const enabled = toggle ? toggle.checked : false;
   if (sel) sel.disabled = !enabled;
   // 顶部胶囊要立刻反映"已开启/已关闭"，否则要点开弹窗才更新
-  renderAutoStatusBox(autoUpList.length, 0);
+  renderAutoStatusBox(autoUpList.length, autoNewTotal());
   try {
     const r = await fetch("/api/config", {
       method: "POST",
@@ -460,13 +472,13 @@ async function toggleAutoSchedule() {
     if (!r.ok || d.ok === false) {
       if (toggle) toggle.checked = !enabled;
       if (sel) sel.disabled = enabled;
-      renderAutoStatusBox(autoUpList.length, 0);
+      renderAutoStatusBox(autoUpList.length, autoNewTotal());
       showToast(d.error || "保存定时检查开关失败", "err");
     }
   } catch (e) {
     if (toggle) toggle.checked = !enabled;
     if (sel) sel.disabled = enabled;
-    renderAutoStatusBox(autoUpList.length, 0);
+    renderAutoStatusBox(autoUpList.length, autoNewTotal());
     showToast("保存定时检查开关失败：" + e.message, "err");
   }
 }

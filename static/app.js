@@ -106,8 +106,10 @@ window.fetch = async function (url, options) {
   let path = "";
   try { path = new URL(String(url), location.href).pathname; } catch (e) {}
   let opts = options;
+  let sentToken = "";
   if (path.indexOf("/api/") === 0) {
     const tok = _apiToken();
+    sentToken = tok;
     if (tok) {
       opts = opts || {};
       const h = new Headers(opts.headers || {});
@@ -162,12 +164,17 @@ window.fetch = async function (url, options) {
   }
   // token 失效/未登录：清 token 并弹登录门，避免把 401 响应当正常数据处理。
   // /api/login 自身的 401 是「账号或密码错误」，由 submitLogin 显示错误，不弹登录门。
-  if (resp.status === 401 && path.indexOf("/api/login") === -1) {
-    try { localStorage.removeItem("bili_token_input"); } catch (e) {}
-    try { document.getElementById("loginOverlay").classList.add("show"); } catch (e) {}
-    return new Response(JSON.stringify({ error: "登录已失效，请重新登录" }), {
-      status: 401, headers: { "Content-Type": "application/json" }
-    });
+  if (resp.status === 401 && path.indexOf("/api/login") === -1
+      && path.indexOf("/api/change_password") === -1) {
+    const curToken = _apiToken();
+    // 若请求发出时用的旧 token，期间已经改密/重新登录换了新 token，不要把新 token 清掉。
+    if (!curToken || curToken === sentToken) {
+      try { localStorage.removeItem("bili_token_input"); } catch (e) {}
+      try { document.getElementById("loginOverlay").classList.add("show"); } catch (e) {}
+      return new Response(JSON.stringify({ error: "登录已失效，请重新登录" }), {
+        status: 401, headers: { "Content-Type": "application/json" }
+      });
+    }
   }
   if (gated && resp.status === 412) {
     try {

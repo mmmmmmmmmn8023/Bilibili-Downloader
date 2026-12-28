@@ -11,14 +11,16 @@ document.addEventListener("keydown", function (e) {
     clearHistorySearch();
     return;
   }
+  // 确认框永远在业务弹窗之上，必须最先处理；其余按层级从高到低。
   const closers = [
+    ["confirmModal", () => resolveConfirm(false)],
+    ["historyView", closeHistoryView],
+    ["selfView", closeSelfView],
     ["accountModal", closeAccountModal], ["dlModal", closeDlModal],
     ["syncModal", closeSyncModal], ["autoModal", closeAutoModal],
     ["qrModal", closeQrModal], ["pagesModal", closePagesModal],
     ["dlAllModal", closeDlAllModal], ["liveModal", closeLiveModal],
-    ["imgPreview", closeImagePreview],
-    ["confirmModal", () => resolveConfirm(false)],
-    ["historyView", closeHistoryView]
+    ["imgPreview", closeImagePreview]
   ];
   // 判断弹层是否打开：多数弹层用 .show 类，但 #historyView 是用内联
   // style.display 控制的（.hidden 只是初始态），只认 .show 会导致 Esc 对它失效。
@@ -42,7 +44,9 @@ document.addEventListener("keydown", function (e) {
     const modalOpen = !!document.querySelector('.modal-overlay.show, .img-preview-overlay.show');
     const hv = document.getElementById('historyView');
     const historyOpen = !!hv && getComputedStyle(hv).display !== 'none';
-    document.body.classList.toggle('modal-open', modalOpen || historyOpen);
+    const sv = document.getElementById('selfView');
+    const selfOpen = !!sv && getComputedStyle(sv).display !== 'none';
+    document.body.classList.toggle('modal-open', modalOpen || historyOpen || selfOpen);
     // 未登录时登录框盖住整页，底栏和右上角设置按钮会从框边上露出来，很难看，直接藏掉。
     document.body.classList.toggle('logged-out', !!document.querySelector('#loginOverlay.show'));
   };
@@ -52,6 +56,8 @@ document.addEventListener("keydown", function (e) {
   });
   const hv = document.getElementById('historyView');
   if (hv) obs.observe(hv, { attributes: true, attributeFilter: ['class', 'style'] });
+  const sv = document.getElementById('selfView');
+  if (sv) obs.observe(sv, { attributes: true, attributeFilter: ['class', 'style'] });
   sync();
 })();
 

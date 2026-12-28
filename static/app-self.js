@@ -277,7 +277,7 @@ function selfVideoCard(v, favName = "") {
   const ownerUid = String(v.owner_mid || "");
   const ownerFav = !!(ownerUid && Array.isArray(favUps) && favUps.some((u) => String(u.uid) === ownerUid));
   const ownerFavBtn = ownerUid
-    ? `<button class="btn-favup${ownerFav ? " added" : ""}"${ownerFav ? " disabled" : ""} data-fav-uid="${escapeAttr(ownerUid)}" data-fav-name="${escapeAttr(v.owner_name || "")}" onclick="selfToggleFavUp(this)" title="${ownerFav ? "已收藏；如需移除请到「常用UP主」列表点 ×" : "把UP主加入常用UP主"}">${ownerFav ? "已收藏" : "收藏UP主"}</button>`
+    ? `<button class="btn-favup sc-fav-btn${ownerFav ? " added" : ""}"${ownerFav ? " disabled" : ""} data-fav-uid="${escapeAttr(ownerUid)}" data-fav-name="${escapeAttr(v.owner_name || "")}" onclick="selfToggleFavUp(this)" title="${ownerFav ? "已收藏；如需移除请到「常用UP主」列表点 ×" : "把UP主加入常用UP主"}">${ownerFav ? "已收藏" : "收藏UP主"}</button>`
     : "";
   const owner = v.owner_name
     ? `<div class="sc-owner"><span class="sc-owner-name">UP: ${escapeHtml(v.owner_name)}</span></div>`
@@ -422,7 +422,7 @@ async function removeSelfItem(btn) {
 }
 
 // ==================== 登录门（非回环部署，单用户固定账号）====================
-// 账号/密码在数据库 app_config 表（默认 admin/admin）。登录成功后把令牌存 localStorage，
+// 账号/密码在数据库 app_config 表。登录成功后把令牌存 localStorage，
 // fetch 包装器在每次 /api/ 请求上注入 X-Access-Token。
 async function boot() {
   document.getElementById("loginOverlay").classList.remove("show");
@@ -534,6 +534,7 @@ async function submitPwd() {
     const d = await resp.json().catch(() => ({}));
     if (resp.ok && d.ok && d.token) {
       try { localStorage.setItem("bili_token_input", d.token); } catch (e) {}
+      window.__imgProxyKey = d.image_key || "";
       window.__loginUser = d.user || u.trim();
       showToast("账号密码已保存，本次登录继续有效");
       clearPwdForm();
