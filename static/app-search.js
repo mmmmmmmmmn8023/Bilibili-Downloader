@@ -1387,6 +1387,25 @@ function jumpDynPage(inputId, trigger) {
   loadDynPage(p, false, trigger);
 }
 
+function _setPagerLoading(on, page) {
+  let el = document.getElementById("pagerLoading");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "pagerLoading";
+    el.className = "pager-loading-pill";
+    document.body.appendChild(el);
+  }
+  el.textContent = on ? ("正在加载第 " + page + " 页…") : "";
+  el.classList.toggle("show", !!on);
+}
+
+function _setPagerControlsDisabled(root, disabled) {
+  if (!root) return;
+  root.querySelectorAll(".pagination .page-btn, .pagination .page-input").forEach((el) => {
+    el.disabled = !!disabled;
+  });
+}
+
 async function loadDynPage(page, force, trigger) {
   if (!currentUid || page < 1) return;
   // 没有更多且已到末尾时不再请求（按当前筛选视图的条数判断；force=切换筛选时跳过）
@@ -1396,7 +1415,8 @@ async function loadDynPage(page, force, trigger) {
   const reqSeq = ++dynReqSeq;
   const uidAtReq = currentUid;
   const filterAtReq = dynTypeFilter;
-  content.innerHTML = `<div class="loading"><div class="spinner"></div>正在加载第 ${page} 页动态...</div>`;
+  _setPagerControlsDisabled(content, true);
+  _setPagerLoading(true, page);
   try {
     const dtypeParam = filterAtReq !== "全部" ? `&dtype=${encodeURIComponent(filterAtReq)}` : "";
     const url = `/api/dynamics?uid=${encodeURIComponent(uidAtReq)}&page=${page}${dtypeParam}`;
@@ -1405,7 +1425,10 @@ async function loadDynPage(page, force, trigger) {
     // 竞态保护：期间又点了别的页/切了筛选/换了 UP 主，丢弃过期响应
     if (reqSeq !== dynReqSeq || uidAtReq !== currentUid || filterAtReq !== dynTypeFilter) return;
     if (data.error) {
-      content.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>${escapeHtml(data.error)}</div></div>`;
+      _setPagerLoading(false);
+      _setPagerControlsDisabled(content, false);
+      if (!content.childElementCount) content.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>${escapeHtml(data.error)}</div></div>`;
+      else showToast("加载失败：" + data.error, "err");
       return;
     }
     const dyns = data.dynamics || [];
@@ -1425,13 +1448,17 @@ async function loadDynPage(page, force, trigger) {
     // 无论本页有无内容都走 renderDynamics：空页时它会把筛选栏和分页控件一起渲染出来，
     // 用户才有「下一页」可点（旧实现空页直接 return，提示让点下一页却没有按钮）。
     content.innerHTML = renderDynamics(dyns);
+    _setPagerLoading(false);
     updateSelectAllVisibility(currentTab);
     updateSelectAllCheckbox();
     updateSelectedCount();
     if (_isBottomPager(trigger)) scrollToPagerTop();
   } catch (e) {
     if (reqSeq !== dynReqSeq) return;
-    content.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>加载失败: ${escapeHtml(e.message)}</div></div>`;
+    _setPagerLoading(false);
+    _setPagerControlsDisabled(content, false);
+    if (!content.childElementCount) content.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>加载失败: ${escapeHtml(e.message)}</div></div>`;
+    else showToast("加载失败：" + (e.message || "网络异常"), "err");
   }
 }
 
