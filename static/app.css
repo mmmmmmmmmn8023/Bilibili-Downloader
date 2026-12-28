@@ -2684,9 +2684,14 @@
       display: inline-flex;
       align-items: center;
       cursor: pointer;
+      appearance: none;
+      -webkit-appearance: none;
+      background: transparent;
+      border: 0;
+      border-bottom: 2px solid transparent;
+      font: inherit;
       font-size: 15px;
       color: #7d8590;
-      border-bottom: 2px solid transparent;
       transition: 0.2s;
     }
     @media (hover: hover) and (pointer: fine) {
@@ -2973,8 +2978,48 @@
     }
     .self-card .sc-owner { font-size: 12px; color: #7d8590; display: flex; align-items: center; gap: 6px; min-width: 0; }
     .self-card .sc-owner-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .self-card .sc-fav-btn { margin-left: auto; flex: 0 0 auto; padding: 2px 8px; font-size: 11px; border-radius: 999px; }
-    .self-card .dy-actions { margin-top: auto; display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+    .self-card .dy-actions {
+      margin-top: auto;
+      display: flex;
+      flex-wrap: nowrap;
+      gap: 4px;
+      align-items: center;
+      justify-content: flex-end;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .self-card .dy-actions::-webkit-scrollbar { display: none; }
+    .self-card .dy-actions > .btn-pages,
+    .self-card .dy-actions > .btn-favup,
+    .self-card .dy-actions > .btn-remove,
+    .self-card .dy-actions > .btn-direct,
+    .self-card .dy-actions > .btn-download {
+      flex: 0 0 auto;
+      min-width: 0;
+      height: 26px;
+      padding: 0 6px;
+      font-size: 11px;
+      line-height: 24px;
+      border-radius: 5px;
+      box-sizing: border-box;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      white-space: nowrap;
+    }
+    @media (min-width: 401px) and (max-width: 680px) {
+      .self-card .dy-actions { gap: 2px; }
+      .self-card .dy-actions > .btn-pages,
+      .self-card .dy-actions > .btn-favup,
+      .self-card .dy-actions > .btn-remove,
+      .self-card .dy-actions > .btn-direct,
+      .self-card .dy-actions > .btn-download {
+        height: 22px;
+        padding: 0 3px;
+        font-size: 9px;
+        line-height: 20px;
+      }
+    }
     .hidden { display: none; }
 
     /* ===== 作者信息页脚（方案 C：卡片胶囊） ===== */

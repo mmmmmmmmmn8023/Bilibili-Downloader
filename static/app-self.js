@@ -277,10 +277,10 @@ function selfVideoCard(v, favName = "") {
   const ownerUid = String(v.owner_mid || "");
   const ownerFav = !!(ownerUid && Array.isArray(favUps) && favUps.some((u) => String(u.uid) === ownerUid));
   const ownerFavBtn = ownerUid
-    ? `<button class="btn-favup sc-fav-btn${ownerFav ? " added" : ""}"${ownerFav ? " disabled" : ""} data-fav-uid="${escapeAttr(ownerUid)}" data-fav-name="${escapeAttr(v.owner_name || "")}" onclick="selfToggleFavUp(this)" title="${ownerFav ? "已收藏；如需移除请到「常用UP主」列表点 ×" : "把UP主加入常用UP主"}">${ownerFav ? "已收藏" : "收藏UP主"}</button>`
+    ? `<button class="btn-favup${ownerFav ? " added" : ""}"${ownerFav ? " disabled" : ""} data-fav-uid="${escapeAttr(ownerUid)}" data-fav-name="${escapeAttr(v.owner_name || "")}" onclick="selfToggleFavUp(this)" title="${ownerFav ? "已收藏；如需移除请到「常用UP主」列表点 ×" : "把UP主加入常用UP主"}">${ownerFav ? "已收藏" : "收藏UP主"}</button>`
     : "";
   const owner = v.owner_name
-    ? `<div class="sc-owner"><span class="sc-owner-name">UP: ${escapeHtml(v.owner_name)}</span>${ownerFavBtn}</div>`
+    ? `<div class="sc-owner"><span class="sc-owner-name">UP: ${escapeHtml(v.owner_name)}</span></div>`
     : "";
   const direct = v.bvid
     ? `<a class="btn-direct" href="https://www.bilibili.com/video/${encodeURIComponent(v.bvid)}" target="_blank" rel="noopener">直达</a>`
@@ -320,7 +320,7 @@ function selfVideoCard(v, favName = "") {
     <div class="sc-body">
       <div class="sc-title">${escapeHtml(v.title)}</div>
       ${owner}
-      <div class="dy-actions">${pagesBtn}${direct}${dl}${removeBtn}</div>
+      <div class="dy-actions">${pagesBtn}${ownerFavBtn}${removeBtn}${direct}${dl}</div>
     </div>
   </div>`;
 }
