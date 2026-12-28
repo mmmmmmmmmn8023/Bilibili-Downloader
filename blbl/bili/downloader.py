@@ -284,10 +284,6 @@ class DownloaderMixin:
     def _download_dash(self, dash, save_dir, title, task_id, num_threads=3, progress_base=0, progress_span=100):
         """下载 DASH 格式：视频流+音频流分别下载，再用FFmpeg合并。
         progress_base/progress_span：多P时把本P进度映射到整体 0-100 区间。"""
-        ffmpeg = find_ffmpeg()
-        if not ffmpeg:
-            raise Exception("未找到FFmpeg，无法合并音视频流。请确认FFmpeg已安装")
-
         # 选画质最高的视频流
         videos = dash.get("video", [])
         if not videos:
@@ -300,6 +296,11 @@ class DownloaderMixin:
             audios,
             key=lambda x: int(x.get("bandwidth") or x.get("id") or 0),
         ) if audios else None
+        ffmpeg = None
+        if audio_stream:
+            ffmpeg = find_ffmpeg()
+            if not ffmpeg:
+                raise Exception("未找到FFmpeg，无法合并音视频流。请确认FFmpeg已安装")
 
         video_url = self._candidate_urls(video_stream)
         audio_url = self._candidate_urls(audio_stream) if audio_stream else []
@@ -563,7 +564,7 @@ class DownloaderMixin:
                 # ② seg 与最终路径虽同在 save_dir，但 save_dir 自身也可能是挂载点边界，
                 #    shutil.move 会自己处理 EXDEV。
                 shutil.move(seg_paths[0], output_path)
-        update_task(task_id, "downloading", progress_base + progress_span, f"完成: {title}.mp4", quality="480P")
+        update_task(task_id, "downloading", progress_base + progress_span, f"完成: {title}.mp4")
         return output_path
 
     def _download_file(self, url, filepath, task_id, message, start_pct, end_pct, num_threads=3):

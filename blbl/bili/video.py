@@ -129,10 +129,12 @@ class VideoMixin:
                 for _k in _drop:
                     _PAGES_CACHE.pop(_k, None)
         to_fetch = []
+        _seen_bvids = set()
         for bvid in (bvids or []):
             bvid = (bvid or "").strip()
-            if not bvid:
+            if not bvid or bvid in _seen_bvids:
                 continue
+            _seen_bvids.add(bvid)
             with _PAGES_CACHE_LOCK:
                 cached = _PAGES_CACHE.get(bvid)
             if cached and (now - cached[0]) < 300:

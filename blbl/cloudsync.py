@@ -228,9 +228,14 @@ def normalize_config(cfg):
         out["on_dup"] = DEFAULT_CONFIG["on_dup"]
     sm = out.get("remote_dir")
     sm = str(sm or "").strip().strip("/")
-    # 应用目录名：只允许单层目录名，避免拼出 /apps/a/b 这种非法路径
+    if any(p in (".", "..") for p in sm.split("/")):
+        sm = ""
+    # 应用目录名：只允许单层目录名，避免拼出 /apps/a/b 或 /apps/.. 这种越界路径
     ad = str(out.get("app_dir_name") or "").strip().strip("/")
-    out["app_dir_name"] = (ad.split("/")[0] if ad else "") or DEFAULT_CONFIG["app_dir_name"]
+    _ad0 = ad.split("/")[0] if ad else ""
+    if _ad0 in (".", "..") or any(ord(c) < 32 for c in _ad0):
+        _ad0 = ""
+    out["app_dir_name"] = _ad0 or DEFAULT_CONFIG["app_dir_name"]
     # 用户若直接粘贴 /apps/<app_dir>/bilibili，只保留相对目录 bilibili
     _ad_low = str(out["app_dir_name"]).lower()
     _sm_low = sm.lower()
@@ -252,7 +257,7 @@ def _unique_roots(roots):
         if not r:
             continue
         try:
-            p = os.path.abspath(os.path.expanduser(str(r)))
+            p = os.path.realpath(os.path.abspath(os.path.expanduser(str(r))))
         except Exception:
             continue
         if os.path.isdir(p):
