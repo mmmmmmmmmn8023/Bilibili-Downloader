@@ -278,11 +278,45 @@
       max-height: none;
       overflow: visible;
     }
-    .fav-up-more {
+    .fav-up-head .fav-up-more {
       display: none;
       flex: 0 0 auto;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 32px;
+      min-height: 32px;
+      padding: 0 12px;
+      background: #161b22;
+      border: 1px solid #30363d;
+      border-radius: 999px;
+      color: #c9d1d9;
+      font-size: 12px;
+      line-height: 1;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: border-color .2s, background .2s, color .2s;
     }
-    .fav-up-more.visible { display: inline-block; }
+    .fav-up-head .fav-up-more.visible { display: inline-flex; }
+    .fav-up-head .fav-up-more::after {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-right: 1.5px solid currentColor;
+      border-bottom: 1.5px solid currentColor;
+      transform: translateY(-1px) rotate(45deg);
+      transition: transform .2s;
+    }
+    .fav-up-head .fav-up-more.expanded::after {
+      transform: translateY(2px) rotate(-135deg);
+    }
+    @media (hover: hover) and (pointer: fine) {
+      .fav-up-head .fav-up-more:hover {
+        color: #e6edf3;
+        border-color: #fb7299;
+        background: #21262d;
+      }
+    }
     .fav-up-empty {
       font-size: 12px;
       color: #484f58;

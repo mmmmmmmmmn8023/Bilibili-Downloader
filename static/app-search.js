@@ -506,12 +506,15 @@ function renderFavUps() {
   const moreBtn = document.getElementById("favUpMore");
   if (moreBtn) {
     if (box.classList.contains("expanded")) {
-      moreBtn.classList.add("visible");
+      moreBtn.classList.add("visible", "expanded");
       moreBtn.textContent = "收起";
+      moreBtn.setAttribute("aria-expanded", "true");
     } else {
       const overflow = box.scrollHeight > box.clientHeight + 1;
       moreBtn.classList.toggle("visible", overflow);
+      moreBtn.classList.remove("expanded");
       moreBtn.textContent = "更多";
+      moreBtn.setAttribute("aria-expanded", "false");
     }
   }
   updateFavUpAddBtn();
@@ -536,12 +539,18 @@ function toggleFavUpExpand() {
   // 重算「更多/收起」按钮显隐
   const moreBtn = document.getElementById("favUpMore");
   if (box.classList.contains("expanded")) {
-    if (moreBtn) { moreBtn.classList.add("visible"); moreBtn.textContent = "收起"; }
+    if (moreBtn) {
+      moreBtn.classList.add("visible", "expanded");
+      moreBtn.textContent = "收起";
+      moreBtn.setAttribute("aria-expanded", "true");
+    }
   } else {
     const overflow = box.scrollHeight > box.clientHeight + 1;
     if (moreBtn) {
       moreBtn.classList.toggle("visible", overflow);
+      moreBtn.classList.remove("expanded");
       moreBtn.textContent = "更多";
+      moreBtn.setAttribute("aria-expanded", "false");
     }
   }
 }
@@ -1200,7 +1209,8 @@ function renderDynamics(dynamics) {
       // 正文有效性：非空、不是占位符 "-"、且不与标题逐字重复
       const hasText = dyTextRaw && dyTextRaw !== "-" && dyTextRaw !== (d.title || "").trim();
       // ===== 正文显示规则（按「这张卡有没有图」判断，而非只看类型）=====
-      //   有图      → 不显示正文（图片就是内容主体）
+      //   图文      → 即使有图也显示正文（文案是内容的一部分，不能再被图片隐藏）
+      //   视频/转发有图 → 隐藏正文，图片/封面是内容主体
       //   无图      → 显示正文，并让它占据图片本应所在的区域（16:9）
       //   专栏      → 总是显示正文（专栏的摘要就是内容，且通常无图）
       // 踩过的坑：DYNAMIC_TYPE_DRAW 归类为 image，但 B站 允许发「零图纯文字」的
@@ -1208,7 +1218,7 @@ function renderDynamics(dynamics) {
       // 早先只按 d.type 判断，这类卡就变成「只有头部一行、正文图片全空」的空白卡。
       const willShowImage = !!(d.cover || (d.images && d.images.length));
       const isArticle = d.type === "article";
-      const showText = hasText && (isArticle || !willShowImage);
+      const showText = hasText && (isArticle || !willShowImage || d.type === "image");
       // 无图且显示正文时，正文占用图片区高度（.dy-text-fill 带 16:9 约束），
       // 这样「无图的图文/文字/转发」与「有图的视频/图文」卡片高度一致。
       const textFillsImageArea = showText && !willShowImage && !isArticle;
