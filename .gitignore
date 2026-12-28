@@ -6,6 +6,7 @@
 !/.gitignore
 !/LICENSE
 !/README.md
+!/RESPONSIVE.md
 !/server.py
 !/requirements.txt
 !/start.bat
