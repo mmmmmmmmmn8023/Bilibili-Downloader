@@ -1203,8 +1203,6 @@ function renderDynamics(dynamics) {
       const galleryBtn = allImages.length > imgList.length
         ? `<button type="button" class="dy-gallery-btn" onclick='openDynGallery(${jsAttr(d.id)}, 0)'>查看全部 ${allImages.length} 张</button>`
         : "";
-      // 标题也走表情渲染：opus 图文的标题里可能含 [表情名] 占位符或 Unicode emoji
-      const titleHtml = d.title ? `<div class="dy-title">${renderTextWithEmoji(d.title, d.emoji_map)}</div>` : "";
       const dyTextRaw = (d.text || "").trim();
       // 正文有效性：非空、不是占位符 "-"、且不与标题逐字重复
       const hasText = dyTextRaw && dyTextRaw !== "-" && dyTextRaw !== (d.title || "").trim();
@@ -1219,10 +1217,22 @@ function renderDynamics(dynamics) {
       const willShowImage = !!(d.cover || (d.images && d.images.length));
       const isArticle = d.type === "article";
       const showText = hasText && (isArticle || !willShowImage || d.type === "image");
+      // 有图的图文动态：把正文收进固定两行「文案区」，与标题共享高度。
+      // 这样视频封面与图文图片容器始终从同一水平线开始，不会因为多一行正文被推下去。
+      // 标题和正文同时存在时各占 1 行；只有其中一个时占满 2 行。
+      const imageCaptionInHead = d.type === "image" && willShowImage && showText;
+      const headTextHtml = imageCaptionInHead
+        ? `<div class="dy-text dy-title-caption">${renderTextWithEmoji(d.text, d.emoji_map)}</div>`
+        : "";
+      const titleHtml = `
+        <div class="dy-title-wrap${imageCaptionInHead ? " has-caption" : ""}${d.title ? " has-title" : ""}">
+          ${d.title ? `<div class="dy-title">${renderTextWithEmoji(d.title, d.emoji_map)}</div>` : ""}
+          ${headTextHtml}
+        </div>`;
       // 无图且显示正文时，正文占用图片区高度（.dy-text-fill 带 16:9 约束），
       // 这样「无图的图文/文字/转发」与「有图的视频/图文」卡片高度一致。
       const textFillsImageArea = showText && !willShowImage && !isArticle;
-      const textHtml = showText
+      const textHtml = showText && !imageCaptionInHead
         ? `<div class="dy-text${textFillsImageArea ? " dy-text-fill" : ""}">${renderTextWithEmoji(d.text, d.emoji_map)}</div>`
         : "";
       // 视频动态显示封面图；充电专属在封面右上角加角标（模仿 B站 封面右上角标志）
@@ -1285,11 +1295,10 @@ function renderDynamics(dynamics) {
           <span class="dy-type ${dyTypeCls}">${escapeHtml(typeLabel)}</span>
           <span class="dy-time" title="${escapeAttr(timeStr)}"><span class="dy-time-full">${escapeHtml(timeStr)}</span><span class="dy-time-compact">${escapeHtml(shortTimeStr)}</span></span>
         </div></div>
-        <!-- 标题区始终渲染：它固定占两行高度，是各卡封面图竖向对齐的基准。
-             若在「无标题无正文」时跳过这个容器，该卡封面会整体上移约 41px，
-             与同排其他卡的图片高度不一致。 -->
-        <div class="dy-title-wrap">${titleHtml}</div>
-        <!-- 正文：有图时不渲染；无图时渲染，并按 textFillsImageArea 决定
+        <!-- 文案区始终渲染：固定占两行高度，是各卡封面/图片竖向对齐的基准。
+             图文正文在标题旁共享这两行；无图时正文仍走下方填充区。 -->
+        ${titleHtml}
+        <!-- 正文：有图时已经收进文案区；无图时渲染，并按 textFillsImageArea 决定
              是否占用图片区高度（16:9），以保持各卡等高。 -->
         ${textHtml}
         ${coverHtml}

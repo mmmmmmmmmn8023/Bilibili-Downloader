@@ -1200,11 +1200,24 @@
        固定高度后：一行标题的卡在标题下方留白，两行的卡正好占满，两者封面同高。 */
     .dynamic-card .dy-title-wrap {
       flex-shrink: 0;
+      height: 40.6px;
       min-height: 40.6px;
       min-width: 0;
+      overflow: hidden;
       display: flex;
       flex-direction: column;
       justify-content: flex-start;
+    }
+    /* 图文正文进入文案区：有标题时标题 1 行 + 正文 1 行；只有其一则占满 2 行。 */
+    .dynamic-card .dy-title-wrap.has-caption.has-title .dy-title {
+      -webkit-line-clamp: 1;
+    }
+    .dynamic-card .dy-title-wrap.has-caption .dy-title + .dy-text {
+      margin-top: 0;
+      -webkit-line-clamp: 1;
+    }
+    .dynamic-card .dy-title-wrap.has-caption:not(.has-title) .dy-text {
+      -webkit-line-clamp: 2;
     }
 
     /* 图文九宫格外层：原来 HTML 里有这个 div 但没写任何样式，
@@ -3335,7 +3348,7 @@
   .dyn-grid .dynamic-card .dy-type,
   .dyn-grid .dynamic-card .dy-pinned { font-size: 10px; padding: 1px 5px; }
   .dyn-grid .dynamic-card .dy-time { font-size: 9px; }
-  .dyn-grid .dynamic-card .dy-title-wrap { min-height: 32px; }
+  .dyn-grid .dynamic-card .dy-title-wrap { height: 33.6px; min-height: 33.6px; }
   .dyn-grid .dynamic-card .dy-title { font-size: 12px; line-height: 1.4; }
   .dyn-grid .dynamic-card .dy-text { font-size: 11px; line-height: 1.45; }
   .dyn-grid .dynamic-card .dy-cover-wrap,
