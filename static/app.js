@@ -15,11 +15,23 @@ let dlRenderedIds = [];    // 上一轮渲染的任务 id 顺序（增量渲染�
 let dlTaskVersions = {};   // {task_id: _v} 本地已知版本表，供 /api/status 增量拉取
 let prevActiveCount = 0;   // 上一轮"进行中"任务数（用于完成提示判定）
 let pollTimer = null;      // 轮询定时器
+let _bldAuthLost = false;  // 面板登录失效后停止后台轮询，重新登录由 initApp 重置
 let downloadedItems = new Set();  // 已下载记录：{data-dyid}|{bvid} 键集合
 let autoUpList = [];              // 监控UP主列表 [{uid, name, enabled}]（自动化下载弹窗共用）
 const dlInflightKeys = new Set(); // 提交下载请求中的目标，防双击/请求中断后重复提交
 const dlSubmitFailedKeys = new Set(); // 静默提交失败的目标键（批量下载据此保留勾选）
 const doneTasksNoMappingHandled = new Set(); // 已处理过的「无本地映射」终态任务（重载前提交的任务）
+
+function stopBackgroundPolls() {
+  try { if (typeof stopPolling === "function") stopPolling(); } catch (e) {}
+  try { if (typeof stopAutoLogPolling === "function") stopAutoLogPolling(); } catch (e) {}
+  try { if (typeof stopLivePoll === "function") stopLivePoll(); } catch (e) {}
+  try { if (typeof stopSyncLogPolling === "function") stopSyncLogPolling(); } catch (e) {}
+  if (window.__cookieWatchTimer) {
+    try { clearInterval(window.__cookieWatchTimer); } catch (e) {}
+    window.__cookieWatchTimer = null;
+  }
+}
 
 function markDownloaded(dataDyid, bvid) {
   if (dataDyid && dataDyid !== "0") downloadedItems.add("dy:" + dataDyid);
@@ -170,6 +182,8 @@ window.fetch = async function (url, options) {
     // 若请求发出时用的旧 token，期间已经改密/重新登录换了新 token，不要把新 token 清掉。
     if (!curToken || curToken === sentToken) {
       try { localStorage.removeItem("bili_token_input"); } catch (e) {}
+      _bldAuthLost = true;
+      try { stopBackgroundPolls(); } catch (e) {}
       try { document.getElementById("loginOverlay").classList.add("show"); } catch (e) {}
       return new Response(JSON.stringify({ error: "登录已失效，请重新登录" }), {
         status: 401, headers: { "Content-Type": "application/json" }
@@ -206,6 +220,7 @@ window.fetch = async function (url, options) {
 // ==================== 初始化（页面加载时读取服务端登录态）====================
 
 async function initApp() {
+  _bldAuthLost = false;
   // 先同步服务端下载偏好（唯一权威），确保 _dlTypes 读到的是服务端值
   await syncDownloadPrefs();
   // 同步自动下载监控列表：用户卡片的「监控」按钮需要与服务端一致，不能等打开弹窗才加载

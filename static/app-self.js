@@ -498,6 +498,8 @@ async function logout() {
   try {
     await fetch("/api/logout", { method: "POST" });
   } catch (e) { /* 网络失败也要清本地凭证 */ }
+  _bldAuthLost = true;
+  try { stopBackgroundPolls(); } catch (e) {}
   try { localStorage.removeItem("bili_token_input"); } catch (e) {}
   window.__imgProxyKey = "";
   window.__loginUser = "";

@@ -161,14 +161,16 @@ function autoLogInterval() {
   return isAutoModalOpen() ? AUTO_FAST_MS : AUTO_IDLE_MS;
 }
 let autoLogGeneration = 0;   // 与 pollGeneration 同理：防止 kick 后出现两条并行的日志轮询链
+let autoLogReqSeq = 0;       // 日志请求序号：丢弃旧响应，防止重复追加同一条日志
 function scheduleAutoLog(gen) {
+  if (_bldAuthLost) return;
   if (gen === undefined) {
     gen = ++autoLogGeneration;
   } else if (gen !== autoLogGeneration) {
     return;
   }
   pollAutoLog().finally(() => {
-    if (gen !== autoLogGeneration) return;
+    if (_bldAuthLost || gen !== autoLogGeneration) return;
     autoLogTimer = setTimeout(() => scheduleAutoLog(gen), autoLogInterval());
   });
 }
@@ -187,12 +189,17 @@ function stopAutoLogPolling() {
   if (autoLogTimer) { clearTimeout(autoLogTimer); autoLogTimer = null; }
 }
 async function pollAutoLog() {
-  // 页面隐藏时不发请求；由 scheduleAutoLog 负责下一次续期
-  if (pageHidden) return;
+  // 页面隐藏/登录失效时不发请求；由 scheduleAutoLog 负责下一次续期
+  if (pageHidden || _bldAuthLost) return;
+  const gen = autoLogGeneration;
+  const seq = ++autoLogReqSeq;
+  const after = autoLogLastId;
   try {
-    const r = await fetch("/api/auto/log?after=" + autoLogLastId);
+    const r = await fetch("/api/auto/log?after=" + after);
     if (!r.ok) return;
     const d = await r.json();
+    // kick/重新打开后旧请求可能晚到：代次或游标变了都不能再应用。
+    if (gen !== autoLogGeneration || seq !== autoLogReqSeq || after !== autoLogLastId) return;
     if (typeof d.last_id === "number") autoLogLastId = d.last_id;
     autoRunning = !!d.running;
     applyAutoPaused(d.paused, d.pause_reason);

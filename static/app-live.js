@@ -4,6 +4,7 @@ let liveSessionByMid = {};        // mid -> 会话（供监控列表显示「录
 let livePollTimer = null;
 let livePollGen = 0;
 let liveLogLastId = 0;
+let liveLogReqSeq = 0;            // 直播日志请求序号
 let liveFormLoaded = false;      // 弹窗配置表单是否已用最新状态填充（避免轮询重写用户正在编辑的输入）
 let liveCfgSig = "";             // 上次渲染时的配置签名（变化时重绘面板）
 
@@ -16,10 +17,11 @@ function hasActiveLiveRecord() {
 }
 
 function scheduleLivePoll(gen) {
+  if (_bldAuthLost) return;
   if (gen === undefined) gen = ++livePollGen;
   else if (gen !== livePollGen) return;
   pollLiveStatus().finally(() => {
-    if (gen !== livePollGen) return;
+    if (_bldAuthLost || gen !== livePollGen) return;
     const delay = pageHidden
       ? LIVE_IDLE_MS
       : (hasActiveLiveRecord() ? LIVE_FAST_MS : LIVE_IDLE_MS);
@@ -29,22 +31,30 @@ function scheduleLivePoll(gen) {
 }
 
 function startLivePoll() {
-  if (livePollTimer) return;
+  if (livePollTimer || _bldAuthLost) return;
   scheduleLivePoll();
 }
 
 function kickLivePoll() {
+  if (_bldAuthLost) return;
   livePollGen++;
   if (livePollTimer) { clearTimeout(livePollTimer); livePollTimer = null; }
   scheduleLivePoll();
 }
 
+function stopLivePoll() {
+  livePollGen++;
+  if (livePollTimer) { clearTimeout(livePollTimer); livePollTimer = null; }
+}
+
 async function pollLiveStatus() {
-  if (pageHidden) return;
+  if (pageHidden || _bldAuthLost) return;
+  const gen = livePollGen;
   try {
     const r = await fetch("/api/live/status");
     if (!r.ok) return;
     const d = await r.json();
+    if (gen !== livePollGen) return;
     if (!d.ok) return;
     liveStatusInfo = d;
     const map = {};
@@ -83,10 +93,14 @@ async function pollLiveStatus() {
 }
 
 async function pollLiveLog() {
+  if (pageHidden) return;
+  const seq = ++liveLogReqSeq;
+  const after = liveLogLastId;
   try {
-    const r = await fetch("/api/live/log?after=" + liveLogLastId);
+    const r = await fetch("/api/live/log?after=" + after);
     if (!r.ok) return;
     const d = await r.json();
+    if (seq !== liveLogReqSeq || after !== liveLogLastId) return;
     if (typeof d.last_id === "number") liveLogLastId = d.last_id;
     if (d.logs && d.logs.length) appendLiveLogs(d.logs);
   } catch (e) {}
@@ -375,6 +389,7 @@ function openLiveModal() {
   }
   renderLivePanel();
   liveLogLastId = 0;
+  liveLogReqSeq++;   // 让打开弹窗前仍在飞行的日志响应失效
   const logEl = document.getElementById("liveLog");
   if (logEl) logEl.innerHTML = "";
   kickLivePoll();

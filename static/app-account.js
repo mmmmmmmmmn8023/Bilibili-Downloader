@@ -3,6 +3,7 @@
 let qrTimer = null;       // 轮询定时器
 let qrCountdownTimer = null; // 倒计时定时器
 let qrKey = "";            // 当前票据 key
+let qrGenSeq = 0;          // 二维码刷新代次：旧 generate/status/poll 响应不能影响新码
 // 轮询间隔（秒）：未扫/已扫均 2 秒，避免过频触发风控
 const QR_POLL_INTERVAL = 2000;
 
@@ -25,6 +26,7 @@ function stopQrPolling() {
 
 // 生成新二维码：调后端 /api/qr/generate，拿到 base64 PNG + key，启动轮询
 async function refreshQr() {
+  const genSeq = ++qrGenSeq;
   stopQrPolling();
   const loading = document.getElementById("qrLoading");
   const img = document.getElementById("qrImg");
@@ -40,6 +42,7 @@ async function refreshQr() {
     const resp = await fetch("/api/qr/generate", { method: "POST" });
     if (!resp.ok) throw new Error("HTTP " + resp.status);
     const d = await resp.json();
+    if (genSeq !== qrGenSeq || !document.getElementById("qrModal").classList.contains("show")) return;
     if (d.qr_unavailable) {
       statusEl.textContent = d.error || "二维码不可用";
       loading.style.display = "none";
@@ -56,8 +59,9 @@ async function refreshQr() {
     loading.style.display = "none";
     statusEl.textContent = "等待扫码…";
     startQrPolling();
-    startQrCountdown(d.expires_in || 180);
+    startQrCountdown(d.expires_in || 180, genSeq);
   } catch (e) {
+    if (genSeq !== qrGenSeq) return;
     loading.style.display = "none";
     statusEl.textContent = "生成失败: " + e.message;
   }
@@ -69,7 +73,7 @@ function startQrPolling() {
 }
 
 // 倒计时显示（从 /api/qr/status 取剩余秒数，保证与服务端一致）
-async function startQrCountdown(initial) {
+async function startQrCountdown(initial, genSeq) {
   let remain = initial;
   const cdEl = document.getElementById("qrCountdown");
   if (cdEl) cdEl.textContent = `二维码有效剩余 ${remain}s`;
@@ -77,8 +81,10 @@ async function startQrCountdown(initial) {
     const r = await fetch("/api/qr/status");
     if (!r.ok) throw new Error("HTTP " + r.status);
     const s = await r.json();
+    if (genSeq !== qrGenSeq || !document.getElementById("qrModal").classList.contains("show")) return;
     if (typeof s.expires_in === "number" && s.expires_in > 0) remain = s.expires_in;
   } catch (e) { /* 取不到则用 initial */ }
+  if (genSeq !== qrGenSeq || !document.getElementById("qrModal").classList.contains("show")) return;
   if (qrCountdownTimer) clearInterval(qrCountdownTimer);
   qrCountdownTimer = setInterval(() => {
     remain--;
@@ -99,13 +105,17 @@ async function startQrCountdown(initial) {
 
 async function pollQr() {
   const statusEl = document.getElementById("qrStatus");
+  const genSeq = qrGenSeq;
+  const key = qrKey;
   try {
     const resp = await fetch("/api/qr/poll", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ qrcode_key: qrKey }),
+      body: JSON.stringify({ qrcode_key: key }),
     });
     const d = await resp.json();
+    // 刷新二维码/关闭弹窗后，旧 poll 响应不能停掉新轮询或改写状态。
+    if (genSeq !== qrGenSeq || key !== qrKey || !document.getElementById("qrModal").classList.contains("show")) return;
     if (!d.ok && d.error) {
       statusEl.textContent = d.error;
       stopQrPolling();

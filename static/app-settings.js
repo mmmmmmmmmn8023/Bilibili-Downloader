@@ -257,6 +257,7 @@ let syncLogLastId = 0;
 let syncLogSession = "";   // 服务重启后 id 变化 -> 重置游标，避免日志断层
 let syncLogTimer = null;
 let syncLogGeneration = 0;
+let syncLogReqSeq = 0;     // 同步日志请求序号：丢弃乱序旧响应
 let syncRunning = false;   // 同步线程是否存活（只要启用就一直 true）
 let syncBusy = false;      // 本轮是否真的在扫描/上传
 const SYNC_FAST_MS = 2000;
@@ -265,13 +266,14 @@ function isSyncModalOpen() {
   return !!m && m.classList.contains("show");
 }
 function scheduleSyncLog(gen) {
+  if (_bldAuthLost) return;
   if (gen === undefined) {
     gen = ++syncLogGeneration;
   } else if (gen !== syncLogGeneration) {
     return;
   }
   pollSyncLog().finally(() => {
-    if (gen !== syncLogGeneration) return;
+    if (_bldAuthLost || gen !== syncLogGeneration) return;
     syncLogTimer = setTimeout(() => scheduleSyncLog(gen), isSyncModalOpen() ? SYNC_FAST_MS : AUTO_IDLE_MS);
   });
 }
@@ -285,12 +287,16 @@ function stopSyncLogPolling() {
   if (syncLogTimer) { clearTimeout(syncLogTimer); syncLogTimer = null; }
 }
 async function pollSyncLog() {
-  // 页面隐藏时不发请求；由 scheduleSyncLog 负责下一次续期
-  if (pageHidden) return;
+  // 页面隐藏/登录失效时不发请求；由 scheduleSyncLog 负责下一次续期
+  if (pageHidden || _bldAuthLost) return;
+  const gen = syncLogGeneration;
+  const seq = ++syncLogReqSeq;
+  const after = syncLogLastId;
   try {
-    const r = await fetch("/api/sync/log?after=" + syncLogLastId);
+    const r = await fetch("/api/sync/log?after=" + after);
     if (!r.ok) return;
     const d = await r.json();
+    if (gen !== syncLogGeneration || seq !== syncLogReqSeq || after !== syncLogLastId) return;
     if (d.session_id) {
       if (syncLogSession && d.session_id !== syncLogSession) {
         syncLogLastId = 0;                       // 服务重启，旧 after 已失效

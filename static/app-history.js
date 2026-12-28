@@ -387,12 +387,14 @@ function statusNeedsFast() {
 // 代号不匹配就停止续期，避免同时存在两条 setTimeout 链（任务面板越开越快的经典原因）。
 let pollGeneration = 0;
 function schedulePoll(gen) {
+  if (_bldAuthLost) return;
   if (gen === undefined) {
     gen = ++pollGeneration;
   } else if (gen !== pollGeneration) {
     return;   // 旧链，已被新一轮取代
   }
   pollStatus().finally(() => {
+    if (_bldAuthLost) return;
     if (gen !== pollGeneration) return;
     // 页面隐藏时拉长间隔（pollStatus 会早退），不必每 3 秒空转一次
     const delay = pageHidden
@@ -402,19 +404,24 @@ function schedulePoll(gen) {
   });
 }
 function startPolling() {
-  if (pollTimer) return;
+  if (pollTimer || _bldAuthLost) return;
   schedulePoll();
+}
+function stopPolling() {
+  pollGeneration++;
+  if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
 }
 // 打开面板/刚提交任务时立即拉一次，避免最多等 IDLE_POLL_MS
 function kickStatusPoll() {
+  if (_bldAuthLost) return;
   pollGeneration++;
   if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
   schedulePoll();
 }
 
 async function pollStatus() {
-  // 页面隐藏时不发请求；由调用方（schedulePoll）负责下一次续期
-  if (pageHidden) return;
+  // 页面隐藏/登录失效时不发请求；由调用方（schedulePoll）负责下一次续期
+  if (pageHidden || _bldAuthLost) return;
   try {
     // 增量轮询：带上本地已知的 {task_id: _v}，服务端只回变化的那些。
     // 150 个任务全量约 61KB/轮 → 增量通常几百字节，是「任务多了会卡」的主因。
