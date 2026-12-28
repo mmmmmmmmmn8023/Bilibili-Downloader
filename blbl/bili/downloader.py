@@ -604,25 +604,36 @@ class DownloaderMixin:
         src_tag = f" [源{src_idx}/{src_total}]" if src_total > 1 else ""
         headers = {**DEFAULT_HEADERS, "Referer": "https://www.bilibili.com/"}
         resp = self.session.get(url, stream=True, headers=headers, timeout=30, verify=RUNTIME.verify_ssl)
-        resp.raise_for_status()
-        total = int(resp.headers.get("content-length", 0))
+        try:
+            resp.raise_for_status()
+            total = int(resp.headers.get("content-length", 0))
 
-        # 确保输出目录存在（保险，避免并发/子文件夹场景下的 [Errno 2]）
-        os.makedirs(os.path.dirname(filepath) or ".", exist_ok=True)
+            # 确保输出目录存在（保险，避免并发/子文件夹场景下的 [Errno 2]）
+            os.makedirs(os.path.dirname(filepath) or ".", exist_ok=True)
 
-        # 空间预检：分包（多线程）时磁盘要能同时容纳全部分段 + 合并产物
-        need = total * 2 if (total and num_threads > 1) else total
-        _ensure_disk_space(os.path.dirname(filepath) or ".", need, task_id)
+            # 空间预检：分包（多线程）时磁盘要能同时容纳全部分段 + 合并产物
+            need = total * 2 if (total and num_threads > 1) else total
+            _ensure_disk_space(os.path.dirname(filepath) or ".", need, task_id)
 
-        # 小于 5MB 或单线程或限速 → 直接下载（限速时强制单线程）
-        if total < 5 * 1024 * 1024 or num_threads <= 1 or (self.speed_limit > 0):
-            if self.speed_limit > 0 and num_threads > 1:
-                update_task(task_id, "downloading", 0, "限速模式：已自动切换单线程")
-            self._dfl_single_stream(resp, filepath, task_id, message, start_pct, end_pct, src_tag, total)
-            return
+            # 小于 5MB 或单线程或限速 → 直接下载（限速时强制单线程）
+            if total < 5 * 1024 * 1024 or num_threads <= 1 or (self.speed_limit > 0):
+                if self.speed_limit > 0 and num_threads > 1:
+                    update_task(task_id, "downloading", 0, "限速模式：已自动切换单线程")
+                self._dfl_single_stream(resp, filepath, task_id, message, start_pct, end_pct, src_tag, total)
+                return
 
-        # === 多线程分段下载 ===
-        self._dfl_multipart(url, filepath, headers, task_id, message, start_pct, end_pct, num_threads, src_tag, total)
+            # 多线程路径只用响应头，释放初始响应后再各分段自行建连。
+            try:
+                resp.close()
+            except Exception:
+                pass
+            # === 多线程分段下载 ===
+            self._dfl_multipart(url, filepath, headers, task_id, message, start_pct, end_pct, num_threads, src_tag, total)
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
 
     def _dfl_single_stream(self, resp, filepath, task_id, message, start_pct, end_pct, src_tag, total):
         """单流下载（小文件 / 单线程 / 限速模式）。"""

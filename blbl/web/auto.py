@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import threading
+
 from ..core.bindutil import bind_namespace
 
 _NAMES = ('BilibiliAPI', 'DEFAULT_DOWNLOAD_TYPES', 'DEFAULT_USER', 'LOGS_DIR', 'STATE', '_auto_content_label', '_auto_cutoff_ts', '_auto_log', '_auto_log_lock', '_auto_permanent_fail_keys', '_do_auto_check', '_dyn_buffer_snapshot', '_ensure_dyn_buffer', '_log_internal_error', '_sanitize_auto_uids', 'db', 'json', 'load_config', 'os', 'threading', 'time')
@@ -15,6 +17,9 @@ _NAMES = ('BilibiliAPI', 'DEFAULT_DOWNLOAD_TYPES', 'DEFAULT_USER', 'LOGS_DIR', '
 def bind(ns):
     """把 server.py 的命名空间挂进本模块（只挂方法体真正用到的名字）。"""
     bind_namespace(globals(), _NAMES, ns)
+
+
+_AUTO_CHECK_THROTTLE_LOCK = threading.Lock()
 
 
 class AutoMixin:
@@ -27,17 +32,14 @@ class AutoMixin:
         后面的全排队等着，界面却显示一堆「已触发」。这里做 5 秒节流。
         """
 
-        now = time.time()
-        if now - STATE.last_auto_check_ts < 5:
-            wait = max(1, int(5 - (now - STATE.last_auto_check_ts) + 0.5))
-            self.send_response(429)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Retry-After", str(wait))
-            self.end_headers()
-            self.wfile.write(json.dumps({"ok": False, "error": "检查过于频繁，请 %d 秒后再试" % wait,
-                                         "retry_after": wait}, ensure_ascii=False).encode("utf-8"))
-            return
-        STATE.last_auto_check_ts = now
+        with _AUTO_CHECK_THROTTLE_LOCK:
+            now = time.time()
+            if now - STATE.last_auto_check_ts < 5:
+                wait = max(1, int(5 - (now - STATE.last_auto_check_ts) + 0.5))
+                self._json({"ok": False, "error": "检查过于频繁，请 %d 秒后再试" % wait,
+                            "retry_after": wait}, 429, extra_headers=[("Retry-After", str(wait))])
+                return
+            STATE.last_auto_check_ts = now
         threading.Thread(target=lambda: _do_auto_check(label="手动检查", force_full=True), daemon=True).start()
         self._json({"ok": True})
     def _api_auto_status(self, data):

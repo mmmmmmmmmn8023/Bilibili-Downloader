@@ -36,6 +36,16 @@ def _valid_uid(uid):
     return bool(re.fullmatch(r"\d{1,30}", str(uid or "").strip()))
 
 
+def _usable_nickname(uid, nickname):
+    """过滤 UID/占位文案/纯数字，避免把临时名永久锁成作者目录。"""
+    n = str(nickname or "").strip()
+    if not n or n == str(uid) or n in ("未知UP主", "未知用户", "未知作者", "-"):
+        return ""
+    if n.isdigit():
+        return ""
+    return n
+
+
 def resolve_author_name(uid, nickname=""):
     """返回该 UID 锁定的首次昵称；第一次见到时写入当前昵称作为首次昵称。
 
@@ -55,31 +65,38 @@ def resolve_author_name(uid, nickname=""):
                 (uid,),
             ).fetchone()
             if row is None:
-                first = nick or "未知UP主"
-                author_dir = first + "-" + uid
+                first = _usable_nickname(uid, nick)
+                author_dir = (first + "-" + uid) if first else ""
                 conn.execute(
                     "INSERT INTO authors(uid,current_nickname,first_nickname,author_dir,created_at,updated_at) "
                     "VALUES(?,?,?,?,?,?)",
                     (uid, nick, first, author_dir, now, now),
                 )
                 conn.commit()
-                return first
+                return first or nick or "未知UP主"
             first = str(row[2] or "").strip()
             current = str(row[1] or "").strip()
+            if not _usable_nickname(uid, first):
+                first = ""
             if not first:
-                first = str(row[3] or "").strip()
+                candidate = str(row[3] or "").strip()
                 suffix = "-" + uid
-                if first.endswith(suffix):
-                    first = first[:-len(suffix)].strip()
-            if not first:
-                first = current or nick or "未知UP主"
-            if nick and nick != current:
+                if candidate.endswith(suffix):
+                    candidate = candidate[:-len(suffix)].strip()
+                if _usable_nickname(uid, candidate):
+                    first = candidate
+            if not first and _usable_nickname(uid, nick):
+                first = nick
+            if not first and _usable_nickname(uid, current):
+                first = current
+            first_changed = first != str(row[2] or "").strip()
+            if first_changed or (nick and nick != current):
                 conn.execute(
                     "UPDATE authors SET current_nickname=?, first_nickname=?, author_dir=?, updated_at=? WHERE uid=?",
-                    (nick, first, first + "-" + uid, now, uid),
+                    (nick or current, first, (first + "-" + uid) if first else "", now, uid),
                 )
                 conn.commit()
-            return first
+            return first or nick or "未知UP主"
         finally:
             conn.close()
 

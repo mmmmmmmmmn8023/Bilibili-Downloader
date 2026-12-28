@@ -496,6 +496,9 @@ class BiliQueryMixin:
                 has_more = True       # 还有更多（本页失败不代表到底）
                 partial = True        # 本页数据不完整，前端应提示可重试
                 _logger.info("视频深页受限但沿用 last_total uid=%s page=%s last_total=%s", uid, page, last_total)
+            elif not partial:
+                # 正常分页按实际 total/本页条数计算；不能恒返回 true。
+                has_more = (page * 12 < total) if total > 0 else (len(videos) >= 12)
 
             # 标记已下载（按当前登录用户隔离）
             _user = DEFAULT_USER

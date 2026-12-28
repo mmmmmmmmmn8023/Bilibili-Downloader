@@ -402,9 +402,12 @@ class DynamicMixin:
         else:
             result["type"] = "text"
             result["type_label"] = "文字"
-        # 充电专属检测：递归搜索整个动态 JSON 树里任意 badge.text 含"充电"/"专属"
+        # 充电专属检测：递归搜索 badge.text，同时兼容 feed/space 里只有 basic.is_only_fans
+        # 的屏蔽动态（这类没有 badge，旧实现会漏判并当普通内容下载）。
         charge = self._has_charge_badge(item)
-        result["charge_only"] = charge
+        if (item.get("basic") or {}).get("is_only_fans"):
+            charge = True
+        result["charge_only"] = bool(charge)
         if major_type == "MAJOR_TYPE_OPUS":
             opus = major.get("opus", {})
             for pic in opus.get("pics", []):
@@ -433,7 +436,29 @@ class DynamicMixin:
                 url = pic.get("src") or pic.get("url", "")
                 if url:
                     result["images"].append(url)
+        elif major_type == "MAJOR_TYPE_ARTICLE":
+            # 专栏动态：标题/摘要/封面在 major.article 里，旧实现直接落入 else 分支，
+            # 下载后只剩提示或空文本。
+            art = major.get("article") or {}
+            art_title = art.get("title") or ""
+            if isinstance(art_title, dict):
+                art_title = art_title.get("text", "")
+            if str(art_title).strip():
+                result["title"] = str(art_title).strip()
+            art_desc = art.get("desc") or ""
+            if isinstance(art_desc, dict):
+                art_desc = art_desc.get("text", "")
+            if str(art_desc).strip() and (not desc_text or len(str(art_desc).strip()) > len(desc_text)):
+                result["text"] = str(art_desc).strip()
+            covers = art.get("covers") or []
+            if isinstance(covers, list):
+                for c in covers:
+                    if isinstance(c, str) and c.strip():
+                        result["images"].append(c.strip())
+                if result["images"] and not result.get("cover"):
+                    result["cover"] = result["images"][0]
         elif major_type == "MAJOR_TYPE_BLOCKED":
+            result["charge_only"] = True
             # 充电专属图文/文字动态：未充电用户看不到实际内容，
             # B站 返回屏蔽占位结构（blocked.hint_message 提示文案）。
             # 提取提示文案作为 text，避免前端渲染出空白卡片。
@@ -446,6 +471,7 @@ class DynamicMixin:
             # feed/space 对未充电的专属动态：module_dynamic 全空（desc/major 皆 null），
             # 唯一标记是 basic.is_only_fans=true。此时给通用提示文案，避免空白卡片。
             if (item.get("basic") or {}).get("is_only_fans"):
+                result["charge_only"] = True
                 hint = "专属动态：加入当前UP主的包月充电即可解锁观看"
                 if not desc_text or len(hint) > len(desc_text):
                     result["text"] = hint
@@ -515,6 +541,10 @@ class DynamicMixin:
                     opus_text = summary.get("text", "") if isinstance(summary, dict) else ""
                     if opus_text and opus_text.strip():
                         result["text"] += f"\n\n[转发内容]\n{opus_text.strip()}"
+            # 被转发的原动态若属于充电专属/屏蔽动态，转发卡也应按专属处理。
+            if ((orig.get("basic") or {}).get("is_only_fans")
+                    or orig_major.get("type") == "MAJOR_TYPE_BLOCKED"):
+                result["charge_only"] = True
         except Exception:
             # orig 解析异常不影响转发外壳（至少保留转发者评论/标题）
             pass

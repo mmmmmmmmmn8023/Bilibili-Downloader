@@ -95,7 +95,11 @@ class QrMixin:
                 return
             # sessdata / bili_jct 只存值本身（不含 "NAME=" 前缀），不返回前端。
             # 读-改-写放进同一把配置锁（P1），避免与设置保存互相覆盖。
-            db.update_config(lambda cfg: dict(cfg, sessdata=sess, bili_jct=jct))
+            ok, _cfg = db.update_config(lambda cfg: dict(cfg, sessdata=sess, bili_jct=jct))
+            if not ok:
+                self._json({"ok": True, "status": "failed",
+                            "message": "登录成功，但保存登录态失败，请检查数据库后重试"}, 500)
+                return
             _bump_config_version()
             # 重新扫码成功后，自动恢复因登录失效而暂停的自动监控
             try:

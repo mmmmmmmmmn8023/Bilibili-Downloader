@@ -56,13 +56,19 @@ class AuthMixin:
         image_key = ""
         if enabled and authed:
             image_key = _derive_image_key(_current_access_token())
+        user = ""
+        if authed:
+            try:
+                user = _login_credentials()[0]
+            except Exception:
+                user = ""
         self._json({
             "ok": True,
             "auth_enabled": enabled,
             "authenticated": authed,
             "needs_login": enabled and not authed,
             "image_key": image_key,
-            "user": (_login_credentials()[0] if authed else ""),
+            "user": user,
         })
     def _prune_login_fails(self, now):
         """清掉已经解禁的失败记录，防止失败表无界增长（调用方需持锁）。"""
@@ -207,4 +213,6 @@ class AuthMixin:
         # 这里重算一次：写库成功后再派生，保证返回的令牌与库内一致。
         _nu, _np = _login_credentials()
         self._login_result(True)
-        self._json({"ok": True, "token": _derive_login_token(_nu, _np)})
+        _tok = _derive_login_token(_nu, _np)
+        self._json({"ok": True, "token": _tok,
+                    "image_key": _derive_image_key(_tok), "user": _nu})

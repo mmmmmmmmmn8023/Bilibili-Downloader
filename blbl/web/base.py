@@ -62,6 +62,7 @@ _BILI_ROUTES = frozenset({
     "/api/download/video",
     "/api/download/dynamic",
     "/api/auto/status",
+    "/api/auto/check",
 })
 
 # 免访问令牌的接口：健康探针与 /api/me（前端据此决定是否弹口令框）。
@@ -141,12 +142,16 @@ class BaseHandler(BaseHTTPRequestHandler):
         path = parsed.path
         try:
             if not self._guard(path):
+                # 鉴权/登录门拒绝时请求体尚未读取；HTTP/1.1 长连接必须关闭，
+                # 否则剩余 body 会被当成下一条请求行解析。
+                self.close_connection = True
                 return
             # 跨站请求伪造防护：浏览器对「跨源 + 非简单请求」会先发预检，
             # 但 text/plain 这种简单请求不预检、直接发出，且响应头里没有 CORS 头时
             # 攻击者读不到回包——可它照样「生效」了（写配置、清历史都是副作用）。
             # 所以必须自己校验来源：带 Origin/Referer 的，主机必须和请求的 Host 一致。
             if not self._check_same_origin():
+                self.close_connection = True
                 self._json({"error": "拒绝跨站请求"}, 403)
                 return
             body = self._read_body()
@@ -287,7 +292,7 @@ class BaseHandler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         # ETag 用 mtime+size：文件一改（哪怕是同大小改内容，mtime 也会变）就换值
-        etag = '"%x-%x"' % (int(st.st_mtime), st.st_size)
+        etag = '"%x-%x"' % (int(st.st_mtime_ns), st.st_size)
 
         # 协商缓存：客户端带了相同 ETag 就直接 304，不读文件、不压缩、不传 body
         inm = self.headers.get("If-None-Match")
@@ -392,6 +397,7 @@ class BaseHandler(BaseHTTPRequestHandler):
         if length <= 0:
             return ""
         if length > _MAX_BODY:
+            self.close_connection = True
             raise ValueError("请求体过大（上限 8 MB）")
         return self.rfile.read(length).decode("utf-8", "replace")
     def _client_ip(self):

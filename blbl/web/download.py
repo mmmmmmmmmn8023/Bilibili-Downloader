@@ -279,8 +279,15 @@ class DownloadMixin:
         if err:
             self._json({"ok": False, "error": err})
             return
-        # 用保存的 params 重新入队（新建 task_id，旧任务保留为历史）
-        new_id = submit_download(kind, params)
+        # 用保存的 params 重新入队（新建 task_id，旧任务保留为历史）。
+        # 与手动提交共用 _DL_SUBMIT_LOCK：retry 与 download 并发时也不能产生重复任务。
+        with _DL_SUBMIT_LOCK:
+            _dup = self._find_active_dup(dup_keys)
+            if _dup:
+                self._json({"ok": False, "reason": "active_exists",
+                            "message": f"该内容正在下载中（任务 {_dup[:6]}），已跳过重复提交"})
+                return
+            new_id = submit_download(kind, params)
         self._json({"ok": True, "task_id": new_id})
     def _api_clear_tasks(self, data):
         """清理任务列表：清掉所有「已结束」的任务（done/error/cancelled 及其它终态）。

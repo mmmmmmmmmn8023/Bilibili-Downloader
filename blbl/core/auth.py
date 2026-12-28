@@ -41,10 +41,11 @@ def _login_credentials(cfg=None):
     返回 `('u','admin')`）。现在只有键缺失才用默认值，空串/纯空白原样返回，
     交给 `_credentials_problem()` 判为无效并拒绝登录。
     """
-    try:
-        cfg = dict(cfg if cfg is not None else load_config())
-    except Exception:
-        cfg = {}
+    if cfg is None:
+        # 配置读取失败必须向上抛出，不能静默回落到默认 admin/admin。
+        loader = getattr(db, "load_config_strict", None)
+        cfg = loader() if loader else load_config()
+    cfg = dict(cfg)
     u = cfg.get("login_user")
     p = cfg.get("login_password")
     u = DEFAULT_LOGIN_USER if u is None else str(u)

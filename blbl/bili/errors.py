@@ -28,7 +28,15 @@ def _is_conn_error(e):
         "curl: (92)", "INTERNAL_ERROR", "HTTP/2",
         "curl: (18)", "curl: (56)", "connection reset", "reset by peer",
     )
-    return any(p in msg for p in patterns)
+    if any(p in msg for p in patterns):
+        return True
+    # 传输完整性 / 分段协议错误同样应换备用源：原来这些 RuntimeError 不匹配 curl 模式，
+    # 首选节点返回 5xx、不支持 Range 或正文截断时会直接失败，不会尝试 backupUrl。
+    if ("字节数不符" in msg or "期望 HTTP 206" in msg
+            or any(p in msg for p in ("Server Error", "Bad Gateway", "Service Unavailable",
+                                       "Gateway Timeout", "Too Many Requests"))):
+        return True
+    return False
 
 
 def _classify_error(e):

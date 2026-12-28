@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 from ..core.bindutil import bind_namespace
 from ..core.util import BACKUP_CONFIG_KEYS
 from ..bili import author_dir as _author_dir
+from .. import liverecord as _liverecord
 
 
 _QN_ALLOWED = frozenset({127, 120, 116, 112, 80, 64, 32, 16})
@@ -24,6 +25,55 @@ _DL_INT_RULES = (
     ("max_pages", 0, 10000, "分P上限"),
     ("speed_limit", 0, 10 * 1024 * 1024, "下载限速"),
 )
+
+
+def _as_bool(value):
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+def _normalize_live_patch(mapping):
+    """把 patch 里的 live_* 键归一化到合法布尔/整数范围（只处理出现的键）。"""
+    keys = [k for k in (mapping or {}) if k in _liverecord.DEFAULT_CONFIG]
+    if not keys:
+        return mapping
+    norm = _liverecord.normalize_config({k: mapping[k] for k in keys})
+    for k in keys:
+        mapping[k] = norm[k]
+    return mapping
+
+
+def _normalize_auto_patch(mapping, strict=True):
+    """自动监控写侧布尔/数值收敛。strict 时非法值返回错误字段。"""
+    if "auto_schedule_enabled" in mapping:
+        mapping["auto_schedule_enabled"] = _as_bool(mapping.get("auto_schedule_enabled"))
+    if "auto_interval" in mapping:
+        try:
+            v = int(mapping.get("auto_interval"))
+        except (TypeError, ValueError):
+            if strict:
+                return "自动检查间隔必须是整数秒"
+            v = 1800
+        if v < 300 or v > 86400:
+            if strict:
+                return "自动检查间隔需在 300~86400 秒之间"
+            v = max(300, min(86400, v))
+        mapping["auto_interval"] = v
+    if "auto_cooldown_minutes" in mapping:
+        try:
+            cd = int(mapping.get("auto_cooldown_minutes"))
+        except (TypeError, ValueError):
+            if strict:
+                return "风控冷却必须是整数分钟"
+            cd = 30
+        if cd < 0 or cd > 10080:
+            if strict:
+                return "风控冷却需在 0~10080 分钟之间"
+            cd = max(0, min(10080, cd))
+        mapping["auto_cooldown_minutes"] = cd
+    _normalize_live_patch(mapping)
+    return None
 
 
 def _valid_auto_batch_limit(value):
@@ -112,10 +162,15 @@ class ConfigMixin:
         if not self._require_sync_admin():
             return
         cfg = load_config()
-        opts = dict(params or {})
-        include_history = str(opts.get("include_history") or "")[:1] in ("1", "t", "T")
+        opts = params if isinstance(params, dict) else {}
+        def _qp(name):
+            val = opts.get(name)
+            if isinstance(val, (list, tuple)):
+                val = val[0] if val else ""
+            return str(val or "").strip()
+        include_history = _qp("include_history").lower()[:1] in ("1", "t", "y")
         try:
-            history_limit = max(0, min(100000, int(opts.get("history_limit") or 0)))
+            history_limit = max(0, min(100000, int(_qp("history_limit") or 0)))
         except (TypeError, ValueError):
             history_limit = 0
 
@@ -167,7 +222,7 @@ class ConfigMixin:
                 with db._db_lock:
                     conn = db._connect()
                     try:
-                        sql = ("SELECT data_dyid,bvid,title,up_uid,up_name,time "
+                        sql = ("SELECT data_dyid,bvid,title,up_uid,up_name,time,created_at "
                                "FROM downloads ORDER BY id")
                         if history_limit:
                             sql += " LIMIT ?"
@@ -176,7 +231,8 @@ class ConfigMixin:
                             cur = conn.execute(sql)
                         for r in cur:
                             rows.append({"data_dyid": r[0], "bvid": r[1], "title": r[2],
-                                         "up_uid": r[3], "up_name": r[4], "time": r[5]})
+                                         "up_uid": r[3], "up_name": r[4], "time": r[5],
+                                         "created_at": r[6]})
                     finally:
                         conn.close()
             except Exception as e:
@@ -257,6 +313,7 @@ class ConfigMixin:
                 incoming["insecure_tls"] = _it
             if "auto_uids" in incoming:
                 incoming["auto_uids"] = _sanitize_auto_uids(incoming.get("auto_uids") or [])
+            _normalize_auto_patch(incoming, strict=False)
             if "download_types" in incoming:
                 _dt = incoming.get("download_types")
                 if (not isinstance(_dt, list)
@@ -473,6 +530,10 @@ class ConfigMixin:
             return
         # 不参与热更新、或只允许服务端/环境决定的键，单独拦掉
         data.pop("access_token", None)
+        _err = _normalize_auto_patch(data, strict=True)
+        if _err:
+            self._json({"error": _err}, 400)
+            return
         # 下载目录必须过边界校验：空串=默认目录；非空必须落在允许的根目录之内。
         # 以前这里只判断「键在不在白名单」，值可以是任意路径（实测可直接写成
         # /etc/nginx），等于给登录者一个任意目录写入能力。
@@ -537,7 +598,10 @@ class ConfigMixin:
         def _apply(cfg):
             cfg.update(data)
             return cfg
-        _, config = db.update_config(_apply)
+        ok, config = db.update_config(_apply)
+        if not ok:
+            self._json({"error": "保存配置失败：数据库写入异常，请稍后重试"}, 500)
+            return
         _bump_config_version()
         # 若涉及 TLS 校验开关，立即同步到运行中的 API 客户端
         if "insecure_tls" in data:

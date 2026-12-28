@@ -219,6 +219,18 @@ def init_db():
             conn.execute("CREATE INDEX IF NOT EXISTS idx_dyid ON downloads(data_dyid)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_bvid ON downloads(bvid)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_uid ON downloads(up_uid)")
+            # 旧版本可能留下重复 data_dyid/bvid，先保留最早一条再建唯一索引，
+            # 否则从旧库升级时 CREATE UNIQUE INDEX 会直接失败导致启动不了。
+            _idx_names = {r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='index' AND name IN ('uq_dyid','uq_bvid')")}
+            if "uq_dyid" not in _idx_names:
+                conn.execute(
+                    "DELETE FROM downloads WHERE data_dyid <> '' AND id NOT IN "
+                    "(SELECT MIN(id) FROM downloads WHERE data_dyid <> '' GROUP BY data_dyid)")
+            if "uq_bvid" not in _idx_names:
+                conn.execute(
+                    "DELETE FROM downloads WHERE bvid <> '' AND id NOT IN "
+                    "(SELECT MIN(id) FROM downloads WHERE bvid <> '' GROUP BY bvid)")
             for _sql in _UNIQUE_SQL:
                 conn.execute(_sql)
             conn.commit()
@@ -375,19 +387,21 @@ _CONFIG_TABLE = "app_config"
 _SYNC_TABLE = "sync_config"
 
 
-def _config_table_has_rows(conn, table):
+def _config_table_has_rows(conn, table, strict=False):
     try:
         return conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None
     except sqlite3.Error:
+        if strict:
+            raise
         return False
 
 
-def _read_config_db(table=_CONFIG_TABLE):
+def _read_config_db(table=_CONFIG_TABLE, strict=False):
     """从库读整份配置。表不存在或为空时返回 None（区别于「配置真空」的 {}）。"""
     with _db_lock:
         conn = _connect()
         try:
-            if not _config_table_has_rows(conn, table):
+            if not _config_table_has_rows(conn, table, strict=strict):
                 return None
             out = {}
             for k, v in conn.execute(f"SELECT key, value FROM {table}"):
@@ -398,6 +412,8 @@ def _read_config_db(table=_CONFIG_TABLE):
                     continue
             return out
         except sqlite3.Error:
+            if strict:
+                raise
             return None
         finally:
             conn.close()
@@ -436,6 +452,13 @@ def _load_config_any():
     """读配置。数据库是唯一存储，返回 {} 表示确实还没有配置。"""
     cfg = _read_config_db(_CONFIG_TABLE)
     return dict(cfg) if cfg is not None else {}
+
+
+def load_config_strict():
+    """严格读配置：数据库读取异常直接抛给调用方，禁止把读失败当成默认凭据。"""
+    with _config_lock:
+        cfg = _read_config_db(_CONFIG_TABLE, strict=True)
+        return dict(cfg) if cfg is not None else {}
 
 
 def load_user_config(user=DEFAULT_USER):
@@ -650,7 +673,8 @@ def add_history_many(items, user=DEFAULT_USER):
         did = _norm_val(item.get("data_dyid") or item.get("dyid") or "0")
         bv = _norm_val(item.get("bvid") or "0")
         rows.append((did, bv, str(item.get("title") or ""),
-                     str(item.get("up_uid") or ""), str(item.get("up_name") or "")))
+                     str(item.get("up_uid") or ""), str(item.get("up_name") or ""),
+                     item.get("time"), item.get("created_at")))
     if not rows:
         return 0, 0
     now_ts = time.time()
@@ -663,15 +687,28 @@ def add_history_many(items, user=DEFAULT_USER):
                 "SELECT data_dyid FROM downloads WHERE user=? AND data_dyid<>''", (user,))}
             existing_b = {r[0] for r in conn.execute(
                 "SELECT bvid FROM downloads WHERE user=? AND bvid<>''", (user,))}
-            for did, bv, title, up_uid, up_name in rows:
+            for did, bv, title, up_uid, up_name, raw_time, raw_created in rows:
                 if (did and did in existing_d) or (bv and bv in existing_b):
                     dup += 1
                     continue
+                row_ts = 0.0
+                if isinstance(raw_created, (int, float)) and not isinstance(raw_created, bool):
+                    row_ts = float(raw_created)
+                if not row_ts and raw_time:
+                    try:
+                        row_ts = time.mktime(time.strptime(str(raw_time).strip(), "%Y-%m-%d %H:%M"))
+                    except (ValueError, OverflowError):
+                        row_ts = 0.0
+                if not row_ts:
+                    row_ts = now_ts
+                row_time = str(raw_time or "").strip()
+                if not row_time:
+                    row_time = time.strftime("%Y-%m-%d %H:%M", time.localtime(row_ts))
                 cur = conn.execute(
                     "INSERT OR IGNORE INTO downloads "
                     "(data_dyid,bvid,title,up_uid,up_name,time,created_at,user) "
                     "VALUES (?,?,?,?,?,?,?,?)",
-                    (did, bv, title, up_uid, up_name, now_str, now_ts, user),
+                    (did, bv, title, up_uid, up_name, row_time, row_ts, user),
                 )
                 if cur.rowcount:
                     added += 1
@@ -911,7 +948,7 @@ def sync_delete_paths(paths):
 
 def sync_counts():
     """按状态汇总同步条数。"""
-    counts = {"done": 0, "failed": 0, "pending": 0, "total": 0}
+    counts = {"done": 0, "failed": 0, "pending": 0, "skipped": 0, "total": 0}
     with _db_lock:
         conn = _connect()
         try:

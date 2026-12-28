@@ -460,7 +460,7 @@ def _autoclean_tasks():
 #   到达终态即删行，所以表不会无限增长。
 # ========================================================
 
-def submit_download(kind, params, task_id=None):
+def submit_download(kind, params, task_id=None, message="排队中..."):
     """把一条下载提交进并发队列，并把元信息落库以便重启恢复。
 
     返回 task_id。params 必须含重试所需的全部字段（与原实现一致）。
@@ -474,7 +474,7 @@ def submit_download(kind, params, task_id=None):
                   or {"video": "投稿视频", "dynamic_video": "动态视频",
                       "image": "图文", "text": "文字", "live": "录播"}.get(ttype, "动态"))
     # 写入完整元信息（含 params 供失败重试）
-    update_task(task_id, "queued", 0, "排队中...", title=title,
+    update_task(task_id, "queued", 0, message, title=title,
                 upname=upname, task_type=ttype, params=params, task_label=task_label)
     # 先落库再入线程池：宁可多一条待恢复记录，也不要「已提交但重启后查无此人」。
     db.queue_put(task_id, kind, params, title=title, upname=upname, ttype=ttype)
@@ -571,8 +571,8 @@ def restore_pending_tasks():
             if _restore_cookie and not _p.get("cookie"):
                 _p["cookie"] = _restore_cookie
             submit_download(row.get("kind") or "video", _p,
-                            task_id=row.get("task_id"))
-            update_task(row["task_id"], "queued", 0, "服务重启，已恢复排队...")
+                            task_id=row.get("task_id"),
+                            message="服务重启，已恢复排队...")
             restored += 1
         except Exception as e:
             _logger.error("[队列恢复] 任务 %s 恢复失败：%s", row.get("task_id"), e)

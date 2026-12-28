@@ -521,6 +521,11 @@ class LiveRecorder:
             _final = "done"
             _fm = f"录制完成（{len(sess['segments'])} 个分段）"
         sess["ended_at"] = time.time()
+        # 会话结束后允许下一次直播轮询重新尝试（尤其取流/ffmpeg 失败后主播仍在线）。
+        try:
+            self._live_state[str(sess.get("mid") or "")] = False
+        except Exception:
+            pass
         self._log("info", f"[{sess['uname']}] 会话结束，共 {len(sess['segments'])} 个文件")
         # 同步任务终态到下载任务面板。不写下载历史（downloads 表）：
         # 一场直播动辄几 GB、与投稿记录混在一起会污染「已下载」列表和去重口径。
@@ -662,7 +667,14 @@ class LiveRecorder:
                 params={"mid": str(mid)},
                 extra_headers={"Referer": "https://live.bilibili.com/"},
             )
-            return bool(d.get("code") == 0 and (d.get("data") or {}).get("liveStatus") == 1)
+            if not isinstance(d, dict) or d.get("code") != 0:
+                # 风控/房间接口业务失败不是“下播”，返回未知让录制走重连而不是结束。
+                return None
+            data = d.get("data") or {}
+            status = data.get("liveStatus")
+            if status is None:
+                return None
+            return bool(status == 1)
         except Exception:
             return None
 
@@ -673,14 +685,16 @@ class LiveRecorder:
             sess = self._sessions.get(mid)
             if not sess:
                 return {"ok": False, "error": "该 UP 主没有进行中的录制"}
+            if sess.get("ended_at") or sess.get("status") in ("done", "error", "cancelled", "stopped"):
+                return {"ok": False, "error": "该录制会话已结束"}
             sess["stop_flag"] = True
             proc = sess.get("proc")
-        self._graceful_stop(proc)
-        self._log("info", f"[{sess['uname']}] 已请求停止录制")
-        # 立即在下载任务面板标记「取消中」，最终态由 _record_loop 的 finally 落为 cancelled
-        _tid = sess.get("task_id")
+            _tid = sess.get("task_id")
+        # 先标记取消中再阻塞等 ffmpeg，避免录制线程先落终态后又被这里覆盖回 cancelling。
         if _tid:
             bilibili.update_task(_tid, "cancelling", 0, "正在停止录制...")
+        self._graceful_stop(proc)
+        self._log("info", f"[{sess['uname']}] 已请求停止录制")
         return {"ok": True}
 
     def snapshot(self, mid):
@@ -753,6 +767,10 @@ class LiveRecorder:
                     r = self.start(mid, u.get("name") or mid)
                     if r.get("ok") and not r.get("already"):
                         started += 1
+                    elif not r.get("ok"):
+                        # 启动失败（风控/取流/目录/ffmpeg）必须允许下轮重试，
+                        # 不能把 _live_state 留在 True 后被 prev is True 永久跳过。
+                        self._live_state[mid] = False
                 elif not live and prev is True:
                     # 主播下播：录制线程通常已自行退出，这里只做状态记录
                     self._log("info", f"[{u.get('name') or mid}] 检测到下播")

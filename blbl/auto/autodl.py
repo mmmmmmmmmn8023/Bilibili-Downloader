@@ -689,6 +689,11 @@ def _auto_process_batch(dyns, cfg, cutoff_end, types, uid, uname, cookie, max_pa
         if label not in types:
             stats["disabled_type"] += 1
             continue
+        # 下载器只支持这些动态类型；转发的视频（带 bvid）走 video 路径，
+        # 转发图文/文字与未知类型提交后必然 BADTYPE 永久失败，提前跳过。
+        if dtype == "unknown" or (dtype == "forward" and not d.get("bvid")):
+            stats["unsupported_type"] = int(stats.get("unsupported_type") or 0) + 1
+            continue
         # 已通过类型+日期过滤，标记本批确有相关内容（用于「提前停」判据）
         passed_filter = True
         # 去重检查（按归属用户）
@@ -764,6 +769,7 @@ def _auto_download_up(api, uid, uname, seen=None, force_full=False, quiet=False,
         total_new = 0
         remaining_budget = submit_budget
         limit_hit = False
+        scan_complete = False
         empty_batch_count = 0  # 连续空批计数，稳定后停止
         total_disabled = 0
         total_old = 0
@@ -805,12 +811,19 @@ def _auto_download_up(api, uid, uname, seen=None, force_full=False, quiet=False,
             # 只要它确属该类型+日期范围，就说明已扫到历史边界；反之若整批都被类型/日期过滤掉
             # （passed_filter=False），则不提前停，继续翻页找真正的目标内容。
             if all_older_than_cutoff:
+                scan_complete = True
                 if full_scan:
                     auto_log(f"{uname}({uid}): 第 {batch_no} 批均早于起始日期，停止继续扫描")
                 break
             if not full_scan:
-                # 日常快速检查：最新批无新内容即停；更老的历史补扫交给每日完整检查
+                # 日常快速检查：最新批无新内容即停；更老的历史补扫交给每日完整检查。
+                # 但如果整批都被类型/日期过滤掉（passed_filter=False），继续翻下一批，
+                # 避免“最新一批全是未启用类型”时漏掉第二批真正的目标内容。
                 if sub_new == 0:
+                    if not passed_filter and has_more and next_offset:
+                        offset = next_offset
+                        time.sleep(0.2)
+                        continue
                     if submit_failed > 0:
                         auto_log(f"{uname}({uid}): 快速检查第 {batch_no} 批提交失败 {submit_failed} 条，停止继续扫描（下次检查重试）", "warn")
                     break
@@ -839,6 +852,7 @@ def _auto_download_up(api, uid, uname, seen=None, force_full=False, quiet=False,
                              + "，停止继续扫描")
                 break
             if not has_more or not next_offset:
+                scan_complete = True
                 auto_log(f"{uname}({uid}): 已翻到底，共 {total_new} 条新内容")
                 break
             offset = next_offset
@@ -847,7 +861,7 @@ def _auto_download_up(api, uid, uname, seen=None, force_full=False, quiet=False,
         # 成功扫完（无论是否有新内容都算本次成功），清除该 UP 失败计数
         _auto_fail_count[uid] = 0
         _auto_fail_time.pop(uid, None)
-        if full_scan and cutoff_date and not limit_hit:
+        if full_scan and cutoff_date and scan_complete and not limit_hit:
             try:
                 db.auto_scan_set(uid, cutoff_date, time.time())
             except Exception:
