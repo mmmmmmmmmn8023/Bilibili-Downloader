@@ -3212,3 +3212,26 @@
   }
   .user-info .monitor-btn { margin-left: auto; flex: 0 0 auto; }
 }
+
+/* ===== 动态卡手机紧凑样式：仅 401–680px 两列区间 =====
+   对齐 DYD ≤680px 动态卡的紧凑规格；≤400px 会进入 1 列，
+   保持基础字号/间距，避免 370px 大卡配 12px 小字。 */
+@media (min-width: 401px) and (max-width: 680px) {
+  .dyn-grid .card.dynamic-card { padding: 10px 9px; gap: 8px; border-radius: 8px; }
+  .dyn-grid .dynamic-card .dy-header-wrap { margin-bottom: 6px; }
+  .dyn-grid .dynamic-card .dy-header { gap: 4px; flex-wrap: wrap; }
+  .dyn-grid .dynamic-card .dy-type,
+  .dyn-grid .dynamic-card .dy-pinned { font-size: 10px; padding: 1px 5px; }
+  .dyn-grid .dynamic-card .dy-time { font-size: 9px; }
+  .dyn-grid .dynamic-card .dy-title-wrap { min-height: 32px; }
+  .dyn-grid .dynamic-card .dy-title { font-size: 12px; line-height: 1.4; }
+  .dyn-grid .dynamic-card .dy-text { font-size: 11px; line-height: 1.45; }
+  .dyn-grid .dynamic-card .dy-cover-wrap,
+  .dyn-grid .dynamic-card .dy-images-wrap { margin-top: 6px; }
+  .dyn-grid .dynamic-card .dy-cover-wrap { border-radius: 6px; }
+  .dyn-grid .dynamic-card .dy-actions-wrap { padding-top: 6px; }
+  .dyn-grid .dynamic-card .dy-actions { gap: 4px; }
+  .dyn-grid .dynamic-card .btn-direct,
+  .dyn-grid .dynamic-card .btn-download { padding: 3px 6px; font-size: 11px; min-width: 0; border-radius: 5px; }
+  .dyn-grid .dynamic-card .item-checkbox { width: 14px; height: 14px; }
+}
