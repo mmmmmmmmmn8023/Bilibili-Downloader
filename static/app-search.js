@@ -579,7 +579,7 @@ function addUp(uid, name, face) {
   persistFavUps();
   renderFavUps();
   if (evicted) {
-    showToast(`已收藏 ${name || uid}；超出 ${FAV_UP_LIMIT} 个上限，已移出最早收藏的 ${evicted}`);
+    showToast(`已收藏 ${name || uid}；超出 ${FAV_UP_LIMIT} 个上限，已移出最早收藏的 ${evicted}`, "warn");
   } else {
     showToast(existed ? "已置顶 · " + (name || ("UID:" + uid)) : "收藏成功 · " + (name || ("UID:" + uid)));
   }

@@ -79,7 +79,7 @@ function _isBiliGateUrl(url) {
   } catch (e) { return false; }
 }
 function _biliGatePrompt(msg) {
-  try { showToast(msg || "请先扫码登录 B站"); } catch (e) {}
+  try { showToast(msg || "请先扫码登录 B站", "warn"); } catch (e) {}
   try { openAccountModal(); } catch (e) {}
 }
 const _nativeFetch = window.fetch.bind(window);

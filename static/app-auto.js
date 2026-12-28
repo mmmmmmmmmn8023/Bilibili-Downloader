@@ -440,8 +440,8 @@ async function saveAutoCutoffDate() {
       body: JSON.stringify({ auto_cutoff_date: val }),
     });
     const d = await r.json().catch(() => ({}));
-    if (!r.ok || d.ok === false) showToast(d.error || "保存起始日期失败");
-  } catch (e) { showToast("保存起始日期失败：" + e.message); }
+    if (!r.ok || d.ok === false) showToast(d.error || "保存起始日期失败", "err");
+  } catch (e) { showToast("保存起始日期失败：" + e.message, "err"); }
 }
 async function toggleAutoSchedule() {
   const toggle = document.getElementById("autoScheduleToggle");
@@ -461,13 +461,13 @@ async function toggleAutoSchedule() {
       if (toggle) toggle.checked = !enabled;
       if (sel) sel.disabled = enabled;
       renderAutoStatusBox(autoUpList.length, 0);
-      showToast(d.error || "保存定时检查开关失败");
+      showToast(d.error || "保存定时检查开关失败", "err");
     }
   } catch (e) {
     if (toggle) toggle.checked = !enabled;
     if (sel) sel.disabled = enabled;
     renderAutoStatusBox(autoUpList.length, 0);
-    showToast("保存定时检查开关失败：" + e.message);
+    showToast("保存定时检查开关失败：" + e.message, "err");
   }
 }
 async function saveAutoInterval() {
@@ -480,8 +480,8 @@ async function saveAutoInterval() {
       body: JSON.stringify({ auto_interval: val }),
     });
     const d = await r.json().catch(() => ({}));
-    if (!r.ok || d.ok === false) showToast(d.error || "保存检查间隔失败");
-  } catch (e) { showToast("保存检查间隔失败：" + e.message); }
+    if (!r.ok || d.ok === false) showToast(d.error || "保存检查间隔失败", "err");
+  } catch (e) { showToast("保存检查间隔失败：" + e.message, "err"); }
 }
 // 保存自动化高级设置：风控冷却 / 每轮最多提交 / 完成通知 企业微信 webhook
 async function saveAutoAdvanced() {
@@ -491,7 +491,7 @@ async function saveAutoAdvanced() {
   const cooldown = cdEl && cdEl.value ? Math.max(0, parseInt(cdEl.value, 10) || 0) : 0;
   const batchLimit = blEl && blEl.value.trim() !== "" ? parseInt(blEl.value, 10) : 5;
   if (!(batchLimit >= 1 && batchLimit <= 50)) {
-    showToast("每轮最多提交需为 1~50 个");
+    showToast("每轮最多提交需为 1~50 个", "warn");
     if (blEl) { try { blEl.focus(); } catch (e) {} }
     return;
   }
@@ -522,9 +522,9 @@ async function saveAutoAdvanced() {
       if (typeof autoStatus === "object") autoStatus = {};
       autoStatusAt = 0;   // 同时清节流时间戳，否则 5 分钟内再开弹窗不会重新拉状态
     } else {
-      showToast(d.error || "保存失败，请检查后重试");
+      showToast(d.error || "保存失败，请检查后重试", "err");
     }
-  } catch (e) { showToast("保存失败：" + e.message); }
+  } catch (e) { showToast("保存失败：" + e.message, "err"); }
 }
 async function toggleAutoUp(uid) {
   const u = autoUpList.find(u => String(u.uid) === String(uid));
@@ -572,13 +572,13 @@ async function manualAutoCheck() {
     const resp = await fetch("/api/auto/check", { method: "POST" });
     const d = await resp.json().catch(() => ({}));
     if (!resp.ok || d.ok === false) {
-      showToast(d.error || ("检查失败（HTTP " + resp.status + "）"));
+      showToast(d.error || ("检查失败（HTTP " + resp.status + "）"), "err");
       if (btn) { btn.textContent = "立即检查"; btn.disabled = false; }
       return;
     }
     if (btn) { btn.textContent = "已触发"; setTimeout(() => { if (btn) { btn.textContent = "立即检查"; btn.disabled = false; } }, 2000); }
   } catch (e) {
-    showToast("检查失败：" + e.message);
+    showToast("检查失败：" + e.message, "err");
     if (btn) { btn.textContent = "立即检查"; btn.disabled = false; }
   }
 }
@@ -593,7 +593,7 @@ function openAccountModal() {
 function autoOpenCookieOnProblem() {
   if (window.__cookieExpiredPrompted) return;
   window.__cookieExpiredPrompted = true;
-  showToast("B站登录已过期，请在「设置 → 账号设置」重新扫码登录");
+  showToast("B站登录已过期，请在「设置 → 账号设置」重新扫码登录", "warn");
 }
 function closeAccountModal() {
   const m = document.getElementById("accountModal");

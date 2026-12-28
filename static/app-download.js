@@ -53,7 +53,7 @@ async function downloadVideo(bvid, title, username, silent, page, dynType, sourc
   const ownerCtx = owner || snapshotOwner();
   const inflightKey = "v:" + bvid + (page ? "#P" + page : "");
   if (dlInflightKeys.has(inflightKey)) {
-    if (!silent) showToast("正在提交下载请求，请稍候…");
+    if (!silent) showToast("正在提交下载请求，请稍候…", "info");
     return false;
   }
   dlInflightKeys.add(inflightKey);
@@ -96,7 +96,7 @@ async function downloadVideo(bvid, title, username, silent, page, dynType, sourc
       if (data.already_active) {
         // 后端已有同目标的进行中任务（重复提交/请求中断后重试）
         if (data.task_id) taskItemMap[data.task_id] = { type: "video", id: bvid, title: taskTitle, page: page || 0 };
-        if (!silent) showToast("该内容正在下载中，已跳过重复提交");
+        if (!silent) showToast("该内容正在下载中，已跳过重复提交", "warn");
         toggleDownloadPanel(true);
         startPolling();
         return false;
@@ -143,7 +143,7 @@ async function downloadDynamic(dynamic, silent, page, owner = null) {
   const ownerCtx = owner || dynamic._owner || snapshotOwner();
   const inflightKey = "d:" + String(dynamic.id || dynamic.bvid || "") + (page ? "#P" + page : "");
   if (dlInflightKeys.has(inflightKey)) {
-    if (!silent) showToast("正在提交下载请求，请稍候…");
+    if (!silent) showToast("正在提交下载请求，请稍候…", "info");
     return false;
   }
   dlInflightKeys.add(inflightKey);
@@ -182,7 +182,7 @@ async function downloadDynamic(dynamic, silent, page, owner = null) {
       }
       if (data.already_active) {
         if (data.task_id) taskItemMap[data.task_id] = { type: "dynamic", id: dynamic.id, bvid: dynamic.bvid || "0", title: dynamic.title || dynamic.text?.slice(0, 30), page: page || 0 };
-        if (!silent) showToast("该内容正在下载中，已跳过重复提交");
+        if (!silent) showToast("该内容正在下载中，已跳过重复提交", "warn");
         toggleDownloadPanel(true);
         startPolling();
         return false;
@@ -609,7 +609,7 @@ function closeDlAllModal() {
 function confirmDlAllScope() {
   const picked = document.querySelector('input[name="dlAllScope"]:checked');
   if (!picked) {
-    showToast("请先选择下载范围");
+    showToast("请先选择下载范围", "warn");
     return;
   }
   const scope = picked.value || "全部";

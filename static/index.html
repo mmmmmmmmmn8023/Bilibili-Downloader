@@ -6,7 +6,7 @@
   <meta name="referrer" content="no-referrer">
   <title>B站下载器</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2048%2048%22%3E%3Cpath%20d%3D%22M17.5%2010.5%2012.5%204M30.5%2010.5%2035.5%204%22%20fill%3D%22none%22%20stroke%3D%22%23fb7299%22%20stroke-width%3D%224.2%22%20stroke-linecap%3D%22round%22%2F%3E%3Cpath%20fill%3D%22%23fb7299%22%20fill-rule%3D%22evenodd%22%20clip-rule%3D%22evenodd%22%20d%3D%22M13%2010.5h22c5.5%200%209%203.5%209%209v17c0%205.5-3.5%209-9%209H13c-5.5%200-9-3.5-9-9v-17c0-5.5%203.5-9%209-9Zm7%208.5v15l12.5-7.5L20%2019Z%22%2F%3E%3C%2Fsvg%3E">
-  <link rel="stylesheet" href="/static/app.css?v=20261217-strict109">
+  <link rel="stylesheet" href="/static/app.css?v=20261217-strict112">
 </head>
 <body>
 
@@ -259,10 +259,10 @@
        - lines：逐条列出的影响说明（数组）
        - danger：危险操作时按钮改为红色 -->
   <div class="modal-overlay" id="confirmModal" onclick="if(event.target===this)resolveConfirm(false)">
-    <div class="modal confirm-modal">
+    <div class="modal confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
       <div class="modal-header" style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
         <h3 id="confirmTitle" style="margin-bottom:0;">确认</h3>
-        <button class="history-close" onclick="resolveConfirm(false)" title="关闭" aria-label="关闭"><svg class="i"><use href="#ic-x"/></svg></button>
+        <button type="button" class="history-close" onclick="resolveConfirm(false)" title="关闭" aria-label="关闭"><svg class="i"><use href="#ic-x"/></svg></button>
       </div>
       <div class="confirm-body">
         <div class="confirm-message" id="confirmMessage"></div>
@@ -270,8 +270,8 @@
         <div class="confirm-foot" id="confirmFoot"></div>
       </div>
       <div class="account-row-actions" style="margin-top:16px;">
-        <button class="btn-primary" id="confirmOkBtn" onclick="resolveConfirm(true)">确定</button>
-        <button class="btn-secondary" id="confirmCancelBtn" onclick="resolveConfirm(false)">取消</button>
+        <button type="button" class="btn-primary" id="confirmOkBtn" onclick="resolveConfirm(true)">确定</button>
+        <button type="button" class="btn-secondary" id="confirmCancelBtn" onclick="resolveConfirm(false)">取消</button>
       </div>
     </div>
   </div>
@@ -903,16 +903,16 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261217-strict109"></script>
-  <script src="/static/app-search.js?v=20261217-strict109"></script>
-  <script src="/static/app-download.js?v=20261217-strict109"></script>
-  <script src="/static/app-history.js?v=20261217-strict109"></script>
-  <script src="/static/app-settings.js?v=20261217-strict109"></script>
-  <script src="/static/app-common.js?v=20261217-strict109"></script>
-  <script src="/static/app-live.js?v=20261217-strict109"></script>
-  <script src="/static/app-auto.js?v=20261217-strict109"></script>
-  <script src="/static/app-account.js?v=20261217-strict109"></script>
-  <script src="/static/app-self.js?v=20261217-strict109"></script>
-  <script src="/static/app-init.js?v=20261217-strict109"></script>
+  <script src="/static/app.js?v=20261217-strict112"></script>
+  <script src="/static/app-search.js?v=20261217-strict112"></script>
+  <script src="/static/app-download.js?v=20261217-strict112"></script>
+  <script src="/static/app-history.js?v=20261217-strict112"></script>
+  <script src="/static/app-settings.js?v=20261217-strict112"></script>
+  <script src="/static/app-common.js?v=20261217-strict112"></script>
+  <script src="/static/app-live.js?v=20261217-strict112"></script>
+  <script src="/static/app-auto.js?v=20261217-strict112"></script>
+  <script src="/static/app-account.js?v=20261217-strict112"></script>
+  <script src="/static/app-self.js?v=20261217-strict112"></script>
+  <script src="/static/app-init.js?v=20261217-strict112"></script>
 </body>
 </html>

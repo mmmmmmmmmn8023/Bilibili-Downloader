@@ -170,7 +170,7 @@ async function liveStartManual() {
     return;
   }
   const mid = (midEl ? midEl.value : "").trim();
-  if (!/^\d+$/.test(mid)) { showToast("请输入有效的 UP 主 UID（纯数字）"); return; }
+  if (!/^\d+$/.test(mid)) { showToast("请输入有效的 UP 主 UID（纯数字）", "warn"); return; }
   const u = autoUpList.find((x) => String(x.uid) === mid);
   try {
     const r = await fetch("/api/live/start", {

@@ -715,7 +715,7 @@ function renderDownloadPanel() {
   if (active.length === 0) {
     const _b = batchFinishedCounts;
     if (prevActiveCount > 0 && (_b.ok + _b.err + _b.cancelled) > 0) {
-      showToast(`下载完成 · 成功 ${_b.ok} · 失败 ${_b.err}` + (_b.cancelled ? ` · 取消 ${_b.cancelled}` : ""));
+      showToast(`下载完成 · 成功 ${_b.ok} · 失败 ${_b.err}` + (_b.cancelled ? ` · 取消 ${_b.cancelled}` : ""), (_b.err || _b.cancelled) ? "warn" : "ok");
     }
     batchFinishedCounts = { ok: 0, err: 0, cancelled: 0 };
     // 不再调用 stopPolling()，保持常驻轮询以接收自动化下发的任务
@@ -884,12 +884,20 @@ function showToast(msg, type) {
     document.body.appendChild(el);
   }
   const t = type === "ok" ? "" : (type || "");
+  const text = String(msg == null ? "" : msg);
   el.className = "dl-toast" + (t ? " " + t : "");
-  el.textContent = msg;
+  el.setAttribute("role", t === "err" ? "alert" : "status");
+  el.setAttribute("aria-live", t === "err" ? "assertive" : "polite");
+  el.setAttribute("aria-atomic", "true");
+  el.setAttribute("aria-hidden", "false");
+  el.textContent = text;
   el.classList.add("show");
   clearTimeout(el._timer);
-  const dur = Math.min(9000, Math.max(4000, String(msg).length * 90));
-  el._timer = setTimeout(() => el.classList.remove("show"), dur);
+  const dur = Math.min(9000, Math.max(4000, text.length * 90));
+  el._timer = setTimeout(() => {
+    el.classList.remove("show");
+    el.setAttribute("aria-hidden", "true");
+  }, dur);
 }
 
 async function cancelTask(taskId) {
@@ -927,7 +935,7 @@ async function retryTask(taskId) {
       kickStatusPoll();
     } else if (d.reason === "active_exists") {
       // 已有同视频的进行中任务，跳过重发
-      showToast(d.message || "该视频正在下载中，已跳过重复提交");
+      showToast(d.message || "该视频正在下载中，已跳过重复提交", "warn");
     } else if (d.error) {
       showToast(d.error, "err");
     } else {

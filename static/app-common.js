@@ -2,6 +2,7 @@
 // 替代浏览器原生 confirm()：样式随主题、不阻塞渲染、移动端表现一致。
 // 用法：if (!(await askConfirm({...}))) return;
 let _confirmResolver = null;
+let _confirmReturnFocus = null;
 
 function askConfirm(opts) {
   const o = opts || {};
@@ -16,6 +17,7 @@ function askConfirm(opts) {
     _confirmResolver = null;
     try { r(false); } catch (e) {}
   }
+  if (!modal.classList.contains("show")) _confirmReturnFocus = document.activeElement;
   const setText = (id, txt) => {
     const el = document.getElementById(id);
     if (el) el.textContent = txt || "";
@@ -46,8 +48,13 @@ function askConfirm(opts) {
 function resolveConfirm(ok) {
   const modal = document.getElementById("confirmModal");
   if (modal) modal.classList.remove("show");
+  const back = _confirmReturnFocus;
+  _confirmReturnFocus = null;
   const r = _confirmResolver;
   _confirmResolver = null;
+  if (back && back.isConnected && typeof back.focus === "function") {
+    try { back.focus(); } catch (e) {}
+  }
   if (r) { try { r(!!ok); } catch (e) {} }
 }
 
@@ -67,6 +74,7 @@ function askNotice(opts) {
     _confirmResolver = null;
     try { r(false); } catch (e) {}
   }
+  if (!modal.classList.contains("show")) _confirmReturnFocus = document.activeElement;
   const setText = (id, txt) => {
     const el = document.getElementById(id);
     if (el) el.textContent = txt || "";
@@ -84,10 +92,11 @@ function askNotice(opts) {
   if (okBtn) {
     okBtn.textContent = o.okText || "知道了";
     okBtn.classList.remove("danger");
-    try { okBtn.focus(); } catch (e) {}
   }
   if (cancelBtn) cancelBtn.style.display = "none";   // 提示模式：隐藏取消
   modal.classList.add("show");
+  // 必须在弹窗显示后再聚焦；隐藏元素无法获得焦点
+  if (okBtn) { try { okBtn.focus(); } catch (e) {} }
   return new Promise((resolve) => {
     // 包一层，关闭后恢复「取消」按钮，避免影响后续 askConfirm
     _confirmResolver = (v) => {

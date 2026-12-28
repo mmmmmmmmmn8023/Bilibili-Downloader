@@ -147,7 +147,7 @@ async function saveDlSettings() {
   const px = document.getElementById("proxyInput");
   if (px) {
     const pv = px.value.trim();
-    if (pv && !/^https?:\/\//i.test(pv)) { showToast("HTTP 代理需以 http:// 或 https:// 开头"); dlSaving = false; return; }
+    if (pv && !/^https?:\/\//i.test(pv)) { showToast("HTTP 代理需以 http:// 或 https:// 开头", "err"); dlSaving = false; return; }
     payload.proxy = pv;
   }
   const sl = document.getElementById("speedLimitInput");
@@ -180,7 +180,7 @@ async function saveDlSettings() {
       body: JSON.stringify(payload),
     });
     const d = await resp.json();
-    if (!d.ok) { showToast("保存失败：" + (d.error || "请检查后重试")); return; }
+    if (!d.ok) { showToast("保存失败：" + (d.error || "请检查后重试"), "err"); return; }
     // 服务端保存成功后再更新本地权威；失败时本地从未改动，自然无需回滚
     dlPrefs = { types: savedTypes || getDownloadTypeCategories(), qn: payload.qn };
     try {
@@ -193,7 +193,7 @@ async function saveDlSettings() {
     pruneSelectionByDownloadTypes();
     closeDlModal();
   } catch (e) {
-    showToast("保存失败：" + e.message);
+    showToast("保存失败：" + e.message, "err");
   } finally {
     dlSaving = false;
   }
@@ -588,10 +588,10 @@ async function syncResetFailed() {
   try {
     const resp = await fetch("/api/sync/reset_failed", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
     const d = await resp.json();
-    if (!d.ok) { showToast(d.error || "重置失败"); return; }
+    if (!d.ok) { showToast(d.error || "重置失败", "err"); return; }
     showToast("已重置 " + d.reset + " 条失败记录");
     loadSyncStatus();
-  } catch (e) { showToast("重置失败: " + e.message); }
+  } catch (e) { showToast("重置失败: " + e.message, "err"); }
 }
 
 /* 「上传后删本地」勾选时才显示保留小时，未勾选时整行禁用并置灰 */
@@ -658,11 +658,11 @@ async function saveSyncConfig() {
       body: JSON.stringify(payload),
     });
     const d = await resp.json();
-    if (!d.ok) { showToast(d.error || "保存失败"); return; }
+    if (!d.ok) { showToast(d.error || "保存失败", "err"); return; }
     showToast(d.config && d.config.enabled ? "已保存，自动同步已开启" : "已保存");
     closeSyncModal();
   } catch (e) {
-    showToast("保存失败: " + e.message);
+    showToast("保存失败: " + e.message, "err");
   }
 }
 
@@ -675,10 +675,10 @@ async function syncScanNow() {
     });
     const d = await resp.json();
     showToast(d.ok ? "已触发一次性扫描（不受自动同步开关限制），稍后刷新查看结果"
-                  : (d.error || "扫描失败"));
+                  : (d.error || "扫描失败"), d.ok ? "ok" : "err");
     if (d.ok) setTimeout(loadSyncStatus, 4000);
   } catch (e) {
-    showToast("扫描失败: " + e.message);
+    showToast("扫描失败: " + e.message, "err");
   }
 }
 
@@ -689,12 +689,12 @@ async function syncBackupNow(btn) {
       method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
     });
     const d = await resp.json();
-    if (!d.ok) { showToast("备份失败: " + (d.error || "未知错误")); }
-    else if (d.skipped) { showToast("备份内容未变化，已跳过上传"); }
+    if (!d.ok) { showToast("备份失败: " + (d.error || "未知错误"), "err"); }
+    else if (d.skipped) { showToast("备份内容未变化，已跳过上传", "info"); }
     else { showToast("设置与下载记录已备份（" + _fmtSize(d.size || 0) + "" + (d.history_count ? "，" + d.history_count + " 条记录" : "") + "）"); }
     loadSyncStatus(false);
   } catch (e) {
-    showToast("备份失败: " + e.message);
+    showToast("备份失败: " + e.message, "err");
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = "立即备份到网盘"; }
   }
@@ -719,7 +719,7 @@ async function syncRestoreBackup(btn) {
       method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
     });
     const d = await resp.json().catch(() => ({}));
-    if (!d.ok) { showToast("恢复失败: " + (d.error || "未知错误")); return; }
+    if (!d.ok) { showToast("恢复失败: " + (d.error || "未知错误"), "err"); return; }
     const parts = [];
     if (d.applied && d.applied.length) parts.push("已应用：" + d.applied.join("、"));
     if (d.skipped && d.skipped.length) parts.push("跳过：" + d.skipped.join("、"));
@@ -727,7 +727,7 @@ async function syncRestoreBackup(btn) {
     loadSyncStatus(false);
     await askNotice({ message: "恢复完成，建议刷新页面；部分设置需重启服务后完全生效。" + (d.snapshot ? "\n本地快照：" + d.snapshot : "") });
   } catch (e) {
-    showToast("恢复失败: " + e.message);
+    showToast("恢复失败: " + e.message, "err");
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = "从网盘恢复最新备份"; }
   }
@@ -737,20 +737,20 @@ async function syncAuthStart() {
   try {
     const resp = await fetch("/api/sync/auth_url");
     const d = await resp.json();
-    if (!d.ok) { showToast(d.error || "获取授权链接失败"); return; }
+    if (!d.ok) { showToast(d.error || "获取授权链接失败", "err"); return; }
     window.open(d.url, "_blank", "noopener");
     const codeEl = document.getElementById("syncAuthCode");
     if (codeEl) codeEl.focus();
-    showToast("已打开授权页：登录后复制授权码，粘贴到输入框再提交");
+    showToast("已打开授权页：登录后复制授权码，粘贴到输入框再提交", "info");
   } catch (e) {
-    showToast("获取授权链接失败: " + e.message);
+    showToast("获取授权链接失败: " + e.message, "err");
   }
 }
 
 async function syncAuthSubmit() {
   const el = document.getElementById("syncAuthCode");
   const code = el ? el.value.trim() : "";
-  if (!code) { showToast("请先粘贴授权码"); return; }
+  if (!code) { showToast("请先粘贴授权码", "warn"); return; }
   try {
     const resp = await fetch("/api/sync/auth_code", {
       method: "POST",
@@ -758,13 +758,13 @@ async function syncAuthSubmit() {
       body: JSON.stringify({ code }),
     });
     const d = await resp.json();
-    showToast(d.ok ? (d.message || "授权成功") : (d.error || "授权失败"));
+    showToast(d.ok ? (d.message || "授权成功") : (d.error || "授权失败"), d.ok ? "ok" : "err");
     if (d.ok) {
       if (el) el.value = "";
       loadSyncStatus();
     }
   } catch (e) {
-    showToast("授权失败: " + e.message);
+    showToast("授权失败: " + e.message, "err");
   }
 }
 
@@ -787,14 +787,14 @@ async function syncAuthChange() {
       body: "{}",
     });
     const d = await resp.json();
-    if (!d.ok) { showToast(d.error || "清除授权失败"); return; }
-    showToast(d.removed ? "已清除旧的授权凭据，请重新授权" : "当前没有已保存的授权凭据，请直接授权");
+    if (!d.ok) { showToast(d.error || "清除授权失败", "err"); return; }
+    showToast(d.removed ? "已清除旧的授权凭据，请重新授权" : "当前没有已保存的授权凭据，请直接授权", "info");
     const sec = document.getElementById("syncAuthSection");
     if (sec) sec.classList.remove("done");
     const code = document.getElementById("syncAuthCode");
     if (code) { code.value = ""; code.focus(); }
     loadSyncStatus();
   } catch (e) {
-    showToast("清除授权失败: " + e.message);
+    showToast("清除授权失败: " + e.message, "err");
   }
 }

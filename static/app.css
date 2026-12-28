@@ -1876,7 +1876,7 @@
     /* 完成 / 操作提示 toast：支持多行（message 用 \n 分行）与语义色。
        原先强制 nowrap + ellipsis，录播总开关等较长提示会被截断看不全。 */
     .dl-toast {
-      position: fixed; top: 70px; right: 24px; z-index: 400;
+      position: fixed; top: calc(70px + env(safe-area-inset-top)); right: calc(24px + env(safe-area-inset-right)); z-index: 400;
       background: #1f6f43; color: #fff; padding: 10px 16px; border-radius: 8px;
       font-size: 13px; line-height: 1.6; box-shadow: 0 4px 16px rgba(0,0,0,0.4);
       opacity: 0; transform: translateY(-8px); pointer-events: none;
@@ -1893,7 +1893,7 @@
        锁住背景滚动 —— 否则移动端在遮罩上滑动会把底下的页面一起滚走。
        提示条固定在顶部靠右（设置按钮下方），弹窗打开时保持原位。 */
     body.modal-open { overflow: hidden; }
-    body.modal-open .dl-toast { top: 70px; }
+    body.modal-open .dl-toast { top: calc(70px + env(safe-area-inset-top)); }
     body.modal-open .dl-toast.show { transform: translateY(0); }
     /* 登录框未关时藏掉底栏与设置按钮：它们会从登录卡下面/右边露出来 */
     body.logged-out .app-footer, body.logged-out .nav-settings { display: none; }
@@ -1916,7 +1916,7 @@
        （只能看到底下的自动下载弹窗）。
        提到 340（高于 .modal-overlay 的 330，低于 toast 的 400）即可。 */
     #confirmModal { z-index: 340; }
-    .confirm-modal { width: 420px; max-width: 92vw; }
+    .confirm-modal { width: 420px; max-width: 92vw; overflow-y: auto; overscroll-behavior: contain; }
     .confirm-body { font-size: 13px; color: #c9d1d9; line-height: 1.7; }
     .confirm-message { white-space: pre-wrap; }
     .confirm-lines { margin: 8px 0 0; padding-left: 18px; color: #8b949e; }
