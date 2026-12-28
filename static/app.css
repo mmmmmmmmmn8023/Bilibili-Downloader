@@ -3246,3 +3246,11 @@
   .dyn-grid .dynamic-card .btn-download { padding: 3px 6px; font-size: 11px; min-width: 0; border-radius: 5px; }
   .dyn-grid .dynamic-card .item-checkbox { width: 14px; height: 14px; }
 }
+
+    /* ===== 统一按压反馈：除图片预览左右箭头（自身用 transform 定位）外 ===== */
+    button:not(:disabled):not(.img-preview-nav):active,
+    a.btn-direct:active,
+    a.btn-text:active {
+      transform: translateY(1px) scale(.97);
+      filter: brightness(.92);
+    }
