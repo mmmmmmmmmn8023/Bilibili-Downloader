@@ -1435,7 +1435,7 @@
     }
     .btn-download:not(:disabled):active {
       background: #1f7a2f;
-      transform: translateY(1px) scale(.97);
+      transform: scale(.96);
     }
     .btn-download:disabled { opacity: 0.5; cursor: not-allowed; }
     .btn-download.downloading { background: #21262d; border: 1px solid #30363d; }
@@ -1513,7 +1513,7 @@
     }
     .btn-download-sm:not(:disabled):active {
       background: #1f7a2f;
-      transform: translateY(1px) scale(.97);
+      transform: scale(.96);
     }
     /* 分P 弹窗内容 */
     #pagesModalBody { max-height: 62vh; overflow-y: auto; }
@@ -3273,6 +3273,6 @@
     button:not(:disabled):not(.img-preview-nav):active,
     a.btn-direct:active,
     a.btn-text:active {
-      transform: translateY(1px) scale(.97);
+      transform: scale(.96);
       filter: brightness(.92);
     }
