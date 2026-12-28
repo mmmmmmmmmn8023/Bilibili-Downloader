@@ -1422,12 +1422,28 @@ async function loadDynPage(page, force) {
     updateSelectAllVisibility(currentTab);
     updateSelectAllCheckbox();
     updateSelectedCount();
+    scrollPageToTabs();
   } catch (e) {
     if (reqSeq !== dynReqSeq) return;
     content.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>加载失败: ${escapeHtml(e.message)}</div></div>`;
   }
 }
 
+
+// 翻页后回到标签栏/列表顶部：优先 tabs，隐藏时回页面顶部。
+function scrollPageToTabs() {
+  try {
+    const tabs = document.getElementById("tabs");
+    if (!tabs || tabs.classList.contains("hidden")) {
+      window.scrollTo(0, 0);
+      return;
+    }
+    const nav = document.querySelector(".navbar");
+    const navH = nav ? nav.getBoundingClientRect().height : 0;
+    const tabsTop = tabs.getBoundingClientRect().top + (window.pageYOffset || window.scrollY || 0);
+    window.scrollTo(0, Math.max(0, tabsTop - navH));
+  } catch (e) {}
+}
 
 // 视频列表渲染后的收尾钩子：同步「全选栏显隐」。
 function refreshSelectAllVisibility(content) {
@@ -1451,6 +1467,7 @@ async function loadVideoPage(page) {
     content.innerHTML = renderVideos(currentData.videos);
     refreshSelectAllVisibility(content);
     updateSelectAllCheckbox();
+    scrollPageToTabs();
     return;
   }
 
@@ -1501,6 +1518,7 @@ async function loadVideoPage(page) {
     refreshSelectAllVisibility(content);
     // 更新全选框状态
     updateSelectAllCheckbox();
+    scrollPageToTabs();
   } catch (e) {
     if (reqSeq !== videoReqSeq) return;
     // 4) 网络异常：保留当前页，显示可重试提示（不回退）

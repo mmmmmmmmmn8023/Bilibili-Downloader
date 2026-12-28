@@ -148,6 +148,7 @@ function renderHistory() {
     const icon = historyKeyword ? "ic-search" : "ic-inbox";
     body.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#${icon}"/></svg></div>`
       + `<div>${tip}</div><div class="empty-hint">${hint}</div></div>`;
+    if (body) body.scrollTop = 0;
     document.getElementById("historyPagination").innerHTML = "";
     const topPager = document.getElementById("historyPagerTop");
     if (topPager) topPager.style.display = "none";
@@ -158,6 +159,7 @@ function renderHistory() {
     html += historyItemHtml(item);
   });
   body.innerHTML = html;
+  if (body) body.scrollTop = 0;
   // 分页导航
   const pgEl = document.getElementById("historyPagination");
   const topPager = document.getElementById("historyPagerTop");
