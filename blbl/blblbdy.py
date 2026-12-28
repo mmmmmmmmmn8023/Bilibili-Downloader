@@ -76,6 +76,13 @@ ERRNO_NOT_AUTHORIZED = 31064      # 该文件未授权（多为分片上传中�
 ERRNO_FILE_EXISTS = 31066         # 目标已存在同名文件
 
 
+def _auth_errno(j):
+    try:
+        return j.get("errno") in ERRNO_NEED_AUTH or j.get("error_code") in ERRNO_NEED_AUTH
+    except Exception:
+        return False
+
+
 class AuthError(RuntimeError):
     """授权相关失败：token 缺失/过期/被拒。"""
 
@@ -182,6 +189,8 @@ class Blblbdy:
     @staticmethod
     def _json(resp, what=""):
         """解析 JSON 并把网络层错误转成可读结论。"""
+        if getattr(resp, "status_code", 0) == 401:
+            raise AuthError(f"{what} 返回 HTTP 401，授权已失效，请重新授权")
         try:
             return resp.json()
         except Exception:
@@ -341,7 +350,7 @@ class Blblbdy:
                     return j
             except AuthError:
                 pass
-        raise AuthError(f"账号信息读取失败：{j}")
+        raise AuthError(f"账号授权已失效，请重新授权：{j}")
 
     def quota(self):
         self.ensure_token()
@@ -360,11 +369,13 @@ class Blblbdy:
             params["start"] = str(int(start))
         r = self._request("GET", XPAN_FILE, params=params)
         j = self._json(r, "list")
-        if j.get("errno") in ERRNO_NEED_AUTH:
+        if _auth_errno(j):
             self.refresh_token()
             params["access_token"] = self._token
             r = self._request("GET", XPAN_FILE, params=params)
             j = self._json(r, "list")
+        if _auth_errno(j):
+            raise AuthError("列目录授权已失效，请重新授权（errno=%s）" % j.get("errno"))
         if j.get("errno") not in (0, None):
             raise UploadError(f"列目录 {path} 失败：errno={j.get('errno')}")
         return j.get("list") or []
@@ -418,7 +429,7 @@ class Blblbdy:
                 "method": "filemetas", "access_token": self._token,
                 "fsids": json.dumps([int(fs_id)]), "dlink": "1"})
             j = self._json(r, "filemetas")
-            if j.get("errno") in ERRNO_NEED_AUTH:
+            if _auth_errno(j):
                 self.refresh_token()
                 return None
             if j.get("errno") not in (0, None):
@@ -511,6 +522,8 @@ class Blblbdy:
                 data={"path": cur, "isdir": "1", "size": "0", "block_list": "[]"},
                 _retry=1)  # 建目录非幂等：失败后先 list 确认，不能盲目重试 create
             j = self._json(r, "mkdir")
+            if _auth_errno(j):
+                raise AuthError("建目录授权已失效，请重新授权（errno=%s）" % j.get("errno"))
             if j.get("errno") not in (0, None):
                 # 建目录失败不致命：可能是并发已建，再查一次
                 if not self.exists(cur):
@@ -528,6 +541,8 @@ class Blblbdy:
             data={"path": remote_path, "size": str(size), "isdir": "0",
                   "autoinit": "1", "block_list": json.dumps(blocks)})
         j = self._json(r, "precreate")
+        if _auth_errno(j):
+            raise AuthError("上传授权已失效，请重新授权（errno=%s）" % j.get("errno"))
         if j.get("errno") not in (0, None):
             raise UploadError(
                 f"precreate 失败：errno={j.get('errno')} {j.get('errmsg','')}")
@@ -711,6 +726,8 @@ class Blblbdy:
                       "rtype": "3"},  # rtype=3：覆盖同名文件
                 timeout=timeout or max(self.timeout, 300))
             j3 = self._json(r3, "create")
+            if _auth_errno(j3):
+                raise AuthError("上传授权已失效，请重新授权（errno=%s）" % j3.get("errno"))
             if j3.get("errno") not in (0, None):
                 raise UploadError(
                     f"create 失败：errno={j3.get('errno')} {j3.get('errmsg','')}")

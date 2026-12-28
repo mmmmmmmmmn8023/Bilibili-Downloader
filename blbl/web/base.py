@@ -2,9 +2,9 @@
 """base.py - HTTP 基础设施层（原 server.py 的 Handler 框架方法）。
 
 从 server.py 搬出：
-  * 15 个框架方法：end_headers / do_GET / do_POST / _dispatch / _json / _guard /
+  * 14 个框架方法：end_headers / do_GET / do_POST / _dispatch / _json / _guard /
     _read_body / _serve_static / _client_ip / _check_same_origin /
-    _preflight_check / log_message / _page_arg / _download_owner / _task_bvid
+    _preflight_check / log_message / _page_arg / _download_owner
   * 它们依赖的模块级辅助：静态文件缓存、_BILI_ROUTES、_TOKEN_EXEMPT、
     _log_internal_error、_is_loopback_host、STATIC_DIR
 
@@ -424,13 +424,6 @@ class BaseHandler(BaseHTTPRequestHandler):
             if last:
                 return last
         return peer
-    def _task_bvid(self, t):
-        """从任务对象提取去重键（video 取 bvid；dynamic 取 bvid 或动态 id）。"""
-        params = t.get("params") or {}
-        if t.get("type") == "video":
-            return params.get("bvid") or ""
-        dyn = params.get("dynamic") or {}
-        return dyn.get("bvid") or str(dyn.get("id") or "")
     def _preflight_check(self, cookie):
         """下载前预检 B站登录态有效性。
         返回错误提示字符串（应直接拦截下载）；返回 None 表示可继续。

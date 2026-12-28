@@ -181,13 +181,3 @@ class SyncMixin:
         if not self._require_sync_admin():
             return
         self._json(STATE.SYNC.reset_auth())
-
-
-def _install():
-    """把 bind() 注入的名字挂到模块全局，使方法体里的裸名可解析。
-
-    放在这里而不是 bind() 里，是为了让「先 import 模块、后 bind」也能生效
-    （server.py 底部会先 bind 再 _install，但测试里可能只 import）。
-    """
-    for k, v in _NS.items():
-        globals()[k] = v
