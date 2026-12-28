@@ -6,7 +6,7 @@
   <meta name="referrer" content="no-referrer">
   <title>B站下载器</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2048%2048%22%3E%3Cpath%20d%3D%22M17.5%2010.5%2012.5%204M30.5%2010.5%2035.5%204%22%20fill%3D%22none%22%20stroke%3D%22%23fb7299%22%20stroke-width%3D%224.2%22%20stroke-linecap%3D%22round%22%2F%3E%3Cpath%20fill%3D%22%23fb7299%22%20fill-rule%3D%22evenodd%22%20clip-rule%3D%22evenodd%22%20d%3D%22M13%2010.5h22c5.5%200%209%203.5%209%209v17c0%205.5-3.5%209-9%209H13c-5.5%200-9-3.5-9-9v-17c0-5.5%203.5-9%209-9Zm7%208.5v15l12.5-7.5L20%2019Z%22%2F%3E%3C%2Fsvg%3E">
-  <link rel="stylesheet" href="/static/app.css?v=20261217-strict89">
+  <link rel="stylesheet" href="/static/app.css?v=20261217-strict90">
 </head>
 <body>
 
@@ -286,7 +286,7 @@
         <div class="auto-adv-block">
           <div class="sync-block-head"><span class="auto-section-title">B站登录（扫码）</span></div>
           <p class="cookie-hint">
-            B站登录仅支持扫码：点击「扫码登录」，用 B站 App 确认即可，登录态会自动保存。
+            使用 B站 App 扫码登录，登录态自动保存。
           </p>
           <div class="account-row-actions">
             <button class="btn-secondary" onclick="openQrModal()">扫码登录</button>
@@ -302,7 +302,7 @@
           <label class="dl-form-label">新密码 <span style="font-weight:400;opacity:.7;">（只改账号可留空）</span></label>
           <input type="password" id="pwdNew" class="pwd-input" autocomplete="new-password" placeholder="留空则不改密码" onkeydown="if(event.key==='Enter')submitPwd()">
           <div class="auto-adv-foot" style="margin-top:8px;">
-            改完立即生效，当前浏览器会自动换成新令牌；其它已登录的设备需用新账号密码重新登录。
+            保存后立即生效；其他设备需用新密码重新登录。
           </div>
           <div id="pwdErr" class="login-error" style="min-height:0;margin-top:6px;"></div>
           <button class="btn-primary" style="display:block;margin:6px auto 0;" id="pwdSubmitBtn" onclick="submitPwd()">保存账号密码</button>
@@ -310,11 +310,11 @@
         <div class="auto-adv-block" style="margin-top:10px;">
           <div class="sync-block-head"><span class="auto-section-title">备份与恢复</span></div>
           <p class="cookie-hint">
-            导出包含：下载设置、网盘同步设置、B站登录态、百度网盘凭据，可选下载记录。
+            包含：下载设置、网盘同步、B站登录态、百度凭据；可选下载记录。
           </p>
           <label class="auto-check-label">
             <input type="checkbox" id="backupIncludeHistory">
-            <span>同时导出下载记录（文件会变大）</span>
+            <span>包含下载记录（文件会变大）</span>
           </label>
           <div class="account-row-actions" style="margin-top:8px;">
             <button class="btn-primary" onclick="exportBackup()">导出备份</button>
@@ -323,7 +323,7 @@
           </div>
           <div id="backupStatus" class="auto-adv-foot" style="margin-top:6px;"></div>
           <div class="auto-adv-foot" style="margin-top:6px;">
-            导入是「合并覆盖」：设置会覆盖当前值，下载记录按 BV号/动态号去重追加，不会删除现有记录。
+            导入为合并覆盖：设置覆盖当前值，下载记录去重追加。
           </div>
         </div>
       </div>
@@ -385,7 +385,7 @@
             <option value="16">360P</option>
           </select>
           <div class="dl-label-row">
-            <label class="dl-form-label">下载类型 <span class="auto-sub">(不勾选该类则不下载)</span></label>
+            <label class="dl-form-label">下载类型 <span class="auto-sub">（不选则不下载）</span></label>
             <span class="auto-up-quick"><a onclick="setAllDlTypes(true)">全选</a><i>·</i><a onclick="setAllDlTypes(false)">全不选</a></span>
           </div>
           <div class="type-check-group" id="typeCheckGroup">
@@ -404,34 +404,34 @@
             <label class="auto-adv-label">
               <span class="adv-name">并发任务</span>
               <input type="number" id="maxConcurrentInput" class="auto-adv-input" min="1" max="8" placeholder="2">
-              <span class="date-hint">1-8，同时下载的视频数</span>
+              <span class="date-hint">1-8，同时下载数</span>
             </label>
             <label class="auto-adv-label">
               <span class="adv-name">下载限速</span>
               <input type="number" id="speedLimitInput" class="auto-adv-input" min="0" placeholder="0">
-              <span class="date-hint">KB/s，0=不限速</span>
+              <span class="date-hint">KB/s，0=不限</span>
             </label>
             <label class="auto-adv-label">
               <span class="adv-name">时长上限</span>
               <input type="number" id="maxDurationInput" class="auto-adv-input" min="0" placeholder="0">
-              <span class="date-hint">分钟，超出不下载</span>
+              <span class="date-hint">分钟，超出跳过</span>
             </label>
             <label class="auto-adv-label">
               <span class="adv-name">分P上限</span>
               <input type="number" id="maxPagesInput" class="auto-adv-input" min="0" placeholder="0">
-              <span class="date-hint">集，避免多P番剧爆盘</span>
+              <span class="date-hint">集，0=不限</span>
             </label>
             <label class="auto-adv-label">
               <span class="adv-name">合并超时</span>
               <input type="number" id="ffmpegTimeoutInput" class="auto-adv-input" min="60" max="7200" placeholder="600">
-              <span class="date-hint">秒，60-7200，超时判定合并失败</span>
+              <span class="date-hint">秒，60-7200，超时判失败</span>
             </label>
           </div>
           <label class="auto-adv-notify" style="margin-top:8px;">
             <span class="adv-name">HTTP 代理</span>
             <input type="text" id="proxyInput" placeholder="如 http://127.0.0.1:7890，留空=直连">
           </label>
-          <div class="auto-adv-foot">线程数越大单视频越快；并发任务数决定同时下几个视频。时长与分P上限填 0 表示不限。限速时自动单线程。合并超时指 ffmpeg 合并/转码单步的最长等待，超大文件或慢盘可调大。</div>
+          <div class="auto-adv-foot">0 表示不限；限速时自动单线程；合并超时为 ffmpeg 单步等待上限。</div>
         </div>
 
         <div class="auto-adv-block">
@@ -507,33 +507,21 @@
           </div>
           <div class="auto-adv-foot">点「打开授权页」登录百度账号，复制授权码粘贴后提交。仅换机器或重装后才需重新授权。</div>
           <div id="syncAuthHelp" class="help-detail" style="display:none">
-            <strong>前置条件：必须先配置百度应用凭据</strong><br>
-            本项目用的是<strong>你自己的</strong>百度应用（不使用任何第三方内置密钥），
-            所以未配凭据时点「打开授权页」会提示「未配置百度网盘应用凭据」。
-            任选一种方式配置：<br><br>
-            <strong>① 环境变量</strong>（推荐，重装不丢）<br>
-            在项目环境里设置 <code>BILI_DL_BAIDU_KEY</code> 与 <code>BILI_DL_BAIDU_SECRET</code>，
-            然后重启项目。<br><br>
-            <strong>② 配置文件</strong>（推荐，改完重启项目即生效）<br>
-            在 <code>data/</code> 目录下建 <code>.baidu_app.json</code>，内容为
-            <code>{"api_key": "...", "secret_key": "..."}</code>，
-            权限 <code>600</code>、属主与运行用户一致。该文件与数据库同目录，
-            备份 <code>data/</code> 时会一起带走。<br><br>
-            <strong>凭据从哪来：</strong>打开百度网盘开放平台控制台
-            <code>pan.baidu.com/union/console</code> → 创建「应用接入」类型应用 →
-            记录 AppKey（即 api_key）与 SecretKey。<br><br>
+            <strong>前置条件：配置百度应用凭据</strong><br>
+            使用你自己的百度应用（不使用第三方密钥）。任选一种方式：<br><br>
+            <strong>① 环境变量</strong><br>
+            设置 <code>BILI_DL_BAIDU_KEY</code> 与 <code>BILI_DL_BAIDU_SECRET</code>，重启项目。<br><br>
+            <strong>② 配置文件</strong><br>
+            <code>data/.baidu_app.json</code>，内容 <code>{"api_key": "...", "secret_key": "..."}</code>，权限 <code>600</code>；改完重启项目。<br><br>
+            <strong>凭据来源：</strong><code>pan.baidu.com/union/console</code> → 创建「应用接入」应用 → 复制 AppKey / SecretKey。<br><br>
             <strong>授权三步</strong><br>
-            <code>1</code> 点「打开授权页」，用要同步的百度账号登录并同意授权<br>
-            <code>2</code> 页面会显示一串授权码，复制它<br>
-            <code>3</code> 回到这里粘贴进输入框，点「提交」<br><br>
-            <strong>提交成功后</strong>，网盘账号凭据会落在 <code>data/.blblbdy_token.json</code>，
-            之后自动免授权；换机器或重装才需重新授权，
-            可用对话框里的「备份/导入」连凭据一起迁移。<br><br>
+            <code>1</code> 打开授权页并登录百度账号<br>
+            <code>2</code> 复制页面显示的授权码<br>
+            <code>3</code> 回到这里粘贴并提交<br><br>
             <strong>常见问题</strong><br>
-            • 提示「未配置百度网盘应用凭据」→ 照上面的 ① 或 ② 配置后重试<br>
-            • 提示「授权码看起来不完整」→ 授权码没复制全，重新复制一次<br>
-            • 授权成功但仍不上传 → 检查「同步规则」里的总开关与
-            <code>上传时间窗</code>，不在时间窗内会主动暂停
+            • 未配置应用凭据 → 先按上方配置凭据<br>
+            • 授权码不完整 → 重新复制完整授权码<br>
+            • 授权成功但不自动上传 → 检查自动同步开关与上传时段
           </div>
         </div>
 
@@ -543,7 +531,7 @@
           </div>
           <label class="auto-check-label">
             <input type="checkbox" id="syncEnabled">
-            <span>启用自动同步（下载完成后自动上传新文件）</span>
+            <span>启用自动同步（下载完成后自动上传）</span>
           </label>
           <label class="dl-form-label">网盘目录 <span>(实际 <b id="syncRemoteHint">/apps/blblbdy/bilibili</b>)</span></label>
           <input type="text" id="syncRemoteDir" placeholder="bilibili">
@@ -581,7 +569,7 @@
               <label style="margin-left:8px;color:#6e7681;font-size:11px;">都留空 = 全天可传</label>
             </div>
           </div>
-          <div class="auto-adv-foot">同名文件：云端已存在时覆盖还是跳过。<br>等待稳定：文件最后修改后至少等这么久才上传，避免传半成品。<br>扫描间隔：自动检查新文件的周期。<br>上传限速：限制上传到网盘的速率，避免同步录像时占用过多带宽与服务器资源。<br>上传时段：只在指定时间段上传（如 23:00-06:00），避免和下载/录播抢 CPU；留空则全天可传。</div>
+          <div class="auto-adv-foot">同名文件：覆盖或跳过云端同名文件。<br>等待稳定：最后修改后至少等待指定秒数再上传。<br>扫描间隔：自动检查周期。<br>上传限速：限制上传速率。<br>上传时段：仅该时段上传，留空为全天。</div>
         </div>
 
         <div class="sync-block">
@@ -590,7 +578,7 @@
           </div>
           <label class="auto-check-label">
             <input type="checkbox" id="syncDeleteLocal" onchange="syncRetentionToggle()">
-            <span>上传成功后删除本地文件，并清空留下的空文件夹</span>
+            <span>上传成功后删除本地文件，并清理空文件夹</span>
           </label>
           <div class="sync-rules-grid">
             <div class="sync-inline" id="syncRetentionRow">
@@ -604,7 +592,7 @@
               <label>小时</label>
             </div>
           </div>
-          <div class="auto-adv-foot" style="margin-top:0;">只删下载子目录；downloads 根目录和有其他文件的目录不动。默认关闭。填 0 = 传完立即删。<br>普通文件与录播文件分别用各自保留小时数（例：24 = 1 天，168 = 7 天）；保留时间按「上传完成时间」算，不是文件创建时间；期间你手动改过的文件会跳过不删。</div>
+          <div class="auto-adv-foot" style="margin-top:0;">只清理下载子目录；默认关闭，填 0 表示上传后立即删除。<br>普通文件与录播分别按各自保留小时数，从上传完成时间起算；手动改过的文件不删。</div>
         </div>
 
         <div class="sync-block">
@@ -633,7 +621,7 @@
             <button class="btn-secondary" type="button" onclick="syncBackupNow(this)">立即备份到网盘</button>
             <button class="btn-secondary" type="button" onclick="syncRestoreBackup(this)">从网盘恢复最新备份</button>
           </div>
-          <div class="auto-adv-foot">每次备份上传到 <code>网盘目录/backup/</code>：<code>blbl-backup-latest.json</code> + 时间戳归档，网盘保留最近 5 份。可用「从网盘恢复最新备份」直接恢复（恢复前会自动做本地快照），也可下载后在本项目「账号设置 → 备份与恢复」导入。包含 B站登录态、通知设置、下载设置与下载记录（明文保存在你自己的百度网盘），不包含百度网盘应用/授权凭据。</div>
+          <div class="auto-adv-foot">自动上传到 <code>网盘目录/backup/</code>，保留最近 5 份；恢复前自动本地快照。<br>包含 B站登录态、通知、下载设置与记录；不含百度应用/授权凭据。</div>
         </div>
 
         <div class="sync-block">
@@ -691,7 +679,7 @@
             <button class="btn-secondary" onclick="addAutoUpManually()">添加</button>
             <button id="autoCheckBtn" class="btn-primary" onclick="manualAutoCheck()">立即检查</button>
           </div>
-          <div class="auto-adv-foot">点击 UP 主切换启用/停用（只影响自动下载）；右侧「录播」标记该 UP 开播时自动录制（需先在「直播录制」打开录播总开关才会自动开录）；点 × 移出列表。</div>
+          <div class="auto-adv-foot">点击切换启用/停用（仅影响自动下载）；「录播」标记开播自动录制（需先开启录播总开关）；点 × 移出。</div>
         </div>
 
         <div class="sync-block">
@@ -701,7 +689,7 @@
           <div class="live-cfg-row">
             <label class="auto-adv-input-label" for="autoCutoffDate">起始日期</label>
             <input type="date" id="autoCutoffDate" class="live-date" onchange="saveAutoCutoffDate()">
-            <span class="live-unit">只下载该日期当天及之后的内容</span>
+            <span class="live-unit">仅下载该日期及之后的内容</span>
           </div>
           <div class="live-cfg-row">
             <label class="auto-check-label">
@@ -729,19 +717,19 @@
             <label class="auto-adv-label">
               <span class="adv-name">风控冷却</span>
               <input type="number" id="autoCooldown" class="auto-adv-input" min="0" placeholder="30">
-              <span class="date-hint">分钟，连续失败跳过该UP</span>
+              <span class="date-hint">分钟，连续失败后跳过</span>
             </label>
             <label class="auto-adv-label">
               <span class="adv-name">每轮最多提交</span>
               <input type="number" id="autoBatchLimit" class="auto-adv-input" min="1" max="50" placeholder="5">
-              <span class="date-hint">个，分批下载降低风控</span>
+              <span class="date-hint">个，分批降低风控</span>
             </label>
             <label class="auto-adv-notify">
               <span class="adv-name">完成通知</span>
-              <input type="text" id="autoNotifyUrls" placeholder="企业微信群机器人 webhook（含 ?key= 的完整地址）">
+              <input type="text" id="autoNotifyUrls" placeholder="企业微信群机器人 webhook（完整地址）">
             </label>
           </div>
-          <div class="auto-adv-foot">每轮最多提交：达到上限后本轮停止提交，剩余内容下一轮继续。完成通知：自动检查完成后推送到企业微信群机器人（微信可收）。留空关闭。高级设置通过底部「保存设置」统一提交。</div>
+          <div class="auto-adv-foot">达到每轮上限后本轮停止，剩余内容下一轮继续。完成通知发送到企业微信群机器人，留空关闭。</div>
         </div>
         <!-- 实时日志面板 -->
         <div class="sync-block">
@@ -797,7 +785,7 @@
           </div>
           <label class="auto-check-label">
             <input type="checkbox" id="liveEnabled">
-            <span>开启录播总开关（关闭时禁止任何录制）</span>
+            <span>开启录播总开关（关闭时禁止录制）</span>
           </label>
           <div class="live-cfg-row">
             <label class="auto-adv-input-label" for="liveQn">画质</label>
@@ -821,10 +809,10 @@
             <span class="live-unit">次</span>
           </div>
           <div class="auto-adv-foot">
-            分段填 0 表示整场一个文件；断流重连仅针对「流中断但人还在播」的情况。<br>
-            总开关关闭时所有录制入口（含手动录制）都会被拒绝。<br>
-            自动录播还需在「自动下载 → 监控 UP 主」给对应 UP 点亮「录播」，系统每 90 秒独立检测一次开播（不受「定时检查」开关影响）。<br>
-            保存位置：下载目录/&lt;账号B站昵称&gt;/录播/&lt;UP昵称&gt;/。
+            分段填 0 表示整场一个文件；断流重连仅用于「流中断但仍在播」。<br>
+            总开关关闭时禁止录制。<br>
+            自动录播需在「自动下载」中为 UP 开启「录播」，每 90 秒独立检测开播。<br>
+            保存至：下载目录/&lt;账号昵称&gt;/录播/&lt;UP名&gt;/。
           </div>
         </div>
 
@@ -836,7 +824,7 @@
             <input type="text" id="liveManualMid" placeholder="输入 UP 主 UID（纯数字）">
             <button class="btn-secondary" id="liveManualBtn" onclick="liveStartManual()">开始录制</button>
           </div>
-          <div class="auto-adv-foot">录到「下载目录/<账号B站昵称>/录播/<UP名>/」下，原流直录 .flv 不转码。</div>
+          <div class="auto-adv-foot">原流直录 .flv，不转码。</div>
         </div>
 
         <div class="sync-block">
@@ -868,11 +856,11 @@
         <button class="history-close" onclick="closeDlAllModal()" title="关闭" aria-label="关闭"><svg class="i"><use href="#ic-x"/></svg></button>
       </div>
       <p class="cookie-hint" style="margin-bottom:10px;">
-        选择要下载的内容范围。每批最多汇总 100 条未下载内容，可重复点击继续向后翻。
+        每批最多 100 条未下载内容，可重复点击继续。
       </p>
       <div class="dyn-scope-group" id="dlAllScopeGroup"></div>
       <div class="auto-adv-foot" style="margin-top:10px;">
-        受「下载设置 → 下载类型」限制：那里被禁用的类型不会出现在此列表中。
+        受「下载设置 → 下载类型」限制：被禁用的类型不会显示。
       </div>
       <div class="account-row-actions" style="margin-top:14px;">
         <button class="btn-primary" onclick="confirmDlAllScope()">开始下载</button>
@@ -915,16 +903,16 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261217-strict89"></script>
-  <script src="/static/app-search.js?v=20261217-strict89"></script>
-  <script src="/static/app-download.js?v=20261217-strict89"></script>
-  <script src="/static/app-history.js?v=20261217-strict89"></script>
-  <script src="/static/app-settings.js?v=20261217-strict89"></script>
-  <script src="/static/app-common.js?v=20261217-strict89"></script>
-  <script src="/static/app-live.js?v=20261217-strict89"></script>
-  <script src="/static/app-auto.js?v=20261217-strict89"></script>
-  <script src="/static/app-account.js?v=20261217-strict89"></script>
-  <script src="/static/app-self.js?v=20261217-strict89"></script>
-  <script src="/static/app-init.js?v=20261217-strict89"></script>
+  <script src="/static/app.js?v=20261217-strict90"></script>
+  <script src="/static/app-search.js?v=20261217-strict90"></script>
+  <script src="/static/app-download.js?v=20261217-strict90"></script>
+  <script src="/static/app-history.js?v=20261217-strict90"></script>
+  <script src="/static/app-settings.js?v=20261217-strict90"></script>
+  <script src="/static/app-common.js?v=20261217-strict90"></script>
+  <script src="/static/app-live.js?v=20261217-strict90"></script>
+  <script src="/static/app-auto.js?v=20261217-strict90"></script>
+  <script src="/static/app-account.js?v=20261217-strict90"></script>
+  <script src="/static/app-self.js?v=20261217-strict90"></script>
+  <script src="/static/app-init.js?v=20261217-strict90"></script>
 </body>
 </html>

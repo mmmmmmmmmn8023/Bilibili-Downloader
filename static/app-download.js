@@ -582,7 +582,7 @@ function downloadAllDynamics() {
   group.innerHTML = scopes.map((s) => {
     const checked = s === preset ? " checked" : "";
     const active = s === preset ? " active" : "";
-    const tip = s === "全部" ? "该 UP 的全部内容" : `仅「${s}」`;
+    const tip = s === "全部" ? "全部内容" : `仅${s}`;
     return `<label class="dyn-scope-item${active}">
       <input type="radio" name="dlAllScope" value="${escapeAttr(s)}"${checked}
              onchange="onDlAllScopeChange(this)">
