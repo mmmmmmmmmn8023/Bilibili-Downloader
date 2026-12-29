@@ -191,6 +191,9 @@ jobs:
           _r1 = _cs_b._backup_meta(_cs_b._load(), include_history=True, force_upload=True)
           assert _r1["ok"] and _uploaded["remote"] == "bilibili/backup/blbl-backup-latest.json"
           assert json.loads(_uploaded["data"])["kind"] == "bili-downloader-backup"
+          class _FakeMetaCli:
+              def exists(self, path): return True
+          _cs_b._client = lambda cfg=None: _FakeMetaCli()
           _r2 = _cs_b._backup_meta(_cs_b._load(), include_history=True, force_upload=False)
           assert _r2["ok"] and _r2.get("skipped") is True
           class _FakeDownloadCli:
@@ -430,7 +433,8 @@ jobs:
             return { dataset: {}, style: {}, className: "", textContent: "", innerHTML: "", title: "",
               children: [], appendChild(){}, querySelector(){ return mkMockEl(); }, removeChild(){}, setAttribute(){} };
           }
-          const panel = { classList: mkClassList(["collapsed"]), attrs: {}, setAttribute(k,v){this.attrs[k]=v;} };
+          const panel = { classList: mkClassList(["collapsed"]), attrs: {}, setAttribute(k,v){this.attrs[k]=v;},
+            querySelector(sel){ return { setAttribute: (k,v) => { panel.attrs[k] = v; } }; } };
           const list = mkMockEl(); list.children = [];
           const stats = { dataset: {}, innerHTML: "" };
           const els = { downloadPanel: panel, downloadList: list, dlStats: stats };
