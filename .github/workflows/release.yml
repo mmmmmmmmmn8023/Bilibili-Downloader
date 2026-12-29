@@ -129,9 +129,6 @@ jobs:
           done
           echo '  ✓ 本地版内容正确'
 
-          # 生成校验和，随 Release 一起发布
-          (cd dist && sha256sum "bili-downloader-server-${VER}.zip" "bili-downloader-local-${VER}.zip" > SHA256SUMS)
-          cat dist/SHA256SUMS
           echo 'ZIP VALIDATION OK'
 
       - name: 创建/更新 Release（gh CLI 替代 gh-release action）
@@ -157,7 +154,6 @@ jobs:
           |---|---|---|
           | **服务器版** | \`bili-downloader-server-${VER}.zip\` | Linux 部署（Nginx 反代）|
           | **本地版** | \`bili-downloader-local-${VER}.zip\` | Windows 单机（双击 start.bat）|
-          | **校验和** | \`SHA256SUMS\` | 校验压缩包完整性 |
 
           构建提交：\`${GITHUB_SHA}\`
 
@@ -174,7 +170,6 @@ jobs:
           ARGS=( "${VER}"
             "dist/bili-downloader-server-${VER}.zip"
             "dist/bili-downloader-local-${VER}.zip"
-            "dist/SHA256SUMS"
             --title "${VER}"
             --notes "${BODY}" )
           if [ "$IS_TAG" = "true" ]; then
