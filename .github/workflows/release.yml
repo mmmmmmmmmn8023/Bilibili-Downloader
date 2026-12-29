@@ -74,9 +74,9 @@ jobs:
           cd /tmp/server-src
           # 删掉「本地版专属」和「开发用」文件：
           #   本地版专属：start.bat / ffmpeg
-          #   开发用（不进发行包）：.gitattributes / .gitignore / .github
+          #   开发用（不进发行包）：.gitattributes / .gitignore / .github / RESPONSIVE.md
           #   LICENSE 保留（Apache 2.0 分发要求附带）
-          rm -rf start.bat ffmpeg .gitattributes .gitignore .github
+          rm -rf start.bat ffmpeg .gitattributes .gitignore .github RESPONSIVE.md
           # 进入目录内部打包，避免 zip 顶层多一层 server-src 文件夹
           zip -r -q "$GITHUB_WORKSPACE/dist/bili-downloader-server-${{ steps.version.outputs.version }}.zip" .
 
@@ -86,8 +86,8 @@ jobs:
           mkdir -p dist /tmp/local-src
           git archive --format=tar HEAD | tar -x -C /tmp/local-src
           # 本地版保留 start.bat / ffmpeg.exe，只删开发用文件
-          # （.gitattributes/.gitignore/.github 对最终用户无用；LICENSE 保留）
-          rm -rf /tmp/local-src/.gitattributes /tmp/local-src/.gitignore /tmp/local-src/.github
+          # （.gitattributes/.gitignore/.github/RESPONSIVE.md 对最终用户无用；LICENSE 保留）
+          rm -rf /tmp/local-src/.gitattributes /tmp/local-src/.gitignore /tmp/local-src/.github /tmp/local-src/RESPONSIVE.md
           cd /tmp/local-src
           zip -r -q "$GITHUB_WORKSPACE/dist/bili-downloader-local-${{ steps.version.outputs.version }}.zip" .
 
@@ -103,7 +103,7 @@ jobs:
           ls -lh dist/
 
           # 不应出现在发行包里的开发/缓存文件（\.git 等）
-          BAD_RE='(^|/)__pycache__(/|$)|(^|/)[^/]+\.py[cod]$|(^|/)\.venv/|(^|/)\.git(/|$)|(^|/)\.github/|(^|/)\.gitignore$|(^|/)\.gitattributes$'
+          BAD_RE='(^|/)__pycache__(/|$)|(^|/)[^/]+\.py[cod]$|(^|/)\.venv/|(^|/)\.git(/|$)|(^|/)\.github/|(^|/)\.gitignore$|(^|/)\.gitattributes$|(^|/)RESPONSIVE\.md$'
 
           echo '--- 服务器版内容检查 ---'
           unzip -Z1 "$SERVER_ZIP" > /tmp/zip-server.txt

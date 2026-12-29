@@ -5,7 +5,7 @@ B站 视频 / 动态下载工具。搜索 UP主即可批量下载投稿视频与
 
 代码**跨平台**：同一份代码既能在 Linux 服务器部署，也能在 Windows 本地单机运行，区别只在打包。
 
-响应式断点与新增 CSS 写法约定见 [RESPONSIVE.md](RESPONSIVE.md)。
+响应式断点与新增 CSS 写法约定见 [RESPONSIVE.md](https://github.com/mmmmmmmmmn8023/Bilibili-Downloader/blob/main/RESPONSIVE.md)（开发文档，不随发行包分发）。
 
 ## 两个分发版本
 
