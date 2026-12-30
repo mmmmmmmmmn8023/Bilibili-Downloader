@@ -4,9 +4,9 @@
 
 本模块按百度现行 xpan 协议自行实现，不依赖任何第三方网盘客户端：
 
-    授权（设备码模式，无需回调地址、无需注册 redirect_uri）
-      GET  /oauth/2.0/device/code          取 user_code + device_code
-      GET  /oauth/2.0/token (device_token) 轮询换 access_token
+    授权（授权码模式，无需注册 redirect_uri）
+      GET  /oauth/2.0/authorize            用户登录后复制授权码
+      GET  /oauth/2.0/token (authorization_code) 用授权码换 access_token
       GET  /oauth/2.0/token (refresh_token) 过期后续期
 
     上传（三段式分片，支持任意大小）
@@ -68,12 +68,7 @@ DEFAULT_SLICE = 4 * 1024 * 1024   # 4MB 一片；实测 45MB 文件 11 片约 8 
 APP_DIR_ROOT = "/apps"            # 应用目录固定挂在 /apps 下
 
 # 常见 errno（只列实际会遇到的）
-ERRNO_OK = 0
-ERRNO_PARAM = 2                   # 参数错误（多为 filelist 格式不对）
 ERRNO_NEED_AUTH = (110, 111)      # access_token 失效 / 过期
-ERRNO_NO_SPACE = 12               # 源文件不存在（move 时常见，别误判成冲突）
-ERRNO_NOT_AUTHORIZED = 31064      # 该文件未授权（多为分片上传中间态）
-ERRNO_FILE_EXISTS = 31066         # 目标已存在同名文件
 
 
 def _auth_errno(j):
@@ -228,49 +223,6 @@ class Blblbdy:
     def authorized(self):
         return bool(self._load_token())
 
-    def device_code(self, scope="basic,netdisk"):
-        """申请设备码。返回 {user_code, device_code, verification_url, expires_in}。
-
-        设备码模式不需要注册回调地址，用户在手机/网页输入 user_code 即可完成
-        授权，最适合无固定域名的私有部署。
-        """
-        r = self._request("GET", OAUTH_HOST + "/oauth/2.0/device/code", params={
-            "client_id": self.app_key,
-            "client_secret": self.secret_key,
-            "response_type": "device_code",
-            "scope": scope,
-        })
-        j = self._json(r, "device/code")
-        if "device_code" not in j:
-            raise AuthError(f"获取设备码失败：{j.get('error_description') or j}")
-        return j
-
-    def poll_token(self, device_code, interval=5, timeout=300):
-        """用 device_code 轮询换 access_token。授权后通常 1–2 次轮询就拿到。"""
-        deadline = time.time() + timeout
-        wait = max(2, int(interval))
-        last = None
-        while time.time() < deadline:
-            r = self._request("GET", OAUTH_HOST + "/oauth/2.0/token", params={
-                "grant_type": "device_token",
-                "code": device_code,
-                "client_id": self.app_key,
-                "client_secret": self.secret_key,
-            })
-            j = self._json(r, "device_token")
-            if j.get("access_token"):
-                j["obtained_at"] = int(time.time())
-                self._save_token(j)
-                return j
-            last = j.get("error_description") or j.get("error") or str(j)
-            # authorization_pending 是正常等待态，继续轮询
-            if "pending" not in str(last).lower() and "slow_down" not in str(last).lower():
-                # 其它错误（如过期/拒绝）直接结束
-                if "expired" in str(last).lower() or "denied" in str(last).lower():
-                    raise AuthError(f"授权失败：{last}")
-            time.sleep(wait)
-        raise AuthError(f"等待授权超时（{timeout}s），最后状态：{last}")
-
     def authorize_code(self, code):
         """授权码模式：用用户粘贴的 code 直接换 token。
 
@@ -328,7 +280,7 @@ class Blblbdy:
         """确保有一个可用的 access_token（不联网校验，只看本地有无）。"""
         t = self._load_token()
         if not t:
-            raise AuthError("尚未授权：请先调用 device_code() + poll_token()")
+            raise AuthError("尚未授权：请重新完成百度网盘授权")
         return t
 
     def uinfo(self):
@@ -351,12 +303,6 @@ class Blblbdy:
             except AuthError:
                 pass
         raise AuthError(f"账号授权已失效，请重新授权：{j}")
-
-    def quota(self):
-        self.ensure_token()
-        r = self._request("GET", PAN_HOST + "/api/quota", params={
-            "access_token": self._token, "checkexpire": 1, "checkfree": 1})
-        return self._json(r, "quota")
 
     # -------------------------------------------------------------- 目录与列表
 
@@ -774,33 +720,8 @@ class Blblbdy:
         return self._filemanager("copy", [{
             "path": src, "dest": dest_dir, "newname": name}], ondup=ondup)
 
-    def rename(self, path, newname):
-        return self._filemanager("rename", [{
-            "path": path, "newname": newname}])
-
     def delete(self, paths):
         """删除文件或目录（目录递归删）。"""
         if isinstance(paths, str):
             paths = [paths]
         return self._filemanager("delete", list(paths))
-
-    # ------------------------------------------------------------------ 诊断
-
-    def diagnostics(self):
-        """一次跑完常见能力自检，用于排查"看起来没权限/参数不对"的问题。"""
-        out = []
-        def step(name, fn):
-            try:
-                fn()
-                out.append((name, True, ""))
-            except Exception as e:
-                out.append((name, False, str(e)[:200]))
-        step("取账号信息", lambda: self.uinfo())
-        step("列应用根目录", lambda: self.list(self.app_root))
-        step("建临时目录", lambda: self.mkdir(self.app_root + "/__diag__"))
-        step("移动临时目录", lambda: self.move(
-            self.app_root + "/__diag__", self.app_root,
-            newname="__diag_moved__"))
-        step("删除临时目录", lambda: self.delete(
-            self.app_root + "/__diag_moved__"))
-        return out

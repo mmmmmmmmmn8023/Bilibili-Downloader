@@ -459,13 +459,6 @@ def _load_config_any():
     return dict(cfg) if cfg is not None else {}
 
 
-def load_config_strict():
-    """严格读配置：数据库读取异常直接抛给调用方，禁止把读失败当成默认凭据。"""
-    with _config_lock:
-        cfg = _read_config_db(_CONFIG_TABLE, strict=True)
-        return dict(cfg) if cfg is not None else {}
-
-
 def load_user_config(user=DEFAULT_USER):
     """读取唯一配置（单用户）。user 参数保留以保持现有调用签名，统一读取 default。无记录返回 {}。"""
     with _config_lock:
@@ -813,25 +806,6 @@ def remove_history(dyid=None, bvid=None, user=DEFAULT_USER):
             conn.close()
 
 # ----------------------- 云端同步状态（cloudsync.py） -----------------------
-def sync_get(path):
-    """取单个文件的同步状态，未记录返回 {}。"""
-    path = str(path or "")
-    if not path:
-        return {}
-    with _db_lock:
-        conn = _connect()
-        try:
-            row = conn.execute(
-                "SELECT path,size,mtime,status,remote,error,attempts,ts FROM sync_files WHERE path=?",
-                (path,)).fetchone()
-        finally:
-            conn.close()
-    if not row:
-        return {}
-    return {"path": row[0], "size": row[1], "mtime": row[2], "status": row[3],
-            "remote": row[4], "error": row[5], "attempts": row[6], "ts": row[7]}
-
-
 def sync_get_many(paths):
     """批量取同步状态：一条 IN 查询取代每文件一次 connect。
 

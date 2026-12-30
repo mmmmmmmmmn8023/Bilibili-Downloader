@@ -19,6 +19,36 @@ const QN_OPTIONS = [127, 120, 116, 112, 80, 64, 32, 16];
 // 下载偏好唯一权威：服务端 /api/config。dlPrefs 由 syncDownloadPrefs() 初始化，
 // localStorage 仅作离线兜底，避免「换浏览器/清缓存后全禁下载」。
 let dlPrefs = null;
+let downloadTargetPref = "server";
+function getDownloadTarget() {
+  return downloadTargetPref === "local" ? "local" : "server";
+}
+const HINT_DL_LOCAL = "仅影响本页手动下载：服务器暂存/合并后自动推送到当前浏览器下载，完整传完即删暂存文件；不写入服务器历史、不上传网盘。自动监控与直播录制仍保存到服务器；多文件自动打 zip。";
+const HINT_DL_SERVER = "保存到服务器下载目录，按模板分目录，写入下载历史并参与网盘同步。";
+function isLocalDownloadMode() {
+  return getDownloadTarget() === "local";
+}
+function updateLocalTargetBadge() {
+  const el = document.getElementById("localTargetBadge");
+  if (el) el.classList.toggle("hidden", !isLocalDownloadMode());
+}
+function updateDownloadTargetUI() {
+  updateLocalTargetBadge();
+  const sel = document.getElementById("downloadTargetSelect");
+  if (sel && sel.value !== getDownloadTarget()) sel.value = getDownloadTarget();
+  const hint = document.getElementById("downloadTargetHint");
+  if (hint) {
+    hint.textContent = getDownloadTarget() === "local" ? HINT_DL_LOCAL : HINT_DL_SERVER;
+  }
+  if (sel && sel.dataset.bound !== "1") {
+    sel.dataset.bound = "1";
+    sel.addEventListener("change", () => {
+      // 只预览说明文字，不改生效变量和顶栏胶囊；只有点「保存设置」成功后才生效
+      const hint = document.getElementById("downloadTargetHint");
+      if (hint) hint.textContent = sel.value === "local" ? HINT_DL_LOCAL : HINT_DL_SERVER;
+    });
+  }
+}
 function _dlTypes() {
   // 用 DYN_CATEGORIES 做白名单过滤，防止 localStorage 被篡改后非法类型下发到服务端。
   //
@@ -52,7 +82,8 @@ async function syncDownloadPrefs(cfg) {
   const types = Array.isArray(cfg.download_types) ? cfg.download_types : getDownloadTypeCategories();
   const qnNum = Number(cfg.qn);
   const qn = QN_OPTIONS.includes(qnNum) ? qnNum : 80;
-  dlPrefs = { types, qn };
+  downloadTargetPref = cfg.download_target === "local" ? "local" : "server";
+  dlPrefs = { types, qn, target: downloadTargetPref };
   try {
     localStorage.setItem("bili_dl_types", types.join(","));
     localStorage.setItem("bili_qn", String(qn));
@@ -73,13 +104,6 @@ function toggleHelp(id) {
   if (!visible) el.style.display = "block";
 }
 
-// 下载类型：全选 / 全不选（对应「一个都不勾选就什么都不下载」这个坑）
-function setAllDlTypes(checked) {
-  const ac = document.getElementById("typeCheckGroup");
-  if (!ac) return;
-  ac.querySelectorAll("input[type=checkbox]").forEach(cb => { cb.checked = !!checked; });
-}
-
 // ==================== 下载设置弹窗（画质 + 保存位置 + 命名方式）====================
 function openDlModal() {
   const qnSel = document.getElementById("qnSelectModal");
@@ -90,6 +114,8 @@ function openDlModal() {
     if (qnSel) qnSel.value = String(cfg.qn != null ? cfg.qn : getVideoQn());
     const inp = document.getElementById("downloadDirInput");
     if (inp) inp.value = cfg.download_dir || "";
+    downloadTargetPref = cfg.download_target === "local" ? "local" : "server";
+    updateDownloadTargetUI();
     const ft = document.getElementById("folderTemplateInput");
     if (ft) ft.value = cfg.folder_template || "";
     const fl = document.getElementById("fileTemplateInput");
@@ -112,6 +138,7 @@ function openDlModal() {
     const dlTypes = Array.isArray(cfg.download_types) ? cfg.download_types : getDownloadTypeCategories();
     renderDownloadTypeCheckboxes(dlTypes);
     // 配置加载成功后才打开弹窗：失败时不让用户面对一片空表单误保存
+    if (typeof clearSettingsDirty === "function") clearSettingsDirty("dlModal");
     document.getElementById("dlModal").classList.add("show");
   }).catch((e) => {
     showToast("加载下载设置失败：" + (e && e.message ? e.message : "请稍后重试"), "err");
@@ -120,6 +147,8 @@ function openDlModal() {
 function closeDlModal() {
   document.getElementById("dlModal").classList.remove("show");
   hideAllHelp();
+  if (typeof clearSettingsDirty === "function") clearSettingsDirty("dlModal");
+  if (typeof updateDownloadTargetUI === "function") updateDownloadTargetUI();
 }
 let dlSaving = false;
 async function saveDlSettings() {
@@ -145,6 +174,8 @@ async function saveDlSettings() {
   const mp = document.getElementById("maxPagesInput");
   if (mp) payload.max_pages = Math.max(0, parseInt(mp.value, 10) || 0);
   const px = document.getElementById("proxyInput");
+  const tsel = document.getElementById("downloadTargetSelect");
+  payload.download_target = (tsel && tsel.value === "local") ? "local" : "server";
   if (px) {
     const pv = px.value.trim();
     if (pv && !/^https?:\/\//i.test(pv)) { showToast("HTTP 代理需以 http:// 或 https:// 开头", "err"); dlSaving = false; return; }
@@ -182,7 +213,11 @@ async function saveDlSettings() {
     const d = await resp.json();
     if (!d.ok) { showToast("保存失败：" + (d.error || "请检查后重试"), "err"); return; }
     // 服务端保存成功后再更新本地权威；失败时本地从未改动，自然无需回滚
-    dlPrefs = { types: savedTypes || getDownloadTypeCategories(), qn: payload.qn };
+    downloadTargetPref = payload.download_target;
+    dlPrefs = { types: savedTypes || getDownloadTypeCategories(), qn: payload.qn, target: downloadTargetPref };
+    updateLocalTargetBadge();
+    if (typeof refreshCardsForDownloadMode === "function") refreshCardsForDownloadMode();
+    if (typeof clearSettingsDirty === "function") clearSettingsDirty("dlModal");
     try {
       localStorage.setItem("bili_qn", String(payload.qn));
       if (savedTypes) localStorage.setItem("bili_dl_types", savedTypes.join(","));
@@ -240,6 +275,7 @@ async function openSyncModal() {
   // 先取回服务端配置再打开弹窗：加载失败时不让用户面对空表单误保存覆盖
   const ok = await loadSyncStatus(true);
   if (!ok) { showToast("读取网盘同步设置失败，请稍后重试", "err"); return; }
+  if (typeof clearSettingsDirty === "function") clearSettingsDirty("syncModal");
   if (el) el.classList.add("show");
   kickSyncLogPoll();   // 实时日志：打开弹窗立即拉一次并进入高频轮询
   // 已移除旧的 window._syncPoll setInterval：它与 scheduleSyncLog 重复拉取日志，
@@ -250,6 +286,7 @@ function closeSyncModal() {
   const el = document.getElementById("syncModal");
   if (el) el.classList.remove("show");
   stopSyncLogPolling();
+  if (typeof clearSettingsDirty === "function") clearSettingsDirty("syncModal");
 }
 
 // ---- 网盘同步实时日志轮询（与自动化下载同一套机制；仅弹窗打开时高频）----
@@ -669,6 +706,7 @@ async function saveSyncConfig() {
     });
     const d = await resp.json();
     if (!d.ok) { showToast(d.error || "保存失败", "err"); return; }
+    if (typeof clearSettingsDirty === "function") clearSettingsDirty("syncModal");
     showToast(d.config && d.config.enabled ? "已保存，自动同步已开启" : "已保存");
     closeSyncModal();
   } catch (e) {

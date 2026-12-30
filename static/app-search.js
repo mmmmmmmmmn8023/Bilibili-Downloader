@@ -20,9 +20,6 @@ async function doSearch() {
   }
   // 不再强制要求 UID / 链接格式：不是这两种就按「昵称」搜索。
   // 原来这里直接拦下来提示"只能填 UID 或主页链接"，把按名字找人的需求挡在门外。
-  const btn = document.getElementById("searchBtn");
-  btn.disabled = true;
-  btn.textContent = "...";
   _searchTimer = setTimeout(() => {
     _searchTimer = null;
     searchByQuery(query);
@@ -96,7 +93,6 @@ function _invalidatePendingPager() {
 }
 
 async function showVideosByBvids(bvids) {
-  const btn = document.getElementById("searchBtn");
   const seq = ++searchSeq;
   document.getElementById("userCard").style.display = "none";
   document.getElementById("tabs").style.display = "none";
@@ -126,8 +122,6 @@ async function showVideosByBvids(bvids) {
   } catch (e) {
     if (seq !== searchSeq) return;
     content.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>获取失败: ${escapeHtml(e.message)}</div></div>`;
-  } finally {
-    if (btn && seq === searchSeq) { btn.disabled = false; btn.textContent = "搜索"; }
   }
 }
 
@@ -138,8 +132,8 @@ function renderBvCards(infos, missing, requestedCount) {
   if (!infos.length) {
     const list = missing.map((b) => `<code>${escapeHtml(b)}</code>`).join("、");
     return head + `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-inbox"/></svg></div>
-      <div>没能获取到任何视频信息${list ? `<br><small style="color:#8b949e">${list}</small>` : ""}<br>
-      <small style="color:#8b949e">请确认 BV 号是否正确、视频是否已删除或需要登录</small></div></div>`;
+      <div>没能获取到任何视频信息${list ? `<br><small style="color:var(--text-sub)">${list}</small>` : ""}<br>
+      <small style="color:var(--text-sub)">请确认 BV 号是否正确、视频是否已删除或需要登录</small></div></div>`;
   }
   const cards = infos.map((v) => {
     const date = v.created ? new Date(v.created * 1000).toLocaleDateString("zh-CN") : "";
@@ -154,9 +148,10 @@ function renderBvCards(infos, missing, requestedCount) {
     };
     videoById[v.bvid] = v;
     const isDl = v.downloaded || isDownloadedCheck("0", v.bvid);
-    const dlBtn = isDl
+    const _loc = isLocalDownloadMode();
+    const dlBtn = (isDl && !_loc)
       ? `<button class="btn-download downloaded" disabled>已下载</button>`
-      : `<button class="btn-download" onclick='downloadVideo(${jsAttr(v.bvid)}, ${jsAttr(v.title)}, ${jsAttr(_ownerName)}, false, undefined, "普通视频", null, "", null, ${jsAttr(_ownerUid)})'>下载视频</button>`;
+      : `<button class="btn-download" title="${isDl ? "服务器已下载过，点此保存到当前设备" : ""}" onclick='downloadVideo(${jsAttr(v.bvid)}, ${jsAttr(v.title)}, ${jsAttr(_ownerName)}, false, undefined, "普通视频", null, "", null, ${jsAttr(_ownerUid)})'>下载</button>`;
     const direct = `<a class="btn-direct" href="https://www.bilibili.com/video/${encodeURIComponent(v.bvid)}" target="_blank" rel="noopener">直达</a>`;
     const pagesBtn = `<button class="btn-pages" style="display:none" data-bvid="${escapeAttr(v.bvid)}" data-kind="v" data-key="${escapeAttr(v.bvid)}" onclick='openPagesModal("v",${jsAttr(v.bvid)},${jsAttr(v.bvid)})'>分P</button>`;
     const dd = v.pages_count > 1 ? `<span class="dy-duration">${v.pages_count}P</span>` : "";
@@ -211,13 +206,11 @@ function isLinkLikeQuery(text) {
 async function showLinksByQuery(query) {
   const input = document.getElementById("searchInput");
   if (input) input.value = query;
-  const btn = document.getElementById("searchBtn");
   const seq = ++searchSeq;
   const content = document.getElementById("content");
   document.getElementById("userCard").style.display = "none";
   document.getElementById("tabs").style.display = "none";
   if (content) content.innerHTML = `<div class="loading"><div class="spinner"></div>正在解析链接…</div>`;
-  if (btn) { btn.disabled = true; btn.textContent = "解析中..."; }
   try {
     const resp = await fetch("/api/resolve_links?q=" + encodeURIComponent(query));
     const data = await resp.json().catch(() => ({}));
@@ -237,8 +230,6 @@ async function showLinksByQuery(query) {
   } catch (e) {
     if (seq !== searchSeq) return;
     if (content) content.innerHTML = `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>链接解析失败: ${escapeHtml(e.message)}</div></div>`;
-  } finally {
-    if (btn && seq === searchSeq) { btn.disabled = false; btn.textContent = "搜索"; }
   }
 }
 
@@ -311,9 +302,6 @@ async function searchByQuery(query) {
   }
   // 允许昵称：不再要求必须是 UID / 主页链接，非这两种格式由后端按名称搜索候选。
   const seq = ++searchSeq;
-  const btn = document.getElementById("searchBtn");
-  btn.disabled = true;
-  btn.textContent = "搜索中...";
   document.getElementById("userCard").style.display = "none";
   document.getElementById("tabs").style.display = "none";
   document.getElementById("content").innerHTML = `
@@ -391,11 +379,6 @@ async function searchByQuery(query) {
     document.getElementById("content").innerHTML = `
       <div class="empty"><div class="icon"><svg class="i"><use href="#ic-error"/></svg></div><div>请求失败: ${escapeHtml(e.message)}</div></div>
     `;
-  } finally {
-    if (seq === searchSeq) {
-      btn.disabled = false;
-      btn.textContent = "搜索";
-    }
   }
 }
 
@@ -739,15 +722,13 @@ function avatarImageUrl(url, width = 160) {
   }
 }
 
-// 秒级时间戳 → "2026年7月26日18时35分"（时/分零补齐，年/月/日不补）
-function formatBiliDateTime(ts) {
-  const dt = new Date(ts * 1000);
-  const y = dt.getFullYear();
-  const mo = dt.getMonth() + 1;
-  const d = dt.getDate();
-  const h = String(dt.getHours()).padStart(2, "0");
-  const mi = String(dt.getMinutes()).padStart(2, "0");
-  return `${y}年${mo}月${d}日${h}时${mi}分`;
+// 点击作者信息卡头像查看原图（去掉 @ 缩放后缀走全屏预览，复用单图预览 Esc/点背景关闭）
+function previewUserAvatarOriginal(ev) {
+  if (ev) ev.stopPropagation();
+  const avatar = document.getElementById("userAvatar");
+  if (!avatar || avatar.style.display === "none") return;
+  const orig = String(avatar.dataset.origFace || avatar.getAttribute("src") || "").split("@")[0];
+  if (orig && typeof previewImage === "function") previewImage(orig);
 }
 
 function renderUser(user, live) {
@@ -756,10 +737,12 @@ function renderUser(user, live) {
   const avatar = document.getElementById("userAvatar");
   const avatarFallback = document.getElementById("userAvatarFallback");
   if (user.face) {
+    avatar.dataset.origFace = normalizeImageUrl(String(user.face).split("@")[0]);
     avatar.src = avatarImageUrl(user.face, 160) || user.face;
     avatar.style.display = "block";
     if (avatarFallback) avatarFallback.style.display = "none";
   } else {
+    delete avatar.dataset.origFace;
     avatar.style.display = "none";
     if (avatarFallback) {
       avatarFallback.textContent = (user.name || "?").trim().charAt(0);
@@ -778,29 +761,6 @@ function renderUser(user, live) {
   // 等级徽章：按需求不展示用户等级，始终隐藏
   const lvEl = document.getElementById("userLevel");
   if (lvEl) lvEl.style.display = "none";
-  // 最新投稿：格式 = 「最新投稿 - 完整日期 - 标题」
-  const lp = document.getElementById("userLastPost");
-  if (lp) lp.textContent = user.last_post ? " - " + formatBiliDateTime(user.last_post) : " -";
-  const lpt = document.getElementById("userLastPostTitle");
-  if (lpt) {
-    if (user.last_post_title) {
-      lpt.textContent = " - " + user.last_post_title;
-      if (user.last_post_url) {
-        lpt.classList.add("clickable");
-        lpt.title = "点击直达该投稿";
-        lpt.onclick = () => window.open(user.last_post_url, "_blank", "noopener");
-      } else {
-        lpt.classList.remove("clickable");
-        lpt.title = "";
-        lpt.onclick = null;
-      }
-    } else {
-      lpt.textContent = "";
-      lpt.classList.remove("clickable");
-      lpt.title = "";
-      lpt.onclick = null;
-    }
-  }
   syncMonitorBtn();
   renderUserLive(user, live);
 }
@@ -967,15 +927,36 @@ function rerenderCurrentTab() {
   updateSelectedCount();
 }
 
+// 下载去向在设置里切换保存后，让当前可见卡片的按钮/勾选框立即匹配新模式（不发起列表网络请求）。
+function refreshCardsForDownloadMode() {
+  updateLocalTargetBadge();
+  if (typeof selfActive !== "undefined" && selfActive) {
+    refreshSelfDownloadedBadges();
+    return;
+  }
+  if (currentData) rerenderCurrentTab();
+}
+
 // 只更新视频卡的「已下载」徽标，不重建 content DOM、不跳页、不打断翻页。
 // 供下载轮询(pollStatus)在视频 tab 下调用，替代整页 rerenderCurrentTab——
 // 后者会用滞后的 currentData.videos / currentVideoPage 重绘，把深页翻页打回旧页或吞掉重试提示。
 function refreshVideoDownloadedBadges() {
   if (currentTab !== "videos") return;
+  const _loc = isLocalDownloadMode();
   document.querySelectorAll("#content .video-card").forEach((card) => {
     const bvid = card.dataset.bvid;
     if (!bvid || !isDownloadedCheck("0", bvid)) return;
     const btn = card.querySelector(".btn-download");
+    if (_loc) {
+      // 本地模式：服务器已下载的作品仍显示「下载」（可再次保存到本机）并参与勾选
+      if (btn) {
+        btn.classList.remove("downloaded");
+        btn.disabled = false;
+        btn.textContent = "下载";
+        btn.title = "服务器已下载过，点此保存到当前设备";
+      }
+      return;
+    }
     if (btn && !btn.classList.contains("downloaded")) {
       btn.classList.add("downloaded");
       btn.disabled = true;
@@ -997,6 +978,15 @@ function refreshDynDownloadedBadges() {
     const done = isDownloadedCheck(dyid, bvid) || (bvid && isDownloadedCheck("0", bvid));
     if (!done) return;
     const dlBtn = card.querySelector(".btn-download");
+    if (isLocalDownloadMode()) {
+      if (dlBtn) {
+        dlBtn.classList.remove("downloaded");
+        dlBtn.disabled = false;
+        dlBtn.textContent = "下载";
+        dlBtn.title = "服务器已下载过，点此保存到当前设备";
+      }
+      return;
+    }
     if (dlBtn && !dlBtn.classList.contains("downloaded")) {
       dlBtn.classList.add("downloaded");
       dlBtn.disabled = true;
@@ -1022,6 +1012,14 @@ function refreshSelfDownloadedBadges() {
     const bvid = card.dataset.bvid;
     if (!bvid || !isDownloadedCheck("0", bvid)) return;
     const dlBtn = card.querySelector(".btn-download");
+    if (isLocalDownloadMode()) {
+      if (dlBtn) {
+        dlBtn.classList.remove("downloaded");
+        dlBtn.disabled = false;
+        dlBtn.textContent = "下载";
+      }
+      return;
+    }
     if (dlBtn && !dlBtn.classList.contains("downloaded")) {
       dlBtn.classList.add("downloaded");
       dlBtn.disabled = true;
@@ -1035,7 +1033,7 @@ function renderVideos(videos) {
   if (!videos || videos.length === 0) {
     // 区分「接口受限」与「真没有视频」：受限时提示去动态 Tab 或扫码登录
     if (currentData && currentData.video_limited) {
-      return `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-alert"/></svg></div><div>视频列表接口受限，暂无可用视频<br><small style="color:#8b949e">可前往【动态】标签查看/下载，或在右上角扫码登录后重试</small></div></div>`;
+      return `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-alert"/></svg></div><div>视频列表接口受限，暂无可用视频<br><small style="color:var(--text-sub)">可前往【动态】标签查看/下载，或在右上角扫码登录后重试</small></div></div>`;
     }
     return `<div class="empty"><div class="icon"><svg class="i"><use href="#ic-inbox"/></svg></div><div>该UP主没有视频</div></div>`;
   }
@@ -1052,18 +1050,18 @@ function renderVideos(videos) {
       const chargeBadge = v.charge_only
         ? `<span class="charge-badge">充电专属</span>`
         : "";
-      const dlBtn = isDl
+      const _loc = isLocalDownloadMode();
+      const dlBtn = (isDl && !_loc)
         ? `<button class="btn-download downloaded" disabled>已下载</button>`
-        : `<button class="btn-download" onclick='downloadVideo(${jsAttr(v.bvid)}, ${jsAttr(v.title)}, undefined, false, undefined, getFolderDynType(v))'>下载视频</button>`;
+        : `<button class="btn-download" title="${isDl ? "服务器已下载过，点此保存到当前设备" : ""}" onclick='downloadVideo(${jsAttr(v.bvid)}, ${jsAttr(v.title)}, undefined, false, undefined, getFolderDynType(v))'>下载</button>`;
       const direct = v.bvid
         ? `<a class="btn-direct" href="https://www.bilibili.com/video/${encodeURIComponent(v.bvid)}" target="_blank" rel="noopener">直达</a>`
         : "";
       // 分P按钮：默认隐藏，revealMultiP 在后台探测到多P后才显示（单P不显示）
       const pagesBtn = `<button class="btn-pages" style="display:none" data-bvid="${escapeAttr(v.bvid)}" data-kind="v" data-key="${escapeAttr(v.bvid)}" onclick='openPagesModal("v",${jsAttr(v.bvid)},${jsAttr(v.bvid)})'>分P</button>`;
-      // 复选框：已下载、或「下载设置里禁用了该类型」时不显示。
-      // 视频 Tab 一律按「投稿视频」判定（与 batchDownload 的预过滤口径一致），
-      // 充电专属视频额外需要「充电专属」开关打开。
-      const checkbox = (isDl || !checkDownloadType("投稿视频", !!v.charge_only, true))
+      // 复选框：服务器模式下已下载的不显示；本地模式下允许勾选服务器已下载作品。
+      // 「下载设置里禁用了该类型」时仍不显示。
+      const checkbox = ((isDl && !_loc) || !checkDownloadType("投稿视频", !!v.charge_only, true))
         ? ""
         : `<input type="checkbox" class="item-checkbox" data-bvid="${escapeAttr(v.bvid)}" ${selectedVideos.has(v.bvid) ? "checked" : ""} onchange='onVideoCheck(${jsAttr(v.bvid)}, this.checked)'>`;
       return `
@@ -1167,16 +1165,20 @@ function getDownloadTypeCategories() {
   return [...DYN_CATEGORIES];
 }
 
-// 动态渲染下载类型复选框（从 DYN_CATEGORIES 派生，与 TAB 栏同步）
+// 下载设置里「下载类型」勾选列表的展示顺序（独立于 TAB 筛选胶囊顺序）
+const DL_TYPE_CHECK_ORDER = ["动态视频", "投稿视频", "充电专属", "图文", "文字", "联合投稿", "转发", "专栏", "未知"];
+
+// 动态渲染下载类型复选框（按 DL_TYPE_CHECK_ORDER 排序；未列出的分类不参与勾选渲染）
 function renderDownloadTypeCheckboxes(selectedTypes) {
   const group = document.getElementById("typeCheckGroup");
   if (!group) return;
-  const cats = getDownloadTypeCategories();
+  const allCats = getDownloadTypeCategories();
+  const cats = DL_TYPE_CHECK_ORDER.filter(c => allCats.includes(c));
   // 必须区分「未传（首次渲染默认全选）」与「传了空数组（用户明确全部禁用）」；
   // 旧逻辑用 length 判断，把 download_types=[] 显示成全部勾选，用户以为已启用。
   const sel = new Set(Array.isArray(selectedTypes) ? selectedTypes : getDownloadTypeCategories());
   group.innerHTML = cats.map((c) =>
-    `<label class="type-check-item"><input type="checkbox" value="${c}" ${sel.has(c) ? "checked" : ""}> ${c}</label>`
+    `<label class="type-check-item"><input type="checkbox" value="${c}" ${sel.has(c) ? "checked" : ""}><span class="type-check-text">${c}</span></label>`
   ).join("");
 }
 
@@ -1297,13 +1299,12 @@ function renderDynamics(dynamics) {
       const dyTypeCls = d.charge_only ? "charge" : d.type;
       const canDownload = ["video", "image", "text", "article"].includes(d.type);
       const dlBtnText = "下载";
-      const dlBtn = isDl
+      const _loc = isLocalDownloadMode();
+      const dlBtn = (isDl && !_loc)
         ? `<button class="btn-download downloaded" disabled>已下载</button>`
         : (canDownload
             // 只传 id，由 downloadDynamic 从 dynById 取对象。
-            // 以前把整包 JSON 塞进属性：单条 1.3KB（一页 16KB、翻 20 页 321KB 常驻 DOM），
-            // 且 JSON.stringify 不转义 & 和 "，浏览器先解实体再交给 JS，标题含 &quot; 即可注入执行。
-            ? `<button class="btn-download" onclick='downloadDynamic(${jsAttr(d.id)})'>${dlBtnText}</button>`
+            ? `<button class="btn-download" title="${isDl ? "服务器已下载过，点此保存到当前设备" : ""}" onclick='downloadDynamic(${jsAttr(d.id)})'>${dlBtnText}</button>`
             : "");
       // 直达按钮：跳转到原动态页（t.bilibili.com/{动态ID}），新标签页打开
       const directUrl = d.id ? `https://t.bilibili.com/${encodeURIComponent(d.id)}` : "";
@@ -1314,7 +1315,7 @@ function renderDynamics(dynamics) {
       // 用占位符保持布局对齐。以前只判前两者，于是充电专属（下载设置里关掉时）
       // 仍会显示可勾选复选框，勾上后批量下载却被静默跳过，用户以为功能坏了。
       const typeAllowed = checkDownloadType(getDynDownloadLabel(d), !!d.charge_only, true);
-      const checkbox = (directLinkMode || isDl || !canDownload || !typeAllowed)
+      const checkbox = (directLinkMode || (isDl && !_loc) || !canDownload || !typeAllowed)
         ? `<span class="item-checkbox-placeholder"></span>`
         : `<input type="checkbox" class="item-checkbox" data-dyid="${escapeAttr(d.id)}" ${selectedDynamics.has(d.id) ? "checked" : ""} onchange='onDynamicCheck(${jsAttr(d.id)}, this.checked)'>`;
       // 视频动态支持分P（懒加载，仅多P才显示按钮）
@@ -1521,25 +1522,27 @@ async function loadDynPage(page, force, trigger) {
 }
 
 
-// 翻页后回到标签栏（全部动态/全部投稿所在行）；标签栏隐藏时回内容区顶部。
+// 翻页后回到作者信息卡；作者卡隐藏时回退到标签栏或内容区顶部。
 // 卡片图片/分P按钮异步加载会改变高度，下一帧再确认一次落点，避免被浏览器滚动锚定带偏。
 function scrollToPagerTop() {
   try {
     const apply = () => {
       const content = document.getElementById("content");
       const tabs = document.getElementById("tabs");
-      const target = (tabs && !tabs.classList.contains("hidden")) ? tabs : content;
-      if (!target) {
-        window.scrollTo(0, 0);
-        return;
-      }
+      const userCard = document.getElementById("userCard");
+      const cardVisible = !!(userCard && userCard.getBoundingClientRect().height > 0);
+      const tabsVisible = !!(tabs && !tabs.classList.contains("hidden") && tabs.getBoundingClientRect().height > 0);
+      const target = cardVisible ? userCard : (tabsVisible ? tabs : content);
+      if (!target) { window.scrollTo(0, 0); return; }
       const nav = document.querySelector(".navbar");
       const navH = nav ? nav.getBoundingClientRect().height : 0;
-      target.style.scrollMarginTop = (navH + 8) + "px";
-      target.scrollIntoView({ block: "start", behavior: "auto" });
+      // 显式绝对坐标计算落点（避免 scrollIntoView 在动态容器内偏移），落点紧贴顶栏下方作者卡顶部
+      const y = Math.max(0, window.scrollY + target.getBoundingClientRect().top - (navH + 8));
+      window.scrollTo({ top: y, left: 0, behavior: "auto" });
     };
     apply();
     requestAnimationFrame(apply);
+    setTimeout(apply, 120);
   } catch (e) {}
 }
 

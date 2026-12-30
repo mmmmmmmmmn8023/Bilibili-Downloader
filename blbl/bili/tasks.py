@@ -42,7 +42,7 @@ _VERSION_SEQ = int(time.time() * 1000)
 def update_task(task_id, status, progress, message, quality=None,
                 title=None, upname=None, task_type=None, params=None,
                 error_code=None, error_detail=None, file_path=None,
-                task_label=None):
+                task_label=None, target=None):
     """更新下载任务状态，前端通过轮询 /api/status 来获取这些信息。
     所有扩展字段（quality/title/upname/task_type/params/error_code/error_detail/file_path）为
     None 时保留原有值（保留式更新），让下载全过程不丢失元信息。"""
@@ -79,6 +79,8 @@ def update_task(task_id, status, progress, message, quality=None,
                 t["type"] = task_type
             if task_label is not None:
                 t["task_label"] = task_label
+            if target is not None:
+                t["target"] = target
             if params is not None:
                 t["params"] = params
             if file_path is not None:
@@ -90,7 +92,7 @@ def update_task(task_id, status, progress, message, quality=None,
 # 允许下发给前端的任务字段（params 故意不在列：里面有 SESSDATA 和整包动态数据）
 TASK_PUBLIC_FIELDS = (
     "status", "progress", "message", "time", "title", "upname", "type", "task_label",
-    "quality", "error_code", "error_detail", "file_path", "retry", "created_at", "_v",
+    "quality", "error_code", "error_detail", "file_path", "retry", "created_at", "_v", "target",
 )
 
 # 未结束的任务状态（用于并发去重 / 面板判定）

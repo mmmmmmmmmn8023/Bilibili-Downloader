@@ -164,3 +164,14 @@ document.addEventListener("keydown", function (e) {
 })();
 
 boot();
+
+// 点击顶部导航栏空白/logo 区域平滑回到页面最顶（栏内按钮与下拉菜单项只执行自身动作）
+(function bindNavbarBackToTop() {
+  const bar = document.querySelector(".navbar");
+  if (!bar || bar.dataset.backTopBound === "1") return;
+  bar.dataset.backTopBound = "1";
+  bar.addEventListener("click", function (e) {
+    if (e.target && e.target.closest && e.target.closest("button, a, input, .nav-settings-menu, #autoFloat, #localTargetBadge, #selfChip")) return;
+    window.scrollTo({ top: 0, left: 0, behavior: "smooth" });
+  });
+})();

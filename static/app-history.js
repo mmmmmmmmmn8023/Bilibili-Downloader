@@ -215,30 +215,23 @@ function historyItemHtml(item) {
   );
   const title = escapeHtml(titleRaw);
   const upName = String(item.up_name || "");
-  // UP 名放在第一行、标题左侧（与标题同行）
+  // 三行位置布局：左列放徽章/作者昵称；中列放标题、(UID+bv号)、(动态号+日期)；× 固定在第2行右侧
+  const upUid = String(item.up_uid || item.uid || "").trim();
   const upHtml = upName
     ? `<b class="history-upname" title="${escapeAttr(upName)}">${escapeHtml(upName)}</b>`
-    : "";
-  // 动态号 / bv号 各自独立成项，值为 0 的不显示（无意义）
-  const dyidHtml = (dyid && dyid !== "0")
-    ? `<span class="history-ids">动态号 ${escapeHtml(dyid)}</span>` : "";
+    : `<span class="history-upname"></span>`;
+  // UID / bv号 在第2行，动态号 在第3行，值为 0 的不显示（无意义）
+  const uidHtml = (upUid && upUid !== "0")
+    ? `<span class="history-ids">UID:${escapeHtml(upUid)}</span>` : "";
   const bvidHtml = (bvid && bvid !== "0")
-    ? `<span class="history-ids">bv号 ${escapeHtml(bvid)}</span>` : "";
+    ? `<span class="history-ids">bv号:${escapeHtml(bvid)}</span>` : "";
+  const dyidHtml = (dyid && dyid !== "0")
+    ? `<span class="history-ids">动态号:${escapeHtml(dyid)}</span>` : "";
 
-  // 类型徽章：.history-type 的样式早就定义了却从未用上。
-  // 判定依据是历史行的去重键：
-  //   bvid === "0"        → 动态（图文/文字/专栏按 data-dyid 存）
-  //   bvid 含 "#P"        → 视频分P（单集记录形如 BVxxx#P2）
-  //   其余有 bvid         → 整条视频
-  // 类型徽章仍按原逻辑判定（bvid===0=动态 / 含 #P=分P / 其余=视频）
+  // 类型徽章只显示两种：有 BV 号（含分P/视频动态）为「视频」，无 BV 纯动态为「图文」。
   let typeCls = "video", typeTxt = "视频";
   if (bvid === "0") {
-    typeCls = "dynamic"; typeTxt = "动态";
-  } else if (bvid.includes("#P")) {
-    typeTxt = "分P";
-  } else if (dyid && dyid !== "0") {
-    // 动态视频：同时带动态号与 bvid，按来源显示为「视频动态」
-    typeCls = "dynamic"; typeTxt = "视频动态";
+    typeCls = "dynamic"; typeTxt = "图文";
   }
   const typeHtml = `<span class="history-type ${typeCls}">${typeTxt}</span>`;
 
@@ -248,29 +241,16 @@ function historyItemHtml(item) {
       title="从记录中移除" aria-label="移除">
       <svg class="i"><use href="#ic-x"/></svg></button>`;
 
-  // 版式（左右各一个垂直居中的元素，中间两行内容）：
-  //   左：类型徽章（垂直居中）
-  //   中-行1：UP名称 + 标题
-  //   中-行2：动态号 + bv号 + 日期
-  //   右：移除按钮（垂直居中）
+  // 版式（只改位置与冒号标签，字号/颜色沿用原 .history-* 样式）：
+  //   行1：类型徽章 + 标题；行2：作者昵称 + UID + bv号 + 右侧移除×；行3：动态号 + 日期
   return `<div class="history-item" title="${escapeAttr(titleRaw)}">
-    <div class="history-badge-col">
-      ${typeHtml}
-    </div>
-    <div class="history-info">
-      <div class="history-head">
-        ${upHtml}
-        <div class="history-name">${title}</div>
-      </div>
-      <div class="history-meta">
-        ${dyidHtml}
-        ${bvidHtml}
-        <span class="history-time">${escapeHtml(String(item.time || ""))}</span>
-      </div>
-    </div>
+    ${typeHtml}
+    ${upHtml}
+    <div class="history-name">${title}</div>
+    <div class="history-line2-ids">${uidHtml}${bvidHtml}</div>
+    <div class="history-line3-meta">${dyidHtml}<span class="history-time">${escapeHtml(String(item.time || "").replace(/^\d{4}-(\d{2}-\d{2})/, "$1"))}</span></div>
     ${delBtn}
-  </div>`;
-}
+  </div>`;}
 
 async function confirmRemoveHistory(dyid, bvid, title) {
   const ok = await askConfirm({
@@ -448,6 +428,7 @@ async function pollStatus() {
         if (m && !m.done && m.type !== "live") needIndexSync = true;
         delete downloadTasks[tid];
         delete taskItemMap[tid];
+        if (typeof localSaveTriggered !== "undefined") localSaveTriggered.delete(tid);
       }
       dlTaskVersions = data.versions || {};
     } else {
@@ -461,6 +442,20 @@ async function pollStatus() {
     }
     // 检查是否有任务完成，只有真正完成（status=done）才标记已下载
     for (const [taskId, task] of Object.entries(downloadTasks)) {
+      if (task.target === "local") {
+        // 本地转存不写入服务器历史、不标记服务器已下载；
+        // 仅对本次页面会话提交的任务在首次完成时自动触发浏览器下载。
+        if (task.status === "done") {
+          if (taskItemMap[taskId] && !localSaveTriggered.has(taskId)) {
+            localSaveTriggered.add(taskId);
+            if (typeof requestLocalSave === "function") requestLocalSave(taskId, false);
+          }
+          if (taskItemMap[taskId]) taskItemMap[taskId].done = true;
+        } else if (task.status === "error" || task.status === "cancelled") {
+          if (taskItemMap[taskId]) taskItemMap[taskId].done = true;
+        }
+        continue;
+      }
       const mapping = taskItemMap[taskId];
       if (!mapping) {
         // 页面刷新/重载前提交的任务：本地没有 task_id → 项目映射。
@@ -563,15 +558,13 @@ function formatClock(ts) {
 function taskTypeBadgeHtml(t) {
   const labels = { video: "投稿视频", dynamic_video: "动态视频", image: "图文", text: "文字", dynamic: "动态", live: "录播" };
   const label = t.task_label || labels[t.type] || (t.quality === "录播" ? "录播" : "");
-  if (!label) return "";
-  let cls = "";
-  if (label === "投稿视频" || label === "动态视频") cls = "video";
-  else if (label === "图文") cls = "image";
-  else if (label === "文字") cls = "text";
-  else if (label === "专栏") cls = "article";
-  else if (label === "转发") cls = "forward";
-  else if (label === "充电专属") cls = "charge";
-  return `<span class="dl-type-badge ${cls}">${escapeHtml(label)}</span>`;
+  const localBadge = t.target === "local" ? '<span class="dl-type-badge text">本地</span>' : "";
+  if (!label) return localBadge;
+  // 类型标签统一只显示「视频」或「图文」（「本地」标签保持独立显示）
+  const isImage = (label === "图文" || t.type === "image");
+  const cls = isImage ? "image" : "video";
+  const txt = isImage ? "图文" : "视频";
+  return localBadge + `<span class="dl-type-badge ${cls}">${txt}</span>`;
 }
 
 function statusText(t) {
@@ -605,7 +598,7 @@ function renderDownloadPanel() {
 
   if (ids.length === 0) {
     setStatsHtml(`<span class="idle">空闲</span>`);
-    list.innerHTML = `<div style="text-align:center;color:#7d8590;padding:20px;">暂无下载任务</div>`;
+    list.innerHTML = `<div style="text-align:center;color:var(--text-label);padding:20px;">暂无下载任务</div>`;
     dlRenderedIds = [];
     prevActiveCount = 0;
     prevDownloadStatuses = {};
@@ -801,6 +794,7 @@ function updateDlItem(node, id, t) {
       else if (t.status === "done" && String(t.message || "").includes("跳过")) want = "delete";
     } else if (t.status === "error") want = "retry_delete";
     else if (t.status === "cancelled") want = "retry";
+    else if (t.status === "done" && t.target === "local") want = "local_save";
     else if (t.status === "done" && String(t.message || "").includes("跳过")) want = "delete";
     if (aSlot.dataset.k !== want) {
       aSlot.dataset.k = want;
@@ -812,6 +806,8 @@ function updateDlItem(node, id, t) {
         aSlot.innerHTML = `<button class="dl-btn retry" title="重试" onclick='retryTask(${jsAttr(id)})'><svg class="i"><use href="#ic-refresh"/></svg></button><button class="dl-btn delete" title="删除失败任务" onclick='removeTask(${jsAttr(id)})'><svg class="i"><use href="#ic-eraser"/></svg></button>`;
       } else if (want === "delete") {
         aSlot.innerHTML = `<button class="dl-btn delete" title="删除已跳过任务" onclick='removeTask(${jsAttr(id)})'><svg class="i"><use href="#ic-eraser"/></svg></button>`;
+      } else if (want === "local_save") {
+        aSlot.innerHTML = `<button class="dl-btn retry" title="保存到本机（暂存已清理时请重试任务）" onclick='requestLocalSave(${jsAttr(id)}, true)'><svg class="i"><use href="#ic-inbox"/></svg></button><button class="dl-btn delete" title="删除任务" onclick='removeTask(${jsAttr(id)})'><svg class="i"><use href="#ic-eraser"/></svg></button>`;
       } else {
         aSlot.innerHTML = "";
       }
@@ -894,33 +890,6 @@ function updateDlItem(node, id, t) {
       }
     }
   }
-}
-
-// 操作提示 toast：type 可选 ok（默认，绿）/ info（蓝）/ warn（橙）/ err（红）。
-// 支持用 \n 分行；停留时间按文案长度自适应（最长 9 秒），避免长提示来不及看。
-function showToast(msg, type) {
-  let el = document.getElementById("dlToast");
-  if (!el) {
-    el = document.createElement("div");
-    el.id = "dlToast";
-    el.className = "dl-toast";
-    document.body.appendChild(el);
-  }
-  const t = type === "ok" ? "" : (type || "");
-  const text = String(msg == null ? "" : msg);
-  el.className = "dl-toast" + (t ? " " + t : "");
-  el.setAttribute("role", t === "err" ? "alert" : "status");
-  el.setAttribute("aria-live", t === "err" ? "assertive" : "polite");
-  el.setAttribute("aria-atomic", "true");
-  el.setAttribute("aria-hidden", "false");
-  el.textContent = text;
-  el.classList.add("show");
-  clearTimeout(el._timer);
-  const dur = Math.min(9000, Math.max(4000, text.length * 90));
-  el._timer = setTimeout(() => {
-    el.classList.remove("show");
-    el.setAttribute("aria-hidden", "true");
-  }, dur);
 }
 
 async function cancelTask(taskId) {

@@ -51,7 +51,7 @@ BACKUP_CONFIG_KEYS = (
     "auto_batch_limit",
     "live_record_enabled", "live_qn", "live_segment_minutes",
     "live_reconnect_delay", "live_max_retry",
-    "fav_ups", "sessdata", "bili_jct", "wecom_webhook",
+    "fav_ups", "sessdata", "bili_jct", "wecom_webhook", "download_target",
 )
 
 __all__ = ["_as_bool", "parse_bili_cookie", "BACKUP_CONFIG_KEYS"]

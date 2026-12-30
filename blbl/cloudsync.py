@@ -102,7 +102,6 @@ _META_BACKUP_MAX_BYTES = 20 * 1024 * 1024   # 与下载恢复上限一致，超�
 _META_BACKUP_FILE_NAME = "blbl-backup-latest.json"
 _META_BACKUP_KEEP = 5
 _META_BACKUP_ARCHIVE_RE = re.compile(r"^blbl-backup-\d{8}-\d{6}(?:-\d+)?\.json$")
-_MAX_ATTEMPTS = 5                    # 失败次数上限（仅用于退避时长，不再永久封杀）
 _FAIL_RETRY_BASE = 300               # 失败后基础退避 5 分钟，按次数指数增长
 _FAIL_RETRY_MAX = 86400              # 退避上限 24 小时
 _MAX_UPLOADS_PER_SCAN = 50           # 单轮最多上传多少个，避免一次卡太久

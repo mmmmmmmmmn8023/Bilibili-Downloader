@@ -1,5 +1,65 @@
 // ==================== 下载 ====================
 
+// 「下载到本地」：自动触发与任务面板手动按钮共用
+const localSaveTriggered = new Set();
+const _localSaveRequesting = new Set();
+const _localSaveQueue = [];
+let _localSaveTimer = null;
+
+function _triggerBrowserDownload(url, filename) {
+  try {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename || "";
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { try { a.remove(); } catch (e) {} }, 1000);
+  } catch (e) {}
+}
+
+function _drainLocalSaveQueue() {
+  if (_localSaveTimer) return;
+  const next = _localSaveQueue.shift();
+  if (!next) return;
+  _triggerBrowserDownload(next.url, next.name);
+  _localSaveTimer = setTimeout(() => {
+    _localSaveTimer = null;
+    _drainLocalSaveQueue();
+  }, 1200);
+}
+
+async function requestLocalSave(taskId, manual) {
+  taskId = String(taskId || "").trim();
+  if (!taskId || _localSaveRequesting.has(taskId)) return false;
+  _localSaveRequesting.add(taskId);
+  try {
+    const resp = await fetch("/api/local_dl/prepare", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ task_id: taskId }),
+    });
+    const d = await resp.json().catch(() => ({}));
+    if (!resp.ok || !d.ok) {
+      showToast(d.error || "本地暂存已清理，请点「重试」重新下载", "warn");
+      return false;
+    }
+    _localSaveQueue.push({ url: location.origin + d.url, name: d.name });
+    if (manual || _localSaveQueue.length <= 1) {
+      showToast(d.mode === "zip"
+        ? "已打包 zip，正在保存到本机（完整传完后服务器暂存自动删除）"
+        : "正在保存到本机（完整传完后服务器暂存自动删除）", "ok");
+    }
+    _drainLocalSaveQueue();
+    return true;
+  } catch (e) {
+    showToast("获取本地下载链接失败：" + (e && e.message ? e.message : "网络异常"), "err");
+    return false;
+  } finally {
+    _localSaveRequesting.delete(taskId);
+  }
+}
+
 function checkDownloadType(label, isCharge, silent, force) {
   // 下载类型过滤：权威来自服务端配置（dlPrefs），localStorage 只作离线兜底。
   // force=true 表示用户已在确认框里选了「仍要下载」，直接放行。
@@ -76,7 +136,8 @@ async function downloadVideo(bvid, title, username, silent, page, dynType, sourc
       // 收藏夹/稍后再看/我的：当前页面可能还停留在某个 UP 主页，ownerCtx.uid 是那个 UP 的；
       // 归属必须用视频真实作者 owner_mid，否则下载历史会把视频记到当前浏览的 UP 名下。
       const payload = { bvid, title: taskTitle, username, uid: videoOwnerUid || ownerCtx.uid, qn: getVideoQn(), self_name: (typeof selfInfo !== "undefined" && selfInfo.name) ? selfInfo.name : "",
-        task_label: (dynType === "动态视频" ? "动态视频" : (dynType === "转发" ? "转发" : "投稿视频")) };
+        task_label: (dynType === "动态视频" ? "动态视频" : (dynType === "转发" ? "转发" : "投稿视频")),
+        target: (typeof getDownloadTarget === "function" ? getDownloadTarget() : "server") };
       if (dynType) payload.dynType = dynType;
       if (source) { payload.source = source; payload.self_name = selfInfo.name || "我"; }
       if (source === "favorites") { payload.fav_name = favName || ""; }
@@ -95,7 +156,7 @@ async function downloadVideo(bvid, title, username, silent, page, dynType, sourc
       }
       if (data.already_active) {
         // 后端已有同目标的进行中任务（重复提交/请求中断后重试）
-        if (data.task_id) taskItemMap[data.task_id] = { type: "video", id: bvid, title: taskTitle, page: page || 0 };
+        if (data.task_id) taskItemMap[data.task_id] = { type: "video", id: bvid, title: taskTitle, page: page || 0, target: payload.target };
         if (!silent) showToast("该内容正在下载中，已跳过重复提交", "warn");
         toggleDownloadPanel(true);
         startPolling();
@@ -109,8 +170,9 @@ async function downloadVideo(bvid, title, username, silent, page, dynType, sourc
       }
       // 记录任务ID→项目映射，下载成功后才标记
       if (data.task_id) {
-        taskItemMap[data.task_id] = { type: "video", id: bvid, title: taskTitle, page: page || 0 };
+        taskItemMap[data.task_id] = { type: "video", id: bvid, title: taskTitle, page: page || 0, target: payload.target };
       }
+      if (!silent && payload.target === "local") showToast("已提交「下载到本机」：服务器准备完成后自动保存到当前浏览器", "info");
       toggleDownloadPanel(true);
       startPolling();
       return true;
@@ -166,7 +228,8 @@ async function downloadDynamic(dynamic, silent, page, owner = null) {
         dynForPayload = Object.assign({}, dynamic, { title: `${_base} [P${page}]` });
       }
       const payload = { dynamic: dynForPayload, username, uid: ownerCtx.uid, qn: getVideoQn(), self_name: (typeof selfInfo !== "undefined" && selfInfo.name) ? selfInfo.name : "",
-        task_label: (typeof getDynTypeLabel === "function" ? getDynTypeLabel(dynamic) : "") };
+        task_label: (typeof getDynTypeLabel === "function" ? getDynTypeLabel(dynamic) : ""),
+        target: (typeof getDownloadTarget === "function" ? getDownloadTarget() : "server") };
       if (page) payload.page = page;
       const resp = await fetch("/api/download/dynamic", {
         method: "POST",
@@ -181,7 +244,7 @@ async function downloadDynamic(dynamic, silent, page, owner = null) {
         return false;
       }
       if (data.already_active) {
-        if (data.task_id) taskItemMap[data.task_id] = { type: "dynamic", id: dynamic.id, bvid: dynamic.bvid || "0", title: dynamic.title || dynamic.text?.slice(0, 30), page: page || 0 };
+        if (data.task_id) taskItemMap[data.task_id] = { type: "dynamic", id: dynamic.id, bvid: dynamic.bvid || "0", title: dynamic.title || dynamic.text?.slice(0, 30), page: page || 0, target: payload.target };
         if (!silent) showToast("该内容正在下载中，已跳过重复提交", "warn");
         toggleDownloadPanel(true);
         startPolling();
@@ -379,8 +442,9 @@ function toggleSelectAll(checked) {
       // 在下载设置里被禁用的类型也会被全选上，用户再点「批量下载」才被静默跳过，
       // 表现为「勾上了却什么都没下」，且勾选框还留在界面上。
       // 这里用 silent=true 静默判断（不弹 alert），与 batchDownload 的预过滤口径一致。
+      const _loc = typeof isLocalDownloadMode === "function" && isLocalDownloadMode();
       videos.forEach(v => {
-        if (v.downloaded || isDownloadedCheck("0", v.bvid)) return;
+        if (!_loc && (v.downloaded || isDownloadedCheck("0", v.bvid))) return;
         if (!checkDownloadType("投稿视频", !!v.charge_only, true)) return;
         selectedVideos.add(v.bvid);
       });
@@ -397,7 +461,7 @@ function toggleSelectAll(checked) {
     if (checked) {
       dynamics.forEach(d => {
         if (!["video", "image", "text", "article"].includes(d.type)) return;
-        if (d.downloaded || isDownloadedCheck(d.id, d.bvid)) return;
+        if ((typeof isLocalDownloadMode !== "function" || !isLocalDownloadMode()) && (d.downloaded || isDownloadedCheck(d.id, d.bvid))) return;
         // 同上：按该条动态实际归属的下载类型判断是否允许
         // （getDynDownloadLabel 与卡片徽章、下载时的判定同源，充电专属优先级最高）
         if (!checkDownloadType(getDynDownloadLabel(d), !!d.charge_only, true)) return;
@@ -417,9 +481,10 @@ function updateSelectAllCheckbox() {
   // downloadable 的口径必须与 toggleSelectAll 完全一致（都要排除「下载设置里被禁的类型」）。
   // 否则这里把充电专属算进 downloadable，而全选时又不勾它，
   // every() 恒为 false → 全选框永远显示未选中/半选，用户以为全选没生效。
+  const _loc = typeof isLocalDownloadMode === "function" && isLocalDownloadMode();
   if (currentTab === "videos") {
     const downloadable = (currentData.videos || []).filter(v =>
-      !v.downloaded && !isDownloadedCheck("0", v.bvid)
+      (_loc || (!v.downloaded && !isDownloadedCheck("0", v.bvid)))
       && checkDownloadType("投稿视频", !!v.charge_only, true));
     cb.checked = downloadable.length > 0 && downloadable.every(v => selectedVideos.has(v.bvid));
     cb.indeterminate = !cb.checked && downloadable.some(v => selectedVideos.has(v.bvid));
@@ -430,7 +495,7 @@ function updateSelectAllCheckbox() {
     }
     const downloadable = dyns.filter(d =>
       ["video","image","text","article"].includes(d.type)
-      && !d.downloaded && !isDownloadedCheck(d.id, d.bvid)
+      && (_loc || (!d.downloaded && !isDownloadedCheck(d.id, d.bvid)))
       && checkDownloadType(getDynDownloadLabel(d), !!d.charge_only, true));
     cb.checked = downloadable.length > 0 && downloadable.every(d => selectedDynamics.has(d.id));
     cb.indeterminate = !cb.checked && downloadable.some(d => selectedDynamics.has(d.id));
@@ -663,8 +728,9 @@ async function downloadAllByScope(scope) {
         seenIds.add(d.id);
         if (!["video", "image", "text", "article"].includes(d.type)) continue;
         if (scopeFilter !== "全部" && !dynMatchesFilter(d, scopeFilter)) { outOfScope++; continue; }
-        if (d.downloaded || isDownloadedCheck(d.id, d.bvid)
-           || (d.type === "video" && isDownloadedCheck("0", d.bvid))) continue;
+        if ((typeof isLocalDownloadMode !== "function" || !isLocalDownloadMode())
+            && (d.downloaded || isDownloadedCheck(d.id, d.bvid)
+                || (d.type === "video" && isDownloadedCheck("0", d.bvid)))) continue;
         const label = getDynDownloadLabel(d);
         if (!checkDownloadType(label, !!d.charge_only, true)) { skipped++; continue; }
         todo.push(d);

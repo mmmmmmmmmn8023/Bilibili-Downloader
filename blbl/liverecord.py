@@ -58,8 +58,6 @@ LIVE_QN_TABLE = (
 )
 LIVE_QN_LABEL = dict(LIVE_QN_TABLE)
 
-_MAX_RETENTION_DAYS = 365
-
 # 内存里保留的已结束录制会话上限（录制中的会话永不清理）。
 # 之前 _sessions 只增不减：每场直播结束都留一张会话卡片，弹窗越积越长，
 # 长时间运行还会让 /api/live/status 的响应持续变大。
@@ -696,11 +694,6 @@ class LiveRecorder:
         self._graceful_stop(proc)
         self._log("info", f"[{sess['uname']}] 已请求停止录制")
         return {"ok": True}
-
-    def snapshot(self, mid):
-        with self._lock:
-            sess = self._sessions.get(str(mid or "").strip())
-            return self._public(sess) if sess else None
 
     def status(self):
         with self._lock:

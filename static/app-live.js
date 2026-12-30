@@ -136,44 +136,15 @@ async function toggleLiveRecord(uid) {
   if (!u) return;
   const sess = liveSessionByMid[String(uid)];
   if (sess && (sess.status === "recording" || sess.status === "reconnecting")) {
-    // 正在录制：这个按钮显示「录制中」，点击就是停止当前录制（与悬停提示一致）
+    // 正在录制中：点按钮停止当前录制属于即时控制动作，直接执行
     await liveStop(uid);
     return;
   }
-  const turningOn = !u.live_record;
-  if (!turningOn) {
-    u.live_record = false;
-    markAutoUidsDirty();
-    renderAutoList();
-    showToast("已关闭自动录播");
-    return;
-  }
-  // 逐 UP 的「录播」标记：直接开启，不弹总开关提示（总开关是否开启由「直播录制」面板单独管理）
-  u.live_record = true;
+  // 「自动录播」是配置项：只改本地草稿并标脏，点「保存设置」后才写入数据库生效，不再顺手立即开录
+  u.live_record = !u.live_record;
   markAutoUidsDirty();
   renderAutoList();
-  // 打开后立刻试一次：若他此刻正在直播，马上开录，不用等下一次定时检查
-  try {
-    const r = await fetch("/api/live/start", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mid: String(uid), uname: u.name || "" }),
-    });
-    const d = await r.json();
-    if (d.ok) {
-      if (d.already) showToast("该 UP 正在录制中", "info");
-      else showToast(`开始录制\n${u.name || uid}`, "ok");
-      kickLivePoll();
-    } else if (d.need_enable) {
-      // 总开关未开启：录播标记已保留，但不再弹提示（总开关由「直播录制」面板单独管理）
-      kickLivePoll();
-    } else if (d.error && d.error !== "当前未开播") {
-      showToast(`已开启自动录播\n${d.error}`, "warn");
-    } else {
-      showToast(`已开启自动录播\n${u.name || uid} 开播后会自动录制`, "ok");
-    }
-  } catch (e) {
-    showToast(`已开启自动录播\n${u.name || uid} 开播后会自动录制`, "ok");
-  }
+  showToast(u.live_record ? "已勾选自动录播，点「保存设置」后生效" : "已取消自动录播标记，点「保存设置」后生效", "info");
 }
 
 // 手动开始/停止录制（录制面板里用，不限于监控列表）
@@ -399,6 +370,7 @@ function closeLiveModal() {
   const el = document.getElementById("liveModal");
   if (el) el.classList.remove("show");
   liveFormLoaded = false;
+  if (typeof clearSettingsDirty === "function") clearSettingsDirty("liveModal");
 }
 
 function loadLiveConfigForm() {
@@ -437,6 +409,7 @@ async function saveLiveConfig() {
     });
     const d = await r.json();
     if (!d.ok) { showToast(d.error || "保存失败", "err"); return; }
+    if (typeof clearSettingsDirty === "function") clearSettingsDirty("liveModal");
     showToast(d.stopped ? `直播设置已保存\n总开关已关闭，已停止 ${d.stopped} 个录制中的任务` : "直播设置已保存", d.stopped ? "warn" : "ok");
     kickLivePoll();
   } catch (e) { showToast(`保存失败\n${e.message}`, "err"); }

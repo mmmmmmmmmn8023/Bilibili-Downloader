@@ -449,6 +449,10 @@ def _auto_submit(kind, params, retry_on_full=True):
     地址不再写死 127.0.0.1:8000，而是走 _server_base_url()（PORT 由 env/config 解析，
     绑定后以真实端口回填），因此改端口不会再让自动下载静默全挂。
     """
+    # 自动监控永远下载到服务器：即使设置里把默认下载去向切到「下载到本地」，
+    # 也不能把后台自动任务送进浏览器暂存目录。
+    params = dict(params or {})
+    params["target"] = "server"
     url = f"{_server_base_url()}/api/download/{kind}"
     data = json.dumps(params, ensure_ascii=False).encode("utf-8")
 

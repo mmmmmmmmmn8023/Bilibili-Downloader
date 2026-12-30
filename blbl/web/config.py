@@ -139,6 +139,13 @@ def _clean_download_settings(mapping):
             out.pop(k, None)
         else:
             out[k] = v
+    if "download_target" in out:
+        tv = str(out.get("download_target") or "server").strip().lower()
+        if tv not in ("server", "local"):
+            errors.append(("download_target", "下载去向必须是 server 或 local"))
+            out.pop("download_target", None)
+        else:
+            out["download_target"] = tv
     return out, errors
 
 _NAMES = ('DEFAULT_DOWNLOAD_TYPES', 'STATE', '_CONFIG_CACHE', '_CONFIG_CACHE_LOCK', '_CONFIG_VER', '_CONFIG_WRITABLE_KEYS', '_auto_resume', '_bump_config_version', '_sanitize_auto_uids', 'bilibili', 'db', 'json', 'load_config', 'os', 'start_auto_scheduler', 'stop_auto_scheduler', 'time', 'validate_download_dir')
@@ -499,6 +506,8 @@ class ConfigMixin:
         cfg_out.pop("login_user", None)
         cfg_out["has_sessdata"] = bool(raw)
         cfg_out["has_bili_jct"] = bool(raw_jct)
+        if cfg_out.get("download_target") not in ("server", "local"):
+            cfg_out["download_target"] = "server"
         # `host` 曾经是「库内 0.0.0.0、实际却监听 127.0.0.1」的误导源：真正生效的是
         # 环境变量 BIND_HOST（见 main()），而 host 又不在可写键里，界面上怎么改都不生效。
         # 这里下发**实际生效值**，另给两个字段说明来源与是否可写，避免再被误读。

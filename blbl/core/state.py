@@ -20,9 +20,6 @@ server.py 里有 14 个名字被 `global` 声明后在函数内重新赋值。Py
 
 from __future__ import annotations
 
-import threading
-
-
 class ServerState:
     """进程级可变状态。
 
@@ -40,14 +37,12 @@ class ServerState:
         "LIVEREC",
         # ---- 下载调度（惰性创建，会重新赋值）----
         "download_executor",
-        "executor_workers",
         "concurrency_sem",
         "concurrency_sem_value",
         "heavy_io_sem",
         # ---- 自动化下载 ----
         "auto_busy",
         "auto_schedule_timer",
-        "live_schedule_timer",
         "auto_log_seq",
         "last_auto_check_ts",
     )
@@ -65,7 +60,6 @@ class ServerState:
         self.LIVEREC = None
         # 下载线程池与并发信号量：惰性创建
         self.download_executor = None
-        self.executor_workers = 0
         self.concurrency_sem = None
         self.concurrency_sem_value = 0
         # 重负载总闸门：惰性创建
@@ -73,11 +67,9 @@ class ServerState:
         # 自动化下载
         self.auto_busy = False
         self.auto_schedule_timer = None
-        self.live_schedule_timer = None
         self.auto_log_seq = 0
         self.last_auto_check_ts = 0.0
 
 
 # 进程级单例
 STATE = ServerState()
-

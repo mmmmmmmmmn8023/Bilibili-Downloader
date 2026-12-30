@@ -107,9 +107,6 @@ function _lsGet(key, dflt = "") {
 function _lsSet(key, val) {
   try { localStorage.setItem(key, val); return true; } catch (e) { return false; }
 }
-function _lsDel(key) {
-  try { localStorage.removeItem(key); return true; } catch (e) { return false; }
-}
 
 function _apiToken() {
   try { return localStorage.getItem("bili_token_input") || ""; } catch (e) { return ""; }

@@ -308,8 +308,9 @@ function selfVideoCard(v, favName = "") {
     ? `<button class="btn-pages" style="display:none" data-bvid="${escapeAttr(v.bvid)}" data-kind="v" data-key="${escapeAttr(v.bvid)}" onclick='openPagesModal("v",${jsAttr(v.bvid)},${jsAttr(v.bvid)})'>分P</button>`
     : "";
   const isDl = v.bvid && (v.downloaded || isDownloadedCheck("0", v.bvid));
+  const _loc = typeof isLocalDownloadMode === "function" && isLocalDownloadMode();
   const dl = v.bvid
-    ? `<button class="btn-download${isDl ? " downloaded" : ""}" ${isDl ? "disabled" : ""} onclick='downloadVideo(${jsAttr(v.bvid)}, ${jsAttr(v.title)}, ${jsAttr(v.owner_name || "未知UP主")}, false, null, "", ${jsAttr(selfStab)}, ${jsAttr(favName)}, null, ${jsAttr(String(v.owner_mid || ""))})'>${isDl ? "已下载" : "下载"}</button>`
+    ? `<button class="btn-download${isDl && !_loc ? " downloaded" : ""}" ${isDl && !_loc ? "disabled" : ""} title="${isDl && _loc ? "服务器已下载过，点此保存到当前设备" : ""}" onclick='downloadVideo(${jsAttr(v.bvid)}, ${jsAttr(v.title)}, ${jsAttr(v.owner_name || "未知UP主")}, false, null, "", ${jsAttr(selfStab)}, ${jsAttr(favName)}, null, ${jsAttr(String(v.owner_mid || ""))})'>${isDl && !_loc ? "已下载" : "下载"}</button>`
     : "";
   // 移除按钮：稍后再看 / 收藏夹均支持；写操作需要服务端完整 Cookie（bili_jct）
   const aid = (v.aid !== undefined && v.aid !== null && String(v.aid) !== "") ? String(v.aid) : "";
@@ -506,6 +507,25 @@ async function logout() {
   serverHasCookie = false;
   const loginOverlay = document.getElementById("loginOverlay");
   if (loginOverlay) loginOverlay.classList.add("show");
+}
+
+// 登出前确认：点「取消」不退出；点「确认登出」才执行原 logout()
+async function confirmLogout() {
+  // 先收起设置下拉菜单，避免浮在确认弹窗后面
+  var m = document.getElementById('navSettingsMenu'); if (m) m.style.display = 'none';
+  var ok = false;
+  if (typeof askConfirm === 'function') {
+    ok = await askConfirm({
+      title: '确认登出',
+      message: '确定要退出当前账号登录吗？',
+      lines: ['退出后当前浏览器需重新登录才能继续使用。', '服务器上的下载与监控任务照常运行，不受退出影响。'],
+      okText: '确认登出',
+      danger: true,
+    });
+  } else {
+    ok = window.confirm('确定要退出当前账号登录吗？');
+  }
+  if (ok) await logout();
 }
 
 // ==================== 修改密码 ====================

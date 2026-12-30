@@ -66,7 +66,7 @@ _BILI_ROUTES = frozenset({
 })
 
 # 免访问令牌的接口：健康探针与 /api/me（前端据此决定是否弹口令框）。
-_TOKEN_EXEMPT = frozenset({"/api/health", "/api/me", "/api/login", "/api/image"})
+_TOKEN_EXEMPT = frozenset({"/api/health", "/api/me", "/api/login", "/api/image", "/api/local_dl"})
 
 
 def _log_internal_error(method, path, exc):

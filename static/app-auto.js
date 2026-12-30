@@ -113,33 +113,7 @@ async function loadAutoData() {
   renderAutoList();
   syncMonitorBtn();
   refillAutoFaces();
-}
-async function addAutoUpManually() {
-  const inp = document.getElementById("autoUidInput");
-  if (!inp) return;
-  const raw = inp.value.trim();
-  if (!raw) return;
-  const m = raw.match(/space\.bilibili\.com\/(\d+)/) || raw.match(/^(\d+)$/);
-  if (!m) { await askNotice({ message: "请输入有效的UID或UP主主页链接" }); return; }
-  const uid = m[1];
-  if (autoUpList.some(u => String(u.uid) === uid)) { await askNotice({ message: "该UP主已在列表中" }); return; }
-  inp.value = "";
-  inp.placeholder = "正在获取UP主名...";
-  let name = "";
-  let face = "";
-  try {
-    const resp = await fetch(`/api/search?query=${encodeURIComponent(uid)}`);
-    const d = await resp.json();
-    name = (d.user && d.user.name) || "";
-    face = (d.user && d.user.face) || "";
-  } catch (e) { /* 忽略 */ }
-  autoUpList.push({ uid, name: name || "UID:" + uid, face: face || "", enabled: true });
-  inp.placeholder = "输入UID或主页链接手动添加";
-  // 不即时落库：等用户点「保存设置」，避免误加就永久写进配置
-  markAutoUidsDirty();
-  renderAutoList();
-}
-function closeAutoModal() {
+}function closeAutoModal() {
   document.getElementById("autoModal").classList.remove("show");
   stopAutoLogPolling();
   // 关闭即丢弃未保存改动：下次打开 loadAutoData() 会从服务器重新读，
@@ -375,11 +349,11 @@ function renderAutoList() {
     const liveOn = !!(u.live_record);
     const liveDot = `<span class="au-live-dot" aria-hidden="true"></span>`;
     const liveBtn = liveOn
-      ? `<button class="au-live on${recording ? " rec" : ""}" onclick="event.stopPropagation(); toggleLiveRecord('${escapeAttr(uid)}')"
+      ? `<button class="au-live on${recording ? " rec" : ""}" aria-pressed="true" onclick="event.stopPropagation(); toggleLiveRecord('${escapeAttr(uid)}')"
                  title="${recording ? "正在录制，点击停止" : "已开启自动录播，点击关闭"}">
            ${liveDot}录播
          </button>`
-      : `<button class="au-live" onclick="event.stopPropagation(); toggleLiveRecord('${escapeAttr(uid)}')"
+      : `<button class="au-live" aria-pressed="false" onclick="event.stopPropagation(); toggleLiveRecord('${escapeAttr(uid)}')"
                  title="开启后该 UP 开播会自动录制">
            ${liveDot}录播
          </button>`;
@@ -430,120 +404,75 @@ let autoUidsDirty = false;
 // 标记有未保存改动，并在弹窗里提示（同时把保存按钮高亮，让用户知道要点它）
 function markAutoUidsDirty() {
   autoUidsDirty = true;
-  const btn = document.querySelector("#autoModal .btn-primary[onclick='saveAutoAdvanced()']");
-  if (btn && !btn.dataset.dirty) {
-    btn.dataset.dirty = "1";
-    btn.dataset.origText = btn.textContent;
-    btn.textContent = "保存设置 ●";
-  }
+  if (typeof markSettingsDirty === "function") markSettingsDirty("autoModal");
 }
 
 // 清掉脏标记（保存成功后调用）
 function clearAutoUidsDirty() {
   autoUidsDirty = false;
-  const btn = document.querySelector("#autoModal .btn-primary[onclick='saveAutoAdvanced()']");
-  if (btn && btn.dataset.dirty) {
-    btn.textContent = btn.dataset.origText || "保存设置";
-    delete btn.dataset.dirty;
-    delete btn.dataset.origText;
-  }
+  if (typeof clearSettingsDirty === "function") clearSettingsDirty("autoModal");
 }
 
-async function saveAutoCutoffDate() {
-  const input = document.getElementById("autoCutoffDate");
-  const val = input ? input.value : "";
-  try {
-    const r = await fetch("/api/config", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ auto_cutoff_date: val }),
-    });
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok || d.ok === false) showToast(d.error || "保存起始日期失败", "err");
-  } catch (e) { showToast("保存起始日期失败：" + e.message, "err"); }
-}
-async function toggleAutoSchedule() {
+function toggleAutoSchedule() {
+  // 只切换间隔下拉可用状态（本地草稿），定时开关本身由 saveAutoAdvanced 统一保存
   const toggle = document.getElementById("autoScheduleToggle");
   const sel = document.getElementById("autoIntervalSel");
-  const enabled = toggle ? toggle.checked : false;
-  if (sel) sel.disabled = !enabled;
-  // 顶部胶囊要立刻反映"已开启/已关闭"，否则要点开弹窗才更新
-  renderAutoStatusBox(autoUpList.length, autoNewTotal());
-  try {
-    const r = await fetch("/api/config", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ auto_schedule_enabled: enabled }),
-    });
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok || d.ok === false) {
-      if (toggle) toggle.checked = !enabled;
-      if (sel) sel.disabled = enabled;
-      renderAutoStatusBox(autoUpList.length, autoNewTotal());
-      showToast(d.error || "保存定时检查开关失败", "err");
-    }
-  } catch (e) {
-    if (toggle) toggle.checked = !enabled;
-    if (sel) sel.disabled = enabled;
-    renderAutoStatusBox(autoUpList.length, autoNewTotal());
-    showToast("保存定时检查开关失败：" + e.message, "err");
+  if (sel) sel.disabled = !(toggle && toggle.checked);
+}
+
+async function saveAutoAdvanced(opts) {
+  const silent = !!(opts && opts.silent);
+  const g = (id) => document.getElementById(id);
+  const toggle = g("autoScheduleToggle");
+  const cdEl = g("autoCutoffDate");
+  const cdRaw = cdEl ? cdEl.value.trim() : "";
+  if (cdRaw && !/^\d{4}-\d{2}-\d{2}$/.test(cdRaw)) {
+    showToast("起始日期格式应为 YYYY-MM-DD", "err");
+    return false;
   }
-}
-async function saveAutoInterval() {
-  const sel = document.getElementById("autoIntervalSel");
-  const val = sel ? parseInt(sel.value, 10) : 1800;
-  try {
-    const r = await fetch("/api/config", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ auto_interval: val }),
-    });
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok || d.ok === false) showToast(d.error || "保存检查间隔失败", "err");
-  } catch (e) { showToast("保存检查间隔失败：" + e.message, "err"); }
-}
-// 保存自动化高级设置：风控冷却 / 每轮最多提交 / 完成通知 企业微信 webhook
-async function saveAutoAdvanced() {
-  const cdEl = document.getElementById("autoCooldown");
-  const blEl = document.getElementById("autoBatchLimit");
-  const nuEl = document.getElementById("autoNotifyUrls");
-  const cooldown = cdEl && cdEl.value ? Math.max(0, parseInt(cdEl.value, 10) || 0) : 0;
-  const batchLimit = blEl && blEl.value.trim() !== "" ? parseInt(blEl.value, 10) : 5;
-  if (!(batchLimit >= 1 && batchLimit <= 50)) {
+  const interval = parseInt(g("autoIntervalSel") ? g("autoIntervalSel").value : "1800", 10);
+  if (!(interval >= 300 && interval <= 86400)) {
+    showToast("检查间隔需为 300~86400 秒", "err");
+    return false;
+  }
+  const cooldown = g("autoCooldown") && g("autoCooldown").value !== "" ? Math.max(0, parseInt(g("autoCooldown").value, 10) || 0) : 0;
+  const blRaw = g("autoBatchLimit") && g("autoBatchLimit").value.trim() !== "" ? parseInt(g("autoBatchLimit").value, 10) : 5;
+  if (!(blRaw >= 1 && blRaw <= 50)) {
     showToast("每轮最多提交需为 1~50 个", "warn");
-    if (blEl) { try { blEl.focus(); } catch (e) {} }
-    return;
+    return false;
   }
-  const wecom_webhook = nuEl ? (nuEl.value || "").trim() : "";
+  const wecom_webhook = g("autoNotifyUrls") ? (g("autoNotifyUrls").value || "").trim() : "";
   try {
-    // 监控列表（auto_uids）也在这里一并提交：勾选/反选/移除/加录播 都只改内存，
-    // 由这一次保存统一落库。原先各操作各存一次，误点即永久生效、且无法撤销。
+    // 监控列表 + 起始日期 + 定时开关/间隔 + 高级设置一次性原子保存
     const r = await fetch("/api/config", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        auto_cooldown_minutes: cooldown,
-        auto_batch_limit: batchLimit,
-        wecom_webhook,
         auto_uids: autoUpList,
+        auto_cutoff_date: cdRaw,
+        auto_schedule_enabled: !!(toggle && toggle.checked),
+        auto_interval: interval,
+        auto_cooldown_minutes: cooldown,
+        auto_batch_limit: blRaw,
+        wecom_webhook,
       }),
     });
     const d = await r.json().catch(() => ({}));
     if (r.ok && d.ok !== false) {
       clearAutoUidsDirty();
-      const btn = document.querySelector("#autoModal .btn-primary[onclick='saveAutoAdvanced()']");
-      if (btn) {
-        const old = btn.dataset.origText || "保存设置";
-        btn.textContent = "已保存";
-        setTimeout(() => { btn.textContent = old; }, 1500);
-      }
-      // 保存后让自动化状态与勾选一致（取消监控的 UP 不该再显示「未下载 N」）
+      if (typeof clearSettingsDirty === "function") clearSettingsDirty("autoModal");
+      if (!silent) showToast("自动监控设置已保存", "ok");
       if (typeof autoStatus === "object") autoStatus = {};
-      autoStatusAt = 0;   // 同时清节流时间戳，否则 5 分钟内再开弹窗不会重新拉状态
-    } else {
-      showToast(d.error || "保存失败，请检查后重试", "err");
+      autoStatusAt = 0;
+      if (typeof loadAutoData === "function") await loadAutoData();
+      return true;
     }
-  } catch (e) { showToast("保存失败：" + e.message, "err"); }
+    showToast(d.error || "保存失败，请检查后重试", "err");
+    return false;
+  } catch (e) {
+    showToast("保存失败：" + (e && e.message ? e.message : "网络异常"), "err");
+    return false;
+  }
 }
 async function toggleAutoUp(uid) {
   const u = autoUpList.find(u => String(u.uid) === String(uid));
@@ -586,19 +515,28 @@ async function enableAllAutoUp() {
 }
 async function manualAutoCheck() {
   const btn = document.getElementById("autoCheckBtn");
-  if (btn) { btn.textContent = "检查中..."; btn.disabled = true; }
+  const _dirty = (typeof isSettingsDirty === "function" && isSettingsDirty("autoModal")) || autoUidsDirty;
+  if (btn) { btn.textContent = "准备中..."; btn.disabled = true; }
   try {
+    if (_dirty) {
+      // 有未保存草稿：先自动保存草稿，成功后再按当前看到的配置立即检查
+      const ok = await saveAutoAdvanced({ silent: true });
+      if (!ok) { showToast("设置未保存成功，已取消本次立即检查", "warn"); return; }
+      showToast("已保存草稿，开始立即检查…", "info");
+    }
+    if (btn) btn.textContent = "检查中...";
     const resp = await fetch("/api/auto/check", { method: "POST" });
     const d = await resp.json().catch(() => ({}));
     if (!resp.ok || d.ok === false) {
       showToast(d.error || ("检查失败（HTTP " + resp.status + "）"), "err");
-      if (btn) { btn.textContent = "立即检查"; btn.disabled = false; }
       return;
     }
-    if (btn) { btn.textContent = "已触发"; setTimeout(() => { if (btn) { btn.textContent = "立即检查"; btn.disabled = false; } }, 2000); }
+    if (btn) btn.textContent = "已触发";
+    setTimeout(() => { if (btn) btn.textContent = "立即检查"; }, 2000);
   } catch (e) {
-    showToast("检查失败：" + e.message, "err");
-    if (btn) { btn.textContent = "立即检查"; btn.disabled = false; }
+    showToast("检查失败：" + (e && e.message ? e.message : "网络异常"), "err");
+  } finally {
+    setTimeout(() => { if (btn) { btn.disabled = false; btn.textContent = "立即检查"; } }, 2100);
   }
 }
 

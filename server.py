@@ -17,6 +17,7 @@ import hashlib
 import uuid
 import time
 import base64
+import shutil
 import threading
 import logging
 import sys
@@ -108,6 +109,7 @@ _CONFIG_WRITABLE_KEYS = frozenset({
     "download_dir", "folder_template", "file_template", "qn",
     "max_duration", "download_threads", "max_concurrent", "max_pages",
     "speed_limit", "proxy", "download_types", "ffmpeg_timeout",
+    "download_target",
     # TLS 校验开关：必须可写，否则 _api_save_config 里那段
     # `if "insecure_tls" in data: bilibili.VERIFY_SSL = ...` 永远不可达 ——
     # 键在到达该分支前就被白名单丢掉了，用户在界面上改不动、也看不到报错。
@@ -323,7 +325,6 @@ DEFAULT_DOWNLOAD_TYPES = ("投稿视频", "动态视频", "充电专属", "图�
 #   避免批量下载时几十个任务同时堆出、界面卡顿、轮询 payload 暴涨。
 # ========================================================
 
-_executor_workers = 0
 _executor_lock = threading.Lock()
 MAX_CONCURRENT_CAP = 8              # 与 get_max_concurrent() 的上限一致
 
@@ -473,14 +474,56 @@ def submit_download(kind, params, task_id=None, message="排队中..."):
     task_label = (params.get("task_label")
                   or {"video": "投稿视频", "dynamic_video": "动态视频",
                       "image": "图文", "text": "文字", "live": "录播"}.get(ttype, "动态"))
+    is_local = str(params.get("target") or "") == "local"
     # 写入完整元信息（含 params 供失败重试）
     update_task(task_id, "queued", 0, message, title=title,
                 upname=upname, task_type=ttype, params=params, task_label=task_label)
+    if is_local:
+        # 本地转存：独立并发通道、不落 download_queue（重启不自动恢复），
+        # 产物只写 data/.local_stage/<task_id>，由浏览器取走后自动清理。
+        get_local_executor().submit(_run_local_download, task_id, kind, params)
+        return task_id
     # 先落库再入线程池：宁可多一条待恢复记录，也不要「已提交但重启后查无此人」。
     db.queue_put(task_id, kind, params, title=title, upname=upname, ttype=ttype)
     sem = get_concurrency_semaphore()
     get_download_executor().submit(_run_download_limited, sem, task_id, kind, params)
     return task_id
+
+
+_LOCAL_STAGE_ROOT = os.path.join(os.path.dirname(os.path.abspath(db.DB_PATH)), ".local_stage")
+LOCAL_RELAY = _download_mixin.LocalStageRelay(_LOCAL_STAGE_ROOT)
+_LOCAL_EXECUTOR = None
+_LOCAL_EXECUTOR_LOCK = threading.Lock()
+_LOCAL_SEM = threading.BoundedSemaphore(2)     # 本地转存独立并发上限 2，不占普通下载队列
+
+
+def get_local_executor():
+    global _LOCAL_EXECUTOR
+    with _LOCAL_EXECUTOR_LOCK:
+        if _LOCAL_EXECUTOR is None:
+            _LOCAL_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="bili-local")
+        return _LOCAL_EXECUTOR
+
+
+def _run_local_download(task_id, kind, params):
+    """本地转存任务入口：使用独立的 2 并发信号量，失败后由本地清理器回收半成品。"""
+    acquired = False
+    try:
+        while not _LOCAL_SEM.acquire(timeout=0.5):
+            if is_cancelled(task_id):
+                update_task(task_id, "cancelled", 0, "已取消", target="local")
+                return
+        acquired = True
+        if is_cancelled(task_id):
+            update_task(task_id, "cancelled", 0, "已取消", target="local")
+            return
+        _run_download(task_id, kind, params)
+    finally:
+        if acquired:
+            _LOCAL_SEM.release()
+        cur = get_task(task_id) or {}
+        if cur.get("status") != "done":
+            LOCAL_RELAY.cleanup_task(task_id)
 
 
 def _run_download_limited(sem, task_id, kind, params):
@@ -792,9 +835,10 @@ def _dl_run_video(task_id, params, owner, api, opts, acct_dir):
                                        target_page=page, extra_vars=extra,
                                        use_stage=True, cache_root=opts["cache_root"],
                                        max_pages=opts["max_pages"])
-    hist_id = f"{bvid}#P{page}" if page else bvid
-    db.add_to_history(data_dyid="0", bvid=hist_id, title=params.get("title", ""),
-                      up_uid=params.get("uid", ""), up_name=params.get("username", ""), user=owner)
+    if params.get("target") != "local":
+        hist_id = f"{bvid}#P{page}" if page else bvid
+        db.add_to_history(data_dyid="0", bvid=hist_id, title=params.get("title", ""),
+                          up_uid=params.get("uid", ""), up_name=params.get("username", ""), user=owner)
     return out_files
 
 
@@ -818,19 +862,21 @@ def _dl_run_dynamic(task_id, params, owner, api, opts, acct_dir):
                                        extra_vars={"dynType": dyn_folder_type_from_dynamic(dynamic), "dynamicId": str(dynamic.get("id", ""))},
                                        target_page=page, use_stage=True, cache_root=opts["cache_root"],
                                        max_pages=opts["max_pages"])
-        dyn_hist_id = f"{dynamic.get('id')}#P{page}" if page else dynamic.get("id")
-        vid_hist_id = f"{dynamic['bvid']}#P{page}" if page else dynamic["bvid"]
-        db.add_to_history(data_dyid=dyn_hist_id, bvid=vid_hist_id,
-                          title=_dyn_title[:30],
-                          up_uid=params.get("uid", ""), up_name=params.get("username", ""), user=owner)
+        if params.get("target") != "local":
+            dyn_hist_id = f"{dynamic.get('id')}#P{page}" if page else dynamic.get("id")
+            vid_hist_id = f"{dynamic['bvid']}#P{page}" if page else dynamic["bvid"]
+            db.add_to_history(data_dyid=dyn_hist_id, bvid=vid_hist_id,
+                              title=_dyn_title[:30],
+                              up_uid=params.get("uid", ""), up_name=params.get("username", ""), user=owner)
     else:
         out_files = api.download_dynamic(dynamic, save_dir, task_id, qn=opts["qn"],
                                          folder_template=opts["folder_tpl"], file_template=opts["file_tpl"],
                                          uid=str(params.get("uid", "")), up_name=params.get("username", ""),
                                          use_stage=True, cache_root=opts["cache_root"])
-        db.add_to_history(data_dyid=dynamic.get("id"), bvid="0",
-                          title=_dyn_title,
-                          up_uid=params.get("uid", ""), up_name=params.get("username", ""), user=owner)
+        if params.get("target") != "local":
+            db.add_to_history(data_dyid=dynamic.get("id"), bvid="0",
+                              title=_dyn_title,
+                              up_uid=params.get("uid", ""), up_name=params.get("username", ""), user=owner)
     return out_files
 
 
@@ -906,7 +952,9 @@ def _dl_handle_failure(task_id, kind, params, exc):
     # 完全没有记录可查。日志只用脱敏后的 detail，不写 cookie/params。
     _log_tail = (f"task={task_id[:8]} type={_ttype} up={_upname} title={_title} "
                  f"code={code} reason={reason} detail={detail}")
-    if code in _RETRYABLE_ERROR_CODES and retry_count < _MAX_AUTO_RETRIES:
+    # 本地转存不做 30~120 秒的自动重试等待：直接把明确原因呈现给用户，便于手动重试。
+    if (code in _RETRYABLE_ERROR_CODES and retry_count < _MAX_AUTO_RETRIES
+            and params.get("target") != "local"):
         delay = _RETRY_DELAYS[retry_count] if retry_count < len(_RETRY_DELAYS) else 120
         try:
             _logger.warning("[下载失败] %s；%s秒后自动重试(%d/%d)",
@@ -926,13 +974,14 @@ def _dl_handle_failure(task_id, kind, params, exc):
 
 def _run_download(task_id, kind, params):
     """在 executor 线程中真正执行下载。取消/失败都会被正确标记。"""
+    is_local = str(params.get("target") or "") == "local"
     try:
         if is_cancelled(task_id):
             update_task(task_id, "cancelled", 0, "已取消")
             clear_cancel(task_id)
             return
         owner = params.get("user") or DEFAULT_USER
-        if _dl_precheck(task_id, kind, params, owner):
+        if not is_local and _dl_precheck(task_id, kind, params, owner):
             return
         cookie = params.get("cookie", "")
         # 线程池里没有 handler，请求上下文不会自动带上用户；显式指定 owner
@@ -945,13 +994,26 @@ def _run_download(task_id, kind, params):
         # 缓存中转：优先放数据目录旁的 .cache（与 data/ 同盘，通常是真磁盘；/tmp 可能是 tmpfs）
         opts["cache_root"] = os.path.join(os.path.dirname(db.DB_PATH), ".cache")
         api = BilibiliAPI(cookie, proxy=cfg.get("proxy", ""), speed_limit=cfg.get("speed_limit", 0)) if cookie else BilibiliAPI(proxy=cfg.get("proxy", ""), speed_limit=cfg.get("speed_limit", 0))
-        acct_dir = _dl_acct_dir(params, owner, cookie, api)
+        if is_local:
+            acct_dir = os.path.join(_LOCAL_STAGE_ROOT, task_id)
+            os.makedirs(acct_dir, exist_ok=True)
+            try:
+                free = shutil.disk_usage(acct_dir).free
+            except OSError:
+                free = 0
+            if free and free < 2 * 1024 * 1024 * 1024:
+                raise RuntimeError("服务器磁盘剩余空间不足（低于 2GB），无法暂存本地文件")
+        else:
+            acct_dir = _dl_acct_dir(params, owner, cookie, api)
         if kind == "video":
             out_files = _dl_run_video(task_id, params, owner, api, opts, acct_dir)
         else:
             out_files = _dl_run_dynamic(task_id, params, owner, api, opts, acct_dir)
-        # 下载成功：唤醒网盘同步（异步扫描上传，不阻塞下载线程）
-        _kick_sync(out_files)
+        if is_local:
+            update_task(task_id, "done", 100, "已准备完成，正在保存到本机", target="local")
+        else:
+            # 下载成功：唤醒网盘同步（异步扫描上传，不阻塞下载线程）
+            _kick_sync(out_files)
     except DownloadCancelled:
         update_task(task_id, "cancelled", 0, "已取消")
         clear_cancel(task_id)
@@ -1125,6 +1187,12 @@ def main():
     os.makedirs(DOWNLOAD_DIR, exist_ok=True)
     # 初始化下载历史数据库（SQLite），首次运行自动建表 + 迁移
     db.init_db()
+    try:
+        # 本地转存暂存目录：启动清掉上次进程遗留，后台线程定期清理超时孤儿目录
+        LOCAL_RELAY.cleanup_startup()
+        LOCAL_RELAY.start_gc()
+    except Exception as _e:
+        _logger.warning("[本地暂存] 初始化清理失败：%s", _e)
     cfg = load_config()
     # 根据配置初始化 TLS 校验开关（默认 insecure_tls=true → 不校验，兼容代理/抓包）
     bilibili.VERIFY_SSL = not cfg.get("insecure_tls", False)
@@ -1198,6 +1266,10 @@ def main():
                 STATE.SYNC.stop()
             except Exception:
                 pass
+        try:
+            LOCAL_RELAY.stop_gc()
+        except Exception:
+            pass
         # 录制进程必须先收尾：它们各自跑着 ffmpeg，进程被杀会留下没有文件尾的
         # flv（无法 seek、duration=0）。shutdown 会给每个 ffmpeg 发 q 并等它退出。
         if STATE.LIVEREC is not None:
@@ -1205,6 +1277,8 @@ def main():
                 STATE.LIVEREC.shutdown()
             except Exception:
                 pass
+        if _LOCAL_EXECUTOR is not None:
+            _LOCAL_EXECUTOR.shutdown(wait=False)
         get_download_executor().shutdown(wait=True)
         # shutdown() 必须在 serve_forever 之外调用，否则会死锁
         threading.Thread(target=server.shutdown, daemon=True).start()
