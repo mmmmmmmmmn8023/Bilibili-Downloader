@@ -4023,15 +4023,15 @@ button, a, [role="button"] { touch-action: manipulation; }
   position: relative;
   display: grid !important;
   grid-template-columns: 64px minmax(0, 1fr);
-  grid-template-rows: 20px 15px 15px;
+  grid-template-rows: 20px 20px 15px;
   column-gap: 8px;
   row-gap: 1.5px;
   align-items: center;
   padding: 4px 50px 4px 12px !important;
 }
-.history-body > .history-item > .history-type { grid-column: 1; grid-row: 1; justify-self: start; align-self: center; }
+.history-body > .history-item > .history-type { grid-column: 1; grid-row: 2; justify-self: start; align-self: center; }
 .history-body > .history-item > .history-upname {
-  grid-column: 1; grid-row: 2; justify-self: stretch; align-self: center;
+  grid-column: 1; grid-row: 3; justify-self: stretch; align-self: center;
   max-width: 100%; min-width: 0; display: block;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   line-height: 14px !important;
@@ -4044,7 +4044,7 @@ button, a, [role="button"] { touch-action: manipulation; }
 .history-body > .history-item > .history-time { margin-left: auto !important; flex: 0 0 auto; line-height: 14px; }
 .history-body > .history-item > .history-del { position: absolute !important; right: 8px; top: 33px; margin: 0 !important; transform: translateY(-50%) !important; }
 @media (max-width: 680px) {
-  .history-body > .history-item { grid-template-columns: 60px minmax(0, 1fr); grid-template-rows: 19px 14px 14px; column-gap: 6px; row-gap: 1px; padding: 4px 48px 4px 10px !important; }
+  .history-body > .history-item { grid-template-columns: 60px minmax(0, 1fr); grid-template-rows: 19px 19px 14px; column-gap: 6px; row-gap: 1px; padding: 4px 48px 4px 10px !important; }
   .history-body > .history-item > .history-name { line-height: 15px !important; }
   .history-body > .history-item > .history-line2-ids { gap: 8px; }
   .history-body > .history-item > .history-del { top: 31px; }
